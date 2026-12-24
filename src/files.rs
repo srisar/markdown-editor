@@ -1,0 +1,112 @@
+//! Loading and saving, written so that a failed save never destroys the old file.
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
+use windows::core::{HSTRING, PCWSTR};
+
+/// Identifies a version of a file, to notice changes made by other programs.
+pub type Stamp = (SystemTime, u64);
+
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Writes to a temporary file next to the target, then swaps it in.
+pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // Follow links, so that a linked file is updated rather than replaced by a copy.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let exists = target.exists();
+    if exists {
+        // Fail early, before writing anything, if the file is read-only or locked.
+        std::fs::OpenOptions::new().write(true).open(&target)?;
+    }
+    let temporary = temporary_name(&target);
+    let written = write_new(&temporary, bytes).and_then(|()| {
+        if exists { replace(&target, &temporary) } else { std::fs::rename(&temporary, &target) }
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        if exists {
+            // Some folders allow changing files but not creating them, and some
+            // network drives can't swap files. Writing in place still works there.
+            return std::fs::write(&target, bytes);
+        }
+    }
+    written
+}
+
+fn temporary_name(target: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(target.file_name().unwrap_or_default());
+    name.push(format!(".{}.tmp", std::process::id()));
+    target.with_file_name(name)
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Unlike a rename, this keeps the original's permissions and creation date.
+fn replace(target: &Path, replacement: &Path) -> io::Result<()> {
+    let (target, replacement) = (HSTRING::from(target), HSTRING::from(replacement));
+    let flags = REPLACEFILE_IGNORE_MERGE_ERRORS;
+    unsafe { ReplaceFileW(&target, &replacement, PCWSTR::null(), flags, None, None) }
+        .map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mdeditor-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn saves_new_and_existing_files_without_leftovers() {
+        let dir = folder("both");
+        let path = dir.join("é.md");
+        save(&path, b"one").unwrap();
+        save(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert_eq!(names(&dir), ["é.md"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_replaced_keeps_its_content() {
+        let dir = folder("readonly");
+        let path = dir.join("a.md");
+        std::fs::write(&path, "old").unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        assert!(save(&path, b"new").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert_eq!(names(&dir), ["a.md"]);
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_folder_is_an_error() {
+        assert!(save(&folder("missing").join("no/a.md"), b"x").is_err());
+    }
+}

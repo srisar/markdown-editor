@@ -1,0 +1,1444 @@
+//! The preview pane: draws a parsed document with Direct2D and DirectWrite.
+//!
+//! Only blocks near the visible area are laid out; the rest have an estimated
+//! height. The scroll position is therefore kept as "this block, this far down"
+//! rather than as a distance from the top, so corrected estimates never make
+//! the text jump.
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
+
+use mdcore::code;
+use mdcore::links::image_path;
+use mdcore::model::*;
+use mdcore::table;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, UpdateWindow};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::UI::Controls::SetScrollInfo;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, Interface, Ref, Result, implement, w};
+use windows_numerics::Vector2;
+
+use crate::images::{Pixels, decode};
+use crate::theme::{LIGHT, Theme};
+
+/// Sent to the owner after the user scrolls the preview.
+pub const WM_VIEWER_SCROLLED: u32 = WM_APP + 10;
+/// Sent to the owner when a link is clicked; `lparam` is a `Box<String>`.
+pub const WM_VIEWER_LINK: u32 = WM_APP + 11;
+/// Sent to the owner for Ctrl+wheel; `wparam` is the direction.
+pub const WM_VIEWER_ZOOM: u32 = WM_APP + 12;
+const WM_IMAGE_READY: u32 = WM_APP + 20;
+
+const MAX_COLUMN: f32 = 860.0;
+const SIDE: f32 = 32.0;
+const TOP: f32 = 24.0;
+const BOTTOM: f32 = 48.0;
+const QUOTE_INDENT: f32 = 20.0;
+const ITEM_INDENT: f32 = 28.0;
+const CODE_PAD: f32 = 14.0;
+const CELL_PAD: (f32, f32) = (12.0, 7.0);
+const TEXT_SIZE: f32 = 15.0;
+const LINE_SPACING: f32 = 1.22;
+/// Laid-out blocks to keep before dropping the ones far from view.
+const MAX_LAID: usize = 1200;
+
+type BoxedImage = (String, Option<Pixels>);
+
+pub struct Viewer {
+    pub hwnd: HWND,
+    owner: HWND,
+    state: RefCell<State>,
+    /// Set once a document has been drawn, for measuring start-up.
+    pub painted: Cell<bool>,
+}
+
+enum Picture {
+    Loading,
+    Failed,
+    Ready { pixels: Pixels, bitmap: Option<ID2D1Bitmap> },
+}
+
+struct Entry {
+    height: f32,
+    laid: Option<Laid>,
+}
+
+/// A block, ready to draw. Coordinates are relative to the column and the block's top.
+struct Laid {
+    fills: Vec<Fill>,
+    runs: Vec<Run>,
+    /// List markers and the like: drawn but not selectable.
+    labels: Vec<Run>,
+    pictures: Vec<Placed>,
+}
+
+struct Run {
+    layout: IDWriteTextLayout,
+    x: f32,
+    y: f32,
+    colour: u32,
+}
+
+struct Fill {
+    rect: D2D_RECT_F,
+    colour: u32,
+    radius: f32,
+    outline: bool,
+}
+
+struct Placed {
+    rect: D2D_RECT_F,
+    key: String,
+}
+
+struct State {
+    hwnd: HWND,
+    gfx: Gfx,
+    doc: Arc<Document>,
+    entries: Vec<Entry>,
+    /// The block at the top of the view, and how much of it is scrolled out.
+    anchor: usize,
+    offset: f32,
+    width: f32,
+    height: f32,
+    base: Option<PathBuf>,
+    pictures: HashMap<String, Picture>,
+    loader: Sender<(String, PathBuf)>,
+    selection: (Pos, Pos),
+    selecting: bool,
+    pressed_link: Option<Arc<str>>,
+}
+
+struct Gfx {
+    d2d: ID2D1Factory,
+    dwrite: IDWriteFactory,
+    target: Option<ID2D1HwndRenderTarget>,
+    brushes: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
+    formats: RefCell<HashMap<(u32, bool, bool), IDWriteTextFormat>>,
+    theme: &'static Theme,
+    zoom: f32,
+    dpi: f32,
+    mono: HSTRING,
+}
+
+/// Reserves room for a picture inside a line of text. The picture itself is drawn separately.
+#[implement(IDWriteInlineObject)]
+struct Space {
+    width: f32,
+    height: f32,
+}
+
+impl IDWriteInlineObject_Impl for Space_Impl {
+    fn Draw(
+        &self, _: *const core::ffi::c_void, _: Ref<IDWriteTextRenderer>, _: f32, _: f32,
+        _: windows::core::BOOL, _: windows::core::BOOL, _: Ref<windows::core::IUnknown>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn GetMetrics(&self) -> Result<DWRITE_INLINE_OBJECT_METRICS> {
+        Ok(DWRITE_INLINE_OBJECT_METRICS {
+            width: self.width,
+            height: self.height,
+            baseline: self.height,
+            supportsSideways: false.into(),
+        })
+    }
+    fn GetOverhangMetrics(&self) -> Result<DWRITE_OVERHANG_METRICS> {
+        Ok(DWRITE_OVERHANG_METRICS::default())
+    }
+    fn GetBreakConditions(
+        &self, before: *mut DWRITE_BREAK_CONDITION, after: *mut DWRITE_BREAK_CONDITION,
+    ) -> Result<()> {
+        unsafe {
+            *before = DWRITE_BREAK_CONDITION_NEUTRAL;
+            *after = DWRITE_BREAK_CONDITION_NEUTRAL;
+        }
+        Ok(())
+    }
+}
+
+/// Converts byte offsets to UTF-16 offsets. Fast when offsets are asked for in order.
+struct Offsets<'a> {
+    text: &'a str,
+    ascii: bool,
+    last: (usize, u32),
+}
+
+impl<'a> Offsets<'a> {
+    fn new(text: &'a str) -> Self {
+        Offsets { text, ascii: text.is_ascii(), last: (0, 0) }
+    }
+    fn at(&mut self, byte: usize) -> u32 {
+        if self.ascii {
+            return byte as u32;
+        }
+        if byte < self.last.0 {
+            self.last = (0, 0);
+        }
+        let units = self.text[self.last.0..byte].encode_utf16().count() as u32;
+        self.last = (byte, self.last.1 + units);
+        self.last.1
+    }
+    fn range(&mut self, range: &std::ops::Range<usize>) -> DWRITE_TEXT_RANGE {
+        let start = self.at(range.start);
+        DWRITE_TEXT_RANGE { startPosition: start, length: self.at(range.end) - start }
+    }
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: x, top: y, right: x + width, bottom: y + height }
+}
+
+fn colour(rgb: u32) -> D2D1_COLOR_F {
+    let part = |shift: u32| (rgb >> shift & 0xFF) as f32 / 255.0;
+    D2D1_COLOR_F { r: part(16), g: part(8), b: part(0), a: 1.0 }
+}
+
+/// The font to use for code: Cascadia Mono where present, otherwise Consolas.
+pub fn mono_font(dwrite: &IDWriteFactory) -> &'static str {
+    let mut found = windows::core::BOOL(0);
+    let mut fonts = None;
+    unsafe {
+        if dwrite.GetSystemFontCollection(&mut fonts, false).is_ok()
+            && let Some(fonts) = fonts
+        {
+            let _ = fonts.FindFamilyName(w!("Cascadia Mono"), &mut 0, &mut found);
+        }
+    }
+    if found.as_bool() { "Cascadia Mono" } else { "Consolas" }
+}
+
+impl Gfx {
+    fn brush(&self, rgb: u32) -> Option<ID2D1SolidColorBrush> {
+        if let Some(brush) = self.brushes.borrow().get(&rgb) {
+            return Some(brush.clone());
+        }
+        let brush = unsafe { self.target.as_ref()?.CreateSolidColorBrush(&colour(rgb), None).ok()? };
+        self.brushes.borrow_mut().insert(rgb, brush.clone());
+        Some(brush)
+    }
+
+    fn format(&self, size: f32, bold: bool, mono: bool) -> Result<IDWriteTextFormat> {
+        let key = (size.to_bits(), bold, mono);
+        if let Some(format) = self.formats.borrow().get(&key) {
+            return Ok(format.clone());
+        }
+        let sans = HSTRING::from("Segoe UI");
+        let format = unsafe {
+            self.dwrite.CreateTextFormat(
+                if mono { &self.mono } else { &sans },
+                None,
+                if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL },
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!(""),
+            )?
+        };
+        self.formats.borrow_mut().insert(key, format.clone());
+        Ok(format)
+    }
+
+    fn plain(&self, text: &str, size: f32, bold: bool, mono: bool, width: f32) -> Result<IDWriteTextLayout> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let format = self.format(size, bold, mono)?;
+        unsafe { self.dwrite.CreateTextLayout(&units, &format, width.max(1.0), f32::MAX) }
+    }
+
+    fn space_lines(&self, layout: &IDWriteTextLayout) {
+        if let Ok(layout) = layout.cast::<IDWriteTextLayout3>() {
+            let spacing = DWRITE_LINE_SPACING {
+                method: DWRITE_LINE_SPACING_METHOD_PROPORTIONAL,
+                height: LINE_SPACING,
+                baseline: 1.0 + (LINE_SPACING - 1.0) / 2.0,
+                leadingBefore: 0.0,
+                fontLineGapUsage: DWRITE_FONT_LINE_GAP_USAGE_DEFAULT,
+            };
+            unsafe {
+                let _ = layout.SetLineSpacing(&spacing);
+            }
+        }
+    }
+
+    fn paint_range(&self, layout: &IDWriteTextLayout, rgb: u32, range: DWRITE_TEXT_RANGE) {
+        if let Some(brush) = self.brush(rgb) {
+            unsafe {
+                let _ = layout.SetDrawingEffect(&brush, range);
+            }
+        }
+    }
+}
+
+fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
+    let mut metrics = DWRITE_TEXT_METRICS::default();
+    unsafe {
+        let _ = layout.GetMetrics(&mut metrics);
+    }
+    metrics
+}
+
+/// The rectangles covering a range of text, relative to the layout.
+fn range_rects(layout: &IDWriteTextLayout, start: u32, len: u32) -> Vec<DWRITE_HIT_TEST_METRICS> {
+    let mut count = 0;
+    let mut rects = vec![DWRITE_HIT_TEST_METRICS::default(); 8];
+    unsafe {
+        if layout.HitTestTextRange(start, len, 0.0, 0.0, Some(&mut rects), &mut count).is_err() {
+            rects = vec![DWRITE_HIT_TEST_METRICS::default(); count as usize];
+            if layout.HitTestTextRange(start, len, 0.0, 0.0, Some(&mut rects), &mut count).is_err() {
+                return Vec::new();
+            }
+        }
+    }
+    rects.truncate(count as usize);
+    rects
+}
+
+fn gap(previous: Option<&Block>, block: &Block) -> f32 {
+    let Some(previous) = previous else { return TOP };
+    match (&previous.kind, &block.kind) {
+        (_, Kind::Code { first: false, .. }) => 0.0,
+        (Kind::AlertTitle(_), _) => 6.0,
+        (_, Kind::Heading { level: 1 | 2, .. }) => 28.0,
+        (_, Kind::Heading { .. }) => 22.0,
+        _ if block.tight && !block.containers.is_empty() && !previous.containers.is_empty() => 4.0,
+        _ => 14.0,
+    }
+}
+
+fn indent(block: &Block) -> f32 {
+    let width = |container: &Container| match container {
+        Container::Quote(_) => QUOTE_INDENT,
+        Container::Item { .. } => ITEM_INDENT,
+    };
+    block.containers.iter().map(width).sum()
+}
+
+impl State {
+    fn column(&self) -> f32 {
+        (self.width - 2.0 * SIDE).clamp(80.0, MAX_COLUMN * self.gfx.zoom.max(1.0))
+    }
+
+    fn column_x(&self) -> f32 {
+        ((self.width - self.column()) / 2.0).max(SIDE).round()
+    }
+
+    /// A quick guess at a block's height, used until it is laid out.
+    fn estimate(&self, index: usize) -> f32 {
+        let block = &self.doc.blocks[index];
+        let size = TEXT_SIZE * self.gfx.zoom;
+        let line = size * 1.33 * LINE_SPACING;
+        let width = (self.column() - indent(block)).max(40.0);
+        let lines = |text: &str, size: f32| (text.len() as f32 * size * 0.5 / width).ceil().max(1.0);
+        let previous = index.checked_sub(1).map(|index| &self.doc.blocks[index]);
+        gap(previous, block)
+            + match &block.kind {
+                Kind::Paragraph(rich) => lines(&rich.text, size) * line,
+                Kind::Heading { level, text, .. } => {
+                    let scale = heading_scale(*level);
+                    lines(&text.text, size * scale) * line * scale
+                }
+                Kind::Code { text, .. } => {
+                    (text.bytes().filter(|&b| b == b'\n').count() + 1) as f32 * size * 1.5
+                }
+                Kind::Table { rows, .. } => rows.len() as f32 * (line + 2.0 * CELL_PAD.1),
+                Kind::AlertTitle(_) => line,
+                Kind::Rule => 2.0,
+            }
+    }
+
+    fn fresh_entry(&self, index: usize) -> Entry {
+        Entry { height: self.estimate(index), laid: None }
+    }
+
+    /// Forgets all layouts, for example after the width or theme changed.
+    fn relayout(&mut self) {
+        self.entries = (0..self.doc.blocks.len()).map(|index| self.fresh_entry(index)).collect();
+    }
+
+    fn ensure_target(&mut self) -> Result<()> {
+        if self.gfx.target.is_some() {
+            return Ok(());
+        }
+        let mut client = RECT::default();
+        unsafe {
+            GetClientRect(self.hwnd, &mut client)?;
+            self.gfx.dpi = GetDpiForWindow(self.hwnd) as f32;
+            let properties = D2D1_RENDER_TARGET_PROPERTIES {
+                dpiX: self.gfx.dpi,
+                dpiY: self.gfx.dpi,
+                // Drawing text on the CPU is as quick, and loading the graphics driver would
+                // double both start-up time and memory use.
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                ..Default::default()
+            };
+            let window = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                hwnd: self.hwnd,
+                pixelSize: D2D_SIZE_U {
+                    width: client.right.max(1) as u32,
+                    height: client.bottom.max(1) as u32,
+                },
+                // Don't wait for the screen: this thread also handles typing.
+                presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+            };
+            self.gfx.target = Some(self.gfx.d2d.CreateHwndRenderTarget(&properties, &window)?);
+        }
+        Ok(())
+    }
+
+    /// Drops everything tied to the graphics device.
+    fn lose_target(&mut self) {
+        self.gfx.target = None;
+        self.gfx.brushes.borrow_mut().clear();
+        for picture in self.pictures.values_mut() {
+            if let Picture::Ready { bitmap, .. } = picture {
+                *bitmap = None;
+            }
+        }
+        for entry in &mut self.entries {
+            entry.laid = None;
+        }
+    }
+
+    /// The exact height of a block, laying it out if needed.
+    fn measure(&mut self, index: usize) -> f32 {
+        if self.entries[index].laid.is_none() {
+            let doc = self.doc.clone();
+            if let Ok((height, laid)) = self.lay_out(&doc, index) {
+                self.entries[index] = Entry { height, laid: Some(laid) };
+            }
+        }
+        self.entries[index].height
+    }
+
+    fn lay_out(&mut self, doc: &Document, index: usize) -> Result<(f32, Laid)> {
+        self.ensure_target()?;
+        let block = &doc.blocks[index];
+        let previous = index.checked_sub(1).map(|index| &doc.blocks[index]);
+        let theme = self.gfx.theme;
+        let size = TEXT_SIZE * self.gfx.zoom;
+        let top = gap(previous, block);
+        let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![] };
+        let mut colour = theme.text;
+        let mut x = 0.0;
+        let mut bars = Vec::new();
+        let mut depth = 0;
+        for (level, container) in block.containers.iter().enumerate() {
+            match container {
+                Container::Quote(alert) => {
+                    let bar = alert.map_or(theme.border, |alert| theme.alerts[alert as usize]);
+                    let continues = previous
+                        .and_then(|previous| previous.containers.get(level))
+                        .is_some_and(|other| matches!(other, Container::Quote(_)))
+                        && !matches!(block.kind, Kind::AlertTitle(_));
+                    bars.push((x, if continues { 0.0 } else { top }, bar));
+                    x += QUOTE_INDENT;
+                    if alert.is_none() {
+                        colour = theme.muted;
+                    }
+                }
+                Container::Item { marker } => {
+                    if let Some(marker) = marker {
+                        self.marker(marker, depth, x, top, size, &mut out)?;
+                    }
+                    depth += 1;
+                    x += ITEM_INDENT;
+                }
+            }
+        }
+        let width = (self.column() - x).max(40.0);
+        let mut bottom = match &block.kind {
+            Kind::Paragraph(rich) => {
+                top + self.rich(rich, size, false, colour, (x, top, width), Align::Left, &mut out)?
+            }
+            Kind::Heading { level, text, .. } => {
+                let size = size * heading_scale(*level);
+                let colour = if *level == 6 { theme.muted } else { theme.text };
+                let height = self.rich(text, size, true, colour, (x, top, width), Align::Left, &mut out)?;
+                let mut bottom = top + height;
+                if *level <= 2 {
+                    bottom += 7.0;
+                    out.fills.push(line(rect(x, bottom - 1.0, width, 1.0), theme.border));
+                }
+                bottom
+            }
+            Kind::Code { lang, text, first, last } => {
+                let above = if *first { top + CODE_PAD } else { 0.0 };
+                let inner = width - 2.0 * CODE_PAD;
+                let layout = self.gfx.plain(text, size * 0.9, false, true, inner)?;
+                self.gfx.space_lines(&layout);
+                let mut offsets = Offsets::new(text);
+                for (range, tok) in code::highlight(lang, text) {
+                    let rgb = match tok {
+                        code::Tok::Keyword => theme.keyword,
+                        code::Tok::Str => theme.string,
+                        code::Tok::Comment => theme.comment,
+                        code::Tok::Number => theme.number,
+                    };
+                    self.gfx.paint_range(&layout, rgb, offsets.range(&range));
+                }
+                let bottom = above + metrics(&layout).height + if *last { CODE_PAD } else { 0.0 };
+                let start = if *first { top } else { 0.0 };
+                out.fills.push(Fill {
+                    rect: rect(x, start, width, bottom - start),
+                    colour: theme.code,
+                    radius: if *first && *last { 6.0 } else { 0.0 },
+                    outline: false,
+                });
+                out.runs.push(Run { layout, x: x + CODE_PAD, y: above, colour: theme.text });
+                bottom
+            }
+            Kind::Table { align, rows } => {
+                top + self.table(align, rows, size, colour, (x, top, width), &mut out)?
+            }
+            Kind::AlertTitle(alert) => {
+                let layout = self.gfx.plain(alert.label(), size, true, false, width)?;
+                let height = metrics(&layout).height;
+                out.runs.push(Run { layout, x, y: top, colour: theme.alerts[*alert as usize] });
+                top + height
+            }
+            Kind::Rule => {
+                out.fills.push(line(rect(x, top, width, 2.0), theme.border));
+                top + 2.0
+            }
+        };
+        // Whole pixels keep text sharp while scrolling.
+        let pixel = 96.0 / self.gfx.dpi;
+        bottom = (bottom / pixel).ceil() * pixel;
+        for (x, start, rgb) in bars {
+            out.fills.push(line(rect(x, start, 4.0, bottom - start), rgb));
+        }
+        Ok((bottom, out))
+    }
+
+    fn marker(&self, marker: &Marker, depth: usize, x: f32, y: f32, size: f32, out: &mut Laid) -> Result<()> {
+        let theme = self.gfx.theme;
+        let text = match marker {
+            Marker::Bullet => {
+                // Drawn as shapes, because not every font has these characters.
+                let side = (size * 0.36).round();
+                let rect = rect(x + ITEM_INDENT - side - 10.0, (y + size * 0.81 - side / 2.0).round(), side, side);
+                let radius = if depth >= 2 { 0.0 } else { side / 2.0 };
+                out.fills.push(Fill { rect, colour: theme.muted, radius, outline: depth == 1 });
+                return Ok(());
+            }
+            Marker::Number(number) => format!("{number}."),
+            Marker::Footnote(label) => format!("{label}."),
+            Marker::Task(done) => {
+                let side = (size * 0.93).round();
+                let rect = rect(x + ITEM_INDENT - side - 8.0, (y + size * 0.36).round(), side, side);
+                let colour = if *done { theme.accent } else { theme.faint };
+                out.fills.push(Fill { rect, colour, radius: 3.0, outline: !done });
+                if *done {
+                    let layout = self.gfx.plain("✓", size * 0.8, true, false, side)?;
+                    unsafe { layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
+                    let y = rect.top + (side - metrics(&layout).height) / 2.0;
+                    out.labels.push(Run { layout, x: rect.left, y, colour: theme.page });
+                }
+                return Ok(());
+            }
+        };
+        let layout = self.gfx.plain(&text, size, false, false, 200.0)?;
+        self.gfx.space_lines(&layout);
+        let width = metrics(&layout).width;
+        out.labels.push(Run { layout, x: x + ITEM_INDENT - width - 8.0, y, colour: theme.muted });
+        Ok(())
+    }
+
+    /// Lays out styled text at (x, y) within `width` and returns its height.
+    fn rich(
+        &mut self, rich: &Rich, size: f32, bold: bool, colour: u32, (x, y, width): (f32, f32, f32),
+        align: Align, out: &mut Laid,
+    ) -> Result<f32> {
+        let layout = self.rich_layout(rich, size, bold, width)?;
+        if align != Align::Left {
+            let align = if align == Align::Center {
+                DWRITE_TEXT_ALIGNMENT_CENTER
+            } else {
+                DWRITE_TEXT_ALIGNMENT_TRAILING
+            };
+            unsafe { layout.SetTextAlignment(align)? };
+        }
+        let mut offsets = Offsets::new(&rich.text);
+        for span in rich.spans.iter().filter(|span| span.style.has(Style::CODE)) {
+            let range = offsets.range(&span.range);
+            for hit in range_rects(&layout, range.startPosition, range.length) {
+                out.fills.push(Fill {
+                    rect: rect(x + hit.left - 2.0, y + hit.top + 1.0, hit.width + 4.0, hit.height - 2.0),
+                    colour: self.gfx.theme.code,
+                    radius: 4.0,
+                    outline: false,
+                });
+            }
+        }
+        for image in &rich.images {
+            for hit in range_rects(&layout, offsets.at(image.at), 1) {
+                let (width, height, ready) = self.picture_size(image, width, size);
+                // Pictures sit on the text's baseline, near the bottom of the line.
+                let area = rect(x + hit.left, y + hit.top, width, height);
+                if ready {
+                    out.pictures.push(Placed { rect: area, key: image.src.clone() });
+                } else {
+                    let colour = self.gfx.theme.border;
+                    out.fills.push(Fill { rect: area, colour, radius: 4.0, outline: true });
+                    let label = self.gfx.plain(&image_label(image), size * 0.85, false, false, width - 12.0)?;
+                    unsafe {
+                        label.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    }
+                    let y = area.top + (height - metrics(&label).height) / 2.0;
+                    let colour = self.gfx.theme.muted;
+                    out.labels.push(Run { layout: label, x: area.left + 6.0, y, colour });
+                }
+            }
+        }
+        let height = metrics(&layout).height;
+        out.runs.push(Run { layout, x, y, colour });
+        Ok(height)
+    }
+
+    fn rich_layout(&mut self, rich: &Rich, size: f32, bold: bool, width: f32) -> Result<IDWriteTextLayout> {
+        let layout = self.gfx.plain(&rich.text, size, bold, false, width)?;
+        let mut offsets = Offsets::new(&rich.text);
+        for span in &rich.spans {
+            let range = offsets.range(&span.range);
+            unsafe {
+                if span.style.has(Style::BOLD) {
+                    layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range)?;
+                }
+                if span.style.has(Style::ITALIC) {
+                    layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
+                }
+                if span.style.has(Style::STRIKE) {
+                    layout.SetStrikethrough(true, range)?;
+                }
+                if span.style.has(Style::CODE) {
+                    layout.SetFontFamilyName(&self.gfx.mono, range)?;
+                    layout.SetFontSize(size * 0.9, range)?;
+                }
+                if span.style.has(Style::SUP) || span.style.has(Style::SUB) {
+                    layout.SetFontSize(size * 0.75, range)?;
+                }
+                if span.link.is_some() {
+                    layout.SetUnderline(true, range)?;
+                }
+            }
+            if span.link.is_some() {
+                self.gfx.paint_range(&layout, self.gfx.theme.accent, range);
+            }
+        }
+        for image in &rich.images {
+            let (width, height, _) = self.picture_size(image, width, size);
+            let space: IDWriteInlineObject = Space { width, height }.into();
+            let range = DWRITE_TEXT_RANGE { startPosition: offsets.at(image.at), length: 1 };
+            unsafe { layout.SetInlineObject(&space, range)? };
+        }
+        if rich.images.is_empty() {
+            self.gfx.space_lines(&layout);
+        }
+        Ok(layout)
+    }
+
+    /// How large to draw a picture, and whether it is available. Starts loading it if needed.
+    fn picture_size(&mut self, image: &Image, max: f32, size: f32) -> (f32, f32, bool) {
+        if !self.pictures.contains_key(&image.src) {
+            let path = image_path(self.base.as_deref(), &image.src);
+            let sent = path.is_some_and(|path| self.loader.send((image.src.clone(), path)).is_ok());
+            let picture = if sent { Picture::Loading } else { Picture::Failed };
+            self.pictures.insert(image.src.clone(), picture);
+        }
+        if let Some(Picture::Ready { pixels, .. }) = self.pictures.get(&image.src) {
+            let scale = (max / pixels.width as f32).min(1.0);
+            return ((pixels.width as f32 * scale).round(), (pixels.height as f32 * scale).round(), true);
+        }
+        let label = self.gfx.plain(&image_label(image), size * 0.85, false, false, f32::MAX);
+        let width = label.map_or(80.0, |label| metrics(&label).width + 14.0);
+        (width.min(max), (size * 1.6).round(), false)
+    }
+
+    fn table(
+        &mut self, align: &[Align], rows: &[Vec<Rich>], size: f32, colour: u32,
+        (x, y, width): (f32, f32, f32), out: &mut Laid,
+    ) -> Result<f32> {
+        let columns = align.len();
+        let pad = CELL_PAD.0 * 2.0;
+        let mut natural = vec![0.0f32; columns];
+        let mut min = vec![0.0f32; columns];
+        for (index, row) in rows.iter().enumerate() {
+            for (column, cell) in row.iter().enumerate().take(columns) {
+                let layout = self.rich_layout(cell, size, index == 0, 100_000.0)?;
+                // A little slack, so rounding never wraps a cell that fits.
+                natural[column] = natural[column].max(metrics(&layout).width + pad + 1.0);
+                let word = unsafe { layout.DetermineMinWidth()? };
+                min[column] = min[column].max(word + pad + 1.0);
+            }
+        }
+        let widths = table::columns(&natural, &min, width);
+        let total: f32 = widths.iter().sum();
+        let theme = self.gfx.theme;
+        let mut at = y;
+        for (index, row) in rows.iter().enumerate() {
+            let background = out.fills.len();
+            let mut left = x;
+            let mut height = size * 1.33;
+            for (column, cell) in row.iter().enumerate().take(columns) {
+                let area = (left + CELL_PAD.0, at + CELL_PAD.1, (widths[column] - pad).max(1.0));
+                height = height.max(self.rich(cell, size, index == 0, colour, area, align[column], out)?);
+                left += widths[column];
+            }
+            height += 2.0 * CELL_PAD.1;
+            if index == 0 {
+                // Goes behind anything the cells added.
+                out.fills.insert(background, line(rect(x, at, total, height), theme.code));
+            } else {
+                out.fills.push(line(rect(x, at, total, 1.0), theme.border));
+            }
+            at += height;
+        }
+        let border = rect(x, y, total, at - y);
+        out.fills.push(Fill { rect: border, colour: theme.border, radius: 0.0, outline: true });
+        Ok(at - y)
+    }
+
+    /// Restores `0 <= offset < height of the anchor block` and stops at both ends.
+    fn settle(&mut self) {
+        let count = self.entries.len();
+        if count == 0 {
+            (self.anchor, self.offset) = (0, 0.0);
+            return;
+        }
+        self.anchor = self.anchor.min(count - 1);
+        while self.offset < 0.0 && self.anchor > 0 {
+            self.anchor -= 1;
+            self.offset += self.measure(self.anchor);
+        }
+        loop {
+            let height = self.measure(self.anchor);
+            if self.offset < height || self.anchor + 1 == count {
+                break;
+            }
+            self.offset -= height;
+            self.anchor += 1;
+        }
+        let view = self.height - BOTTOM;
+        let mut below = -self.offset;
+        for index in self.anchor..count {
+            if below >= view {
+                break;
+            }
+            below += self.measure(index);
+        }
+        if below < view {
+            self.offset -= view - below;
+            while self.offset < 0.0 && self.anchor > 0 {
+                self.anchor -= 1;
+                self.offset += self.measure(self.anchor);
+            }
+        }
+        self.offset = self.offset.max(0.0);
+        let pixel = 96.0 / self.gfx.dpi;
+        self.offset = (self.offset / pixel).round() * pixel;
+    }
+
+    /// Distance from the top and total height, partly estimated.
+    fn position(&self) -> (f32, f32) {
+        let mut total = 0.0f64;
+        let mut position = 0.0f64;
+        for (index, entry) in self.entries.iter().enumerate() {
+            if index == self.anchor {
+                position = total + self.offset as f64;
+            }
+            total += entry.height as f64;
+        }
+        (position as f32, total as f32 + BOTTOM)
+    }
+
+    fn jump(&mut self, mut position: f32) {
+        self.anchor = self.entries.len().saturating_sub(1);
+        for (index, entry) in self.entries.iter().enumerate() {
+            if position < entry.height {
+                self.anchor = index;
+                break;
+            }
+            position -= entry.height;
+        }
+        self.offset = position;
+        self.settle();
+    }
+
+    /// Visits blocks from the top of the view until `visit` returns a value.
+    fn walk<T>(&mut self, mut visit: impl FnMut(&mut State, usize, f32, f32) -> Option<T>) -> Option<T> {
+        let mut y = -self.offset;
+        for index in self.anchor..self.entries.len() {
+            let height = self.measure(index);
+            if let Some(found) = visit(self, index, y, height) {
+                return Some(found);
+            }
+            y += height;
+            if y > self.height {
+                break;
+            }
+        }
+        None
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        self.ensure_target()?;
+        self.settle();
+        let Some(target) = self.gfx.target.clone() else { return Ok(()) };
+        let left = self.column_x();
+        unsafe {
+            target.BeginDraw();
+            target.Clear(Some(&colour(self.gfx.theme.page)));
+        }
+        let mut last = self.anchor;
+        self.walk(|state, index, y, _| {
+            state.draw_block(&target, index, left, y);
+            last = index;
+            None::<()>
+        });
+        unsafe { target.EndDraw(None, None)? };
+        if self.entries.iter().filter(|entry| entry.laid.is_some()).count() > MAX_LAID {
+            let keep = self.anchor.saturating_sub(200)..last + 200;
+            for (index, entry) in self.entries.iter_mut().enumerate() {
+                if !keep.contains(&index) {
+                    entry.laid = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_block(&mut self, target: &ID2D1HwndRenderTarget, index: usize, left: f32, top: f32) {
+        let State { gfx, entries, pictures, selection, .. } = self;
+        let Some(laid) = &entries[index].laid else { return };
+        let shift = |r: &D2D_RECT_F| D2D_RECT_F {
+            left: r.left + left,
+            top: r.top + top,
+            right: r.right + left,
+            bottom: r.bottom + top,
+        };
+        unsafe {
+            for fill in &laid.fills {
+                let Some(brush) = gfx.brush(fill.colour) else { continue };
+                let mut area = shift(&fill.rect);
+                if fill.outline {
+                    // Centre the line on pixels.
+                    area.left += 0.5;
+                    area.top += 0.5;
+                    area.right -= 0.5;
+                    area.bottom -= 0.5;
+                }
+                let rounded = D2D1_ROUNDED_RECT { rect: area, radiusX: fill.radius, radiusY: fill.radius };
+                match (fill.outline, fill.radius > 0.0) {
+                    (true, _) => target.DrawRoundedRectangle(&rounded, &brush, 1.0, None),
+                    (false, true) => target.FillRoundedRectangle(&rounded, &brush),
+                    (false, false) => target.FillRectangle(&area, &brush),
+                }
+            }
+            let (from, to) = ordered(*selection);
+            for (number, run) in laid.runs.iter().enumerate() {
+                let here = (index, number);
+                if from != to && here >= (from.block, from.run) && here <= (to.block, to.run) {
+                    let start = if here == (from.block, from.run) { from.offset as u32 } else { 0 };
+                    let end = if here == (to.block, to.run) { to.offset as u32 } else { u32::MAX / 2 };
+                    if let (true, Some(brush)) = (end > start, gfx.brush(gfx.theme.selection)) {
+                        for hit in range_rects(&run.layout, start, end - start) {
+                            let area = rect(run.x + hit.left, run.y + hit.top, hit.width.max(4.0), hit.height);
+                            target.FillRectangle(&shift(&area), &brush);
+                        }
+                    }
+                }
+            }
+            for run in laid.runs.iter().chain(&laid.labels) {
+                if let Some(brush) = gfx.brush(run.colour) {
+                    let origin = Vector2 { x: left + run.x, y: top + run.y };
+                    let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+                    target.DrawTextLayout(origin, &run.layout, &brush, options);
+                }
+            }
+            for placed in &laid.pictures {
+                if let Some(Picture::Ready { pixels, bitmap }) = pictures.get_mut(&placed.key) {
+                    if bitmap.is_none() {
+                        *bitmap = upload(target, pixels).ok();
+                    }
+                    if let Some(bitmap) = bitmap {
+                        let area = shift(&placed.rect);
+                        let mode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+                        target.DrawBitmap(&*bitmap, Some(&area), 1.0, mode, None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The text position nearest to a point, and whether the point is on the text.
+    fn locate(&mut self, x: f32, y: f32) -> Option<(Pos, bool)> {
+        let left = self.column_x();
+        let count = self.entries.len();
+        let bottom = self.height;
+        self.walk(|state, index, top, height| {
+            let below = y >= top + height;
+            if below && index + 1 < count && top + height <= bottom {
+                return None;
+            }
+            let laid = state.entries[index].laid.as_ref()?;
+            let (x, y) = (x - left, y - top);
+            let distance = |run: &Run| {
+                let size = metrics(&run.layout);
+                let outside = |at: f32, start: f32, len: f32| (start - at).max(at - start - len).max(0.0);
+                outside(y, run.y, size.height) * 1000.0 + outside(x, run.x, size.layoutWidth)
+            };
+            let nearest = laid
+                .runs
+                .iter()
+                .enumerate()
+                .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)));
+            let Some((run, nearest)) = nearest else {
+                return Some((Pos { block: index, run: 0, offset: 0 }, false));
+            };
+            let (mut trailing, mut inside) = Default::default();
+            let mut hit = DWRITE_HIT_TEST_METRICS::default();
+            unsafe {
+                let (x, y) = (x - nearest.x, y - nearest.y);
+                nearest.layout.HitTestPoint(x, y, &mut trailing, &mut inside, &mut hit).ok()?;
+            }
+            // On the text itself, report the character under the pointer, so links are exact.
+            let after = if trailing.as_bool() { hit.length } else { 0 };
+            let offset = (hit.textPosition + after) as usize;
+            Some((Pos { block: index, run, offset }, inside.as_bool()))
+        })
+    }
+
+    fn link_at(&mut self, x: f32, y: f32) -> Option<Arc<str>> {
+        let (pos, inside) = self.locate(x, y)?;
+        if !inside {
+            return None;
+        }
+        let rich = match &self.doc.blocks[pos.block].kind {
+            Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => rich,
+            Kind::Table { rows, .. } => rows.iter().flatten().nth(pos.run)?,
+            _ => return None,
+        };
+        let byte = byte_offset(&rich.text, pos.offset);
+        // The position may be on either side of the character.
+        let touches = |span: &&Span| span.range.start <= byte && byte <= span.range.end;
+        rich.spans.iter().filter(touches).find_map(|span| span.link.clone())
+    }
+
+    fn word_at(&self, pos: Pos) -> (Pos, Pos) {
+        let runs = runs(&self.doc.blocks[pos.block]);
+        let Some(text) = runs.get(pos.run) else { return (pos, pos) };
+        let byte = byte_offset(text, pos.offset);
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let start = text[..byte].trim_end_matches(word).len();
+        let end = text.len() - text[byte..].trim_start_matches(word).len();
+        let at = |byte: usize| Pos { offset: text[..byte].encode_utf16().count(), ..pos };
+        (at(start), at(end))
+    }
+
+    fn selected_text(&self) -> String {
+        let (from, to) = ordered(self.selection);
+        if from == to { String::new() } else { copy_text(&self.doc.blocks, from, to) }
+    }
+
+    fn end(&self) -> Pos {
+        let Some(block) = self.doc.blocks.len().checked_sub(1) else { return Pos::default() };
+        let runs = runs(&self.doc.blocks[block]);
+        let offset = runs.last().map_or(0, |text| text.encode_utf16().count());
+        Pos { block, run: runs.len().saturating_sub(1), offset }
+    }
+}
+
+fn ordered((a, b): (Pos, Pos)) -> (Pos, Pos) {
+    (a.min(b), a.max(b))
+}
+
+fn line(rect: D2D_RECT_F, colour: u32) -> Fill {
+    Fill { rect, colour, radius: 0.0, outline: false }
+}
+
+fn heading_scale(level: u8) -> f32 {
+    [2.0, 1.5, 1.25, 1.1, 1.0, 0.9][(level.clamp(1, 6) - 1) as usize]
+}
+
+fn image_label(image: &Image) -> String {
+    let name = if image.alt.trim().is_empty() { &image.src } else { &image.alt };
+    let short: String = name.chars().take(80).collect();
+    format!("🖼 {short}")
+}
+
+fn upload(target: &ID2D1HwndRenderTarget, pixels: &Pixels) -> Result<ID2D1Bitmap> {
+    let properties = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+    };
+    let size = D2D_SIZE_U { width: pixels.width, height: pixels.height };
+    let data = Some(pixels.data.as_ptr().cast());
+    unsafe { target.CreateBitmap(size, data, pixels.width * 4, &properties) }
+}
+
+impl Viewer {
+    pub fn new(owner: HWND, instance: HINSTANCE, dwrite: IDWriteFactory, mono: &str) -> Result<Rc<Viewer>> {
+        unsafe {
+            let class = WNDCLASSW {
+                style: CS_DBLCLKS,
+                lpfnWndProc: Some(window_procedure),
+                hInstance: instance,
+                lpszClassName: w!("MarkdownViewer"),
+                ..Default::default()
+            };
+            RegisterClassW(&class);
+            let style = WS_CHILD | WS_CLIPSIBLINGS | WS_VSCROLL | WS_TABSTOP;
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("MarkdownViewer"), w!(""), style, 0, 0, 0, 0,
+                Some(owner), None, Some(instance), None,
+            )?;
+            let state = State {
+                hwnd,
+                gfx: Gfx {
+                    d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                    dwrite,
+                    target: None,
+                    brushes: Default::default(),
+                    formats: Default::default(),
+                    theme: &LIGHT,
+                    zoom: 1.0,
+                    dpi: 96.0,
+                    mono: HSTRING::from(mono),
+                },
+                doc: Default::default(),
+                entries: Vec::new(),
+                anchor: 0,
+                offset: 0.0,
+                width: 0.0,
+                height: 0.0,
+                base: None,
+                pictures: HashMap::new(),
+                loader: start_loader(hwnd),
+                selection: Default::default(),
+                selecting: false,
+                pressed_link: None,
+            };
+            let viewer = Rc::new(Viewer {
+                hwnd,
+                owner,
+                state: RefCell::new(state),
+                painted: Cell::new(false),
+            });
+            // The window borrows the viewer; `App` keeps it alive until the program ends.
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&viewer) as isize);
+            Ok(viewer)
+        }
+    }
+
+    /// Runs `change`, then brings the scroll bar and the picture up to date.
+    /// The borrow ends first because `SetScrollInfo` can call back into this window.
+    fn update<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
+        let (result, (position, total), height) = {
+            let mut state = self.state.borrow_mut();
+            let result = change(&mut state);
+            (result, state.position(), state.height)
+        };
+        let info = SCROLLINFO {
+            cbSize: size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL,
+            nMax: total as i32,
+            nPage: height.max(1.0) as u32,
+            nPos: position as i32,
+            ..Default::default()
+        };
+        unsafe {
+            SetScrollInfo(self.hwnd, SB_VERT, &info, true);
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+        result
+    }
+
+    /// Shows a new version of the document. `prefix` and `suffix` count the unchanged blocks.
+    pub fn set_document(&self, doc: Arc<Document>, prefix: usize, suffix: usize) {
+        self.update(|state| {
+            let (old, new) = (state.doc.blocks.len(), doc.blocks.len());
+            state.doc = doc;
+            let mut previous = std::mem::take(&mut state.entries);
+            let tail = previous.split_off(old - suffix);
+            previous.truncate(prefix);
+            for index in prefix..new - suffix {
+                previous.push(state.fresh_entry(index));
+            }
+            previous.extend(tail);
+            // Spacing depends on the block above, which may have changed.
+            if let Some(entry) = previous.get_mut(new - suffix) {
+                entry.laid = None;
+            }
+            state.entries = previous;
+            // At the very top, stay at the top.
+            if state.anchor > 0 && state.anchor >= old - suffix {
+                state.anchor = state.anchor + new - old;
+            }
+            if prefix != old || new != old {
+                state.selection = Default::default();
+            }
+        });
+    }
+
+    /// Starts afresh for another file.
+    pub fn reset(&self, base: Option<PathBuf>) {
+        self.update(|state| {
+            state.base = base;
+            state.pictures.clear();
+            (state.anchor, state.offset) = (0, 0.0);
+            state.selection = Default::default();
+            state.relayout();
+        });
+    }
+
+    pub fn set_look(&self, theme: &'static Theme, zoom: f32) {
+        self.update(|state| {
+            state.gfx.theme = theme;
+            state.gfx.zoom = zoom;
+            state.relayout();
+        });
+    }
+
+    /// Scrolls so that source byte `byte` is `fraction` of the way down the view.
+    pub fn show_source(&self, byte: usize, fraction: f32) {
+        self.update(|state| {
+            if let Some((index, through)) = block_at(&state.doc.blocks, byte) {
+                state.anchor = index;
+                state.offset = state.measure(index) * through - fraction * state.height;
+                state.settle();
+            }
+        });
+    }
+
+    /// The source byte shown `fraction` of the way down, where `fraction` is how far
+    /// the preview is scrolled. The inverse of `show_source`.
+    pub fn source_position(&self) -> Option<(usize, f32)> {
+        let mut state = self.state.borrow_mut();
+        let (position, total) = state.position();
+        let fraction = (position / (total - state.height).max(1.0)).clamp(0.0, 1.0);
+        let y = fraction * state.height;
+        let found = state.walk(|_, index, top, height| {
+            (y < top + height).then(|| (index, ((y - top) / height).clamp(0.0, 1.0)))
+        });
+        let (index, through) = found.or(state.entries.len().checked_sub(1).map(|last| (last, 1.0)))?;
+        let src = &state.doc.blocks[index].src;
+        Some((src.start + (src.len() as f32 * through) as usize, fraction))
+    }
+
+    pub fn go_to_anchor(&self, name: &str) -> bool {
+        let target = |block: &Block| match &block.kind {
+            Kind::Heading { slug, .. } if slug.eq_ignore_ascii_case(name) => true,
+            _ => block.containers.iter().any(|container| match container {
+                Container::Item { marker: Some(Marker::Footnote(label)) } => {
+                    name.strip_prefix("fn-") == Some(label)
+                }
+                _ => false,
+            }),
+        };
+        let index = self.state.borrow().doc.blocks.iter().position(target);
+        if let Some(index) = index {
+            self.update(|state| {
+                (state.anchor, state.offset) = (index, 0.0);
+                state.settle();
+            });
+            self.scrolled();
+        }
+        index.is_some()
+    }
+
+    pub fn selected_text(&self) -> String {
+        self.state.borrow().selected_text()
+    }
+
+    pub fn select_all(&self) {
+        self.update(|state| state.selection = (Pos::default(), state.end()));
+    }
+
+    fn scrolled(&self) {
+        unsafe {
+            let _ = PostMessageW(Some(self.owner), WM_VIEWER_SCROLLED, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    fn scroll_by(&self, distance: f32) {
+        self.update(|state| {
+            state.offset += distance;
+            state.settle();
+        });
+        self.scrolled();
+    }
+
+    fn point(&self, lparam: LPARAM) -> (f32, f32) {
+        let scale = 96.0 / self.state.borrow().gfx.dpi;
+        (lparam.0 as i16 as f32 * scale, (lparam.0 >> 16) as i16 as f32 * scale)
+    }
+
+    fn message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let hwnd = self.hwnd;
+        match message {
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                unsafe { BeginPaint(hwnd, &mut paint) };
+                let mut again = false;
+                if let Ok(mut state) = self.state.try_borrow_mut() {
+                    // The graphics device can disappear, for example after a driver update.
+                    if state.draw().is_err() {
+                        state.lose_target();
+                        again = true;
+                    } else if !state.entries.is_empty() {
+                        self.painted.set(true);
+                    }
+                }
+                unsafe {
+                    let _ = EndPaint(hwnd, &paint);
+                    if again {
+                        SetTimer(Some(hwnd), 1, 100, None);
+                    }
+                }
+            }
+            WM_TIMER => unsafe {
+                let _ = KillTimer(Some(hwnd), wparam.0);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            },
+            WM_ERASEBKGND => return Some(LRESULT(1)),
+            WM_SIZE => {
+                let (width, height) = (lparam.0 as u32 & 0xFFFF, lparam.0 as u32 >> 16);
+                let Ok(mut state) = self.state.try_borrow_mut() else { return Some(LRESULT(0)) };
+                let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
+                if dpi != state.gfx.dpi {
+                    state.lose_target();
+                    state.gfx.dpi = dpi;
+                }
+                if let Some(target) = &state.gfx.target {
+                    let size = D2D_SIZE_U { width: width.max(1), height: height.max(1) };
+                    if unsafe { target.Resize(&size) }.is_err() {
+                        state.lose_target();
+                    }
+                }
+                drop(state);
+                self.update(|state| {
+                    let column = state.column();
+                    state.width = width as f32 * 96.0 / dpi;
+                    state.height = height as f32 * 96.0 / dpi;
+                    if state.column() != column {
+                        // Keep the same text at the top while its height changes.
+                        let through = state.entries.get(state.anchor).map(|entry| state.offset / entry.height);
+                        state.relayout();
+                        if let (Some(through), true) = (through, state.height > 0.0) {
+                            let height = state.measure(state.anchor);
+                            state.offset = through * height;
+                        }
+                    }
+                });
+            }
+            WM_VSCROLL => {
+                let page = self.state.borrow().height * 0.9;
+                match SCROLLBAR_COMMAND((wparam.0 & 0xFFFF) as i32) {
+                    SB_LINEUP => self.scroll_by(-48.0),
+                    SB_LINEDOWN => self.scroll_by(48.0),
+                    SB_PAGEUP => self.scroll_by(-page),
+                    SB_PAGEDOWN => self.scroll_by(page),
+                    SB_THUMBTRACK | SB_THUMBPOSITION => {
+                        let mut info = SCROLLINFO {
+                            cbSize: size_of::<SCROLLINFO>() as u32,
+                            fMask: SIF_TRACKPOS,
+                            ..Default::default()
+                        };
+                        unsafe {
+                            let _ = GetScrollInfo(hwnd, SB_VERT, &mut info);
+                        }
+                        self.update(|state| state.jump(info.nTrackPos as f32));
+                        self.scrolled();
+                    }
+                    _ => {}
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let notches = (wparam.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32;
+                if wparam.0 as u32 & MK_CONTROL_BIT != 0 {
+                    let direction = WPARAM(if notches > 0.0 { 1 } else { 0 });
+                    unsafe {
+                        let _ = PostMessageW(Some(self.owner), WM_VIEWER_ZOOM, direction, LPARAM(0));
+                    }
+                } else {
+                    let mut lines = 3u32;
+                    unsafe {
+                        let _ = SystemParametersInfoW(
+                            SPI_GETWHEELSCROLLLINES, 0, Some(&raw mut lines as _),
+                            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                        );
+                    }
+                    // `u32::MAX` means "one screen at a time".
+                    let step = if lines > 100 { self.state.borrow().height * 0.9 } else { lines as f32 * 32.0 };
+                    self.scroll_by(-notches * step);
+                }
+            }
+            WM_KEYDOWN => {
+                let control = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                let page = self.state.borrow().height * 0.9;
+                match VIRTUAL_KEY(wparam.0 as u16) {
+                    VK_UP => self.scroll_by(-48.0),
+                    VK_DOWN => self.scroll_by(48.0),
+                    VK_PRIOR => self.scroll_by(-page),
+                    VK_NEXT | VK_SPACE => self.scroll_by(page),
+                    VK_HOME => {
+                        self.update(|state| state.jump(0.0));
+                        self.scrolled();
+                    }
+                    VK_END => {
+                        self.update(|state| state.jump(f32::MAX));
+                        self.scrolled();
+                    }
+                    VK_A if control => self.select_all(),
+                    VK_C if control => crate::app::copy_to_clipboard(hwnd, &self.selected_text()),
+                    _ => return None,
+                }
+            }
+            WM_LBUTTONDOWN => {
+                unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                    SetCapture(hwnd);
+                }
+                let (x, y) = self.point(lparam);
+                let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                self.update(|state| {
+                    state.pressed_link = state.link_at(x, y);
+                    if let Some((pos, _)) = state.locate(x, y) {
+                        state.selection.1 = pos;
+                        if !extend {
+                            state.selection.0 = pos;
+                        }
+                        state.selecting = true;
+                    }
+                });
+            }
+            WM_LBUTTONDBLCLK => {
+                let (x, y) = self.point(lparam);
+                self.update(|state| {
+                    if let Some((pos, _)) = state.locate(x, y) {
+                        state.selection = state.word_at(pos);
+                    }
+                });
+            }
+            WM_MOUSEMOVE => {
+                if self.state.borrow().selecting {
+                    let (x, y) = self.point(lparam);
+                    let height = self.state.borrow().height;
+                    if y < 0.0 || y > height {
+                        self.scroll_by(if y < 0.0 { y } else { y - height });
+                    }
+                    self.update(|state| {
+                        if let Some((pos, _)) = state.locate(x, y.clamp(0.0, height)) {
+                            state.selection.1 = pos;
+                        }
+                    });
+                }
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = self.point(lparam);
+                let link = {
+                    let mut state = self.state.borrow_mut();
+                    state.selecting = false;
+                    let pressed = state.pressed_link.take();
+                    let clicked = state.selection.0 == state.selection.1;
+                    pressed.filter(|link| clicked && state.link_at(x, y).as_ref() == Some(link))
+                };
+                unsafe {
+                    let _ = ReleaseCapture();
+                    if let Some(link) = link {
+                        let link = Box::into_raw(Box::new(link.to_string()));
+                        let _ = PostMessageW(Some(self.owner), WM_VIEWER_LINK, WPARAM(0), LPARAM(link as isize));
+                    }
+                }
+            }
+            WM_CAPTURECHANGED => self.state.borrow_mut().selecting = false,
+            WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT => {
+                let mut point = POINT::default();
+                let cursor = unsafe {
+                    let _ = GetCursorPos(&mut point);
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point);
+                    let (x, y) = self.point(LPARAM((point.y << 16 | point.x & 0xFFFF) as isize));
+                    let mut state = self.state.borrow_mut();
+                    let on_link = state.link_at(x, y).is_some();
+                    let on_text = state.locate(x, y).is_some_and(|(_, inside)| inside);
+                    LoadCursorW(None, if on_link { IDC_HAND } else if on_text { IDC_IBEAM } else { IDC_ARROW })
+                };
+                unsafe { SetCursor(cursor.ok()) };
+                return Some(LRESULT(1));
+            }
+            WM_IMAGE_READY => {
+                let (src, pixels) = *unsafe { Box::from_raw(lparam.0 as *mut BoxedImage) };
+                self.update(|state| {
+                    if !state.pictures.contains_key(&src) {
+                        return; // Belongs to a file that is no longer open.
+                    }
+                    let picture = pixels.map_or(Picture::Failed, |pixels| Picture::Ready { pixels, bitmap: None });
+                    state.pictures.insert(src.clone(), picture);
+                    let shows = |rich: &Rich| rich.images.iter().any(|image| image.src == src);
+                    for (block, entry) in state.doc.blocks.iter().zip(&mut state.entries) {
+                        let affected = match &block.kind {
+                            Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => shows(rich),
+                            Kind::Table { rows, .. } => rows.iter().flatten().any(shows),
+                            _ => false,
+                        };
+                        if affected {
+                            entry.laid = None;
+                        }
+                    }
+                });
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+
+    pub fn paint_now(&self) {
+        unsafe {
+            let _ = UpdateWindow(self.hwnd);
+        }
+    }
+}
+
+const MK_CONTROL_BIT: u32 = 8;
+
+fn start_loader(hwnd: HWND) -> Sender<(String, PathBuf)> {
+    let (sender, receiver) = channel::<(String, PathBuf)>();
+    let window = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        for (src, path) in receiver {
+            let result: Box<BoxedImage> = Box::new((src, decode(&path).ok()));
+            let result = Box::into_raw(result);
+            let window = Some(HWND(window as _));
+            unsafe {
+                if PostMessageW(window, WM_IMAGE_READY, WPARAM(0), LPARAM(result as isize)).is_err() {
+                    drop(Box::from_raw(result));
+                }
+            }
+        }
+    });
+    sender
+}
+
+extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let viewer = unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Viewer).as_ref() };
+    viewer
+        .and_then(|viewer| viewer.message(message, wparam, lparam))
+        .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, message, wparam, lparam) })
+}
