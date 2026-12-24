@@ -22,15 +22,18 @@ use windows::Win32::System::Ole::{CF_UNICODETEXT, OleInitialize, RevokeDragDrop}
 use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Controls::Dialogs::*;
-use windows::Win32::UI::Controls::{NMHDR, SetWindowTheme, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, SetWindowTheme, WM_MOUSELEAVE,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PWSTR, Result, w};
 
-use crate::commands::{self as cmd, Menu};
+use crate::commands as cmd;
 use crate::files::{self, Stamp};
+use crate::menu::{self, Menu};
 use crate::sci::*;
 use crate::theme::{self, DARK, LIGHT, Theme, bgr};
 use crate::viewer::{self, Viewer, WM_VIEWER_LINK, WM_VIEWER_SCROLLED, WM_VIEWER_ZOOM};
@@ -1118,18 +1121,24 @@ impl App {
         self.focus_document();
     }
 
+    fn menu_look(&self) -> menu::Look {
+        let fonts = self.fonts.borrow();
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
+        menu::Look { theme: self.theme.get(), text: fonts.text, icons: fonts.icons, dpi }
+    }
+
     fn show_menu(&self, which: u16) -> Result<()> {
-        let menu = Menu::new()?;
+        let mut menu = Menu::new()?;
         let editing = self.view() != View::Preview;
         let can = |message| self.sci.send(message, 0, 0) != 0;
         match which {
             cmd::FILE_MENU => {
                 menu.item(cmd::NEW, "New\tCtrl+N", true, false);
                 menu.item(cmd::OPEN, "Open…\tCtrl+O", true, false);
-                let recent = Menu::new()?;
+                let mut recent = Menu::new()?;
                 let paths = self.settings.borrow().recent.clone();
                 for (index, path) in paths.iter().enumerate() {
-                    recent.item(cmd::RECENT + index as u16, &path.replace('&', "&&"), true, false);
+                    recent.item(cmd::RECENT + index as u16, path, true, false);
                 }
                 menu.submenu("Recent files", recent, !paths.is_empty());
                 menu.separator();
@@ -1151,7 +1160,7 @@ impl App {
                 menu.item(cmd::FIND_NEXT, "Find next\tF3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.separator();
-                let headings = Menu::new()?;
+                let mut headings = Menu::new()?;
                 for level in 1..=6 {
                     headings.item(cmd::HEADING + level, &format!("Heading {level}\tCtrl+{level}"), true, false);
                 }
@@ -1192,7 +1201,7 @@ impl App {
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut point);
         }
-        if let Some(command) = menu.show(self.hwnd, point.x, point.y) {
+        if let Some(command) = menu.show(self.hwnd, point.x, point.y, self.theme.get()) {
             self.command(command);
         }
         Ok(())
@@ -1349,6 +1358,22 @@ impl App {
         match message {
             WM_PAINT => self.paint(),
             WM_ERASEBKGND => return Some(LRESULT(1)),
+            WM_MEASUREITEM => unsafe {
+                let item = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
+                if item.CtlType != ODT_MENU {
+                    return None;
+                }
+                menu::measure(item, &self.menu_look());
+                return Some(LRESULT(1));
+            },
+            WM_DRAWITEM => unsafe {
+                let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                if item.CtlType != ODT_MENU {
+                    return None;
+                }
+                menu::draw(item, &self.menu_look());
+                return Some(LRESULT(1));
+            },
             WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => self.arrange(),
             WM_GETMINMAXINFO => unsafe {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);

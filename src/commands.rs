@@ -1,7 +1,7 @@
-//! Command numbers, keyboard shortcuts and menus.
+//! Command numbers and keyboard shortcuts.
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Result};
+use windows::core::Result;
 
 pub const FILE_MENU: u16 = 50;
 pub const EDIT_MENU: u16 = 51;
@@ -64,54 +64,4 @@ pub fn accelerators() -> Result<HACCEL> {
         .map(|(modifiers, key, cmd)| ACCEL { fVirt: FVIRTKEY | modifiers, key: key.0, cmd })
         .collect();
     unsafe { CreateAcceleratorTableW(&table) }
-}
-
-pub struct Menu(HMENU);
-
-impl Menu {
-    pub fn new() -> Result<Menu> {
-        unsafe { CreatePopupMenu().map(Menu) }
-    }
-
-    pub fn item(&self, command: u16, text: &str, enabled: bool, checked: bool) {
-        let mut flags = MF_STRING;
-        if !enabled {
-            flags |= MF_GRAYED;
-        }
-        if checked {
-            flags |= MF_CHECKED;
-        }
-        unsafe {
-            let _ = AppendMenuW(self.0, flags, command as usize, &HSTRING::from(text));
-        }
-    }
-
-    pub fn separator(&self) {
-        unsafe {
-            let _ = AppendMenuW(self.0, MF_SEPARATOR, 0, None);
-        }
-    }
-
-    /// Adds `menu` as a submenu, which then owns it.
-    pub fn submenu(&self, text: &str, menu: Menu, enabled: bool) {
-        let flags = if enabled { MF_POPUP } else { MF_POPUP | MF_GRAYED };
-        unsafe {
-            let _ = AppendMenuW(self.0, flags, menu.0.0 as usize, &HSTRING::from(text));
-        }
-        std::mem::forget(menu);
-    }
-
-    /// Shows the menu and returns the chosen command, if any.
-    pub fn show(&self, owner: windows::Win32::Foundation::HWND, x: i32, y: i32) -> Option<u16> {
-        let chosen = unsafe { TrackPopupMenu(self.0, TPM_RETURNCMD | TPM_NONOTIFY, x, y, None, owner, None) };
-        (chosen.0 != 0).then_some(chosen.0 as u16)
-    }
-}
-
-impl Drop for Menu {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DestroyMenu(self.0);
-        }
-    }
 }
