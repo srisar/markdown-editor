@@ -1,0 +1,21 @@
+#![windows_subsystem = "windows"]
+//! A fast, native markdown editor for Windows.
+mod app;
+mod commands;
+mod files;
+mod images;
+mod sci;
+mod sci_consts;
+mod theme;
+mod viewer;
+
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+use windows::core::{HSTRING, w};
+
+fn main() {
+    if let Err(error) = app::run() {
+        let text = HSTRING::from(format!("Markdown Editor can't start.\n\n{error}"));
+        unsafe { MessageBoxW(None, &text, w!("Markdown Editor"), MB_ICONERROR) };
+        std::process::exit(1);
+    }
+}

@@ -1,0 +1,122 @@
+//! User settings, stored as `key=value` lines.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Editor,
+    Split,
+    Preview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub view: View,
+    pub theme: Theme,
+    pub wrap: bool,
+    pub line_numbers: bool,
+    /// Points added to the default text size.
+    pub zoom: i32,
+    /// Width of the editor as a fraction of the window.
+    pub split: f32,
+    /// Window left, top, width, height.
+    pub window: Option<[i32; 4]>,
+    pub maximized: bool,
+    /// Most recent first.
+    pub recent: Vec<String>,
+}
+
+pub const MAX_RECENT: usize = 10;
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            view: View::Split,
+            theme: Theme::System,
+            wrap: true,
+            line_numbers: false,
+            zoom: 0,
+            split: 0.5,
+            window: None,
+            maximized: false,
+            recent: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Reads settings, ignoring anything missing or invalid.
+    pub fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            match (key, value) {
+                ("view", "editor") => s.view = View::Editor,
+                ("view", "split") => s.view = View::Split,
+                ("view", "preview") => s.view = View::Preview,
+                ("theme", "system") => s.theme = Theme::System,
+                ("theme", "light") => s.theme = Theme::Light,
+                ("theme", "dark") => s.theme = Theme::Dark,
+                ("wrap", _) => read_bool(value, &mut s.wrap),
+                ("line_numbers", _) => read_bool(value, &mut s.line_numbers),
+                ("maximized", _) => read_bool(value, &mut s.maximized),
+                ("zoom", _) => s.zoom = value.parse().map_or(s.zoom, |zoom: i32| zoom.clamp(-6, 30)),
+                ("split", _) => {
+                    if let Some(split) = value.parse().ok().filter(|split: &f32| split.is_finite()) {
+                        s.split = split.clamp(0.1, 0.9);
+                    }
+                }
+                ("window", _) => {
+                    let numbers: Vec<i32> = value.split(',').filter_map(|n| n.parse().ok()).collect();
+                    let window = <[i32; 4]>::try_from(numbers).ok();
+                    s.window = window.filter(|[_, _, width, height]| *width >= 200 && *height >= 150);
+                }
+                ("recent", _) if s.recent.len() < MAX_RECENT => s.recent.push(value.to_string()),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn serialize(&self) -> String {
+        let view = match self.view {
+            View::Editor => "editor",
+            View::Split => "split",
+            View::Preview => "preview",
+        };
+        let theme = match self.theme {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        };
+        let mut out = format!(
+            "view={view}\ntheme={theme}\nwrap={}\nline_numbers={}\nzoom={}\nsplit={}\nmaximized={}\n",
+            self.wrap as u8, self.line_numbers as u8, self.zoom, self.split, self.maximized as u8,
+        );
+        if let Some([left, top, width, height]) = self.window {
+            out += &format!("window={left},{top},{width},{height}\n");
+        }
+        for path in &self.recent {
+            out += &format!("recent={path}\n");
+        }
+        out
+    }
+
+    pub fn add_recent(&mut self, path: &str) {
+        self.recent.retain(|other| other.to_lowercase() != path.to_lowercase());
+        self.recent.insert(0, path.to_string());
+        self.recent.truncate(MAX_RECENT);
+    }
+}
+
+fn read_bool(value: &str, target: &mut bool) {
+    match value {
+        "1" => *target = true,
+        "0" => *target = false,
+        _ => {}
+    }
+}

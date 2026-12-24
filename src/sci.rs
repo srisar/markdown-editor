@@ -1,0 +1,249 @@
+//! A thin wrapper around the Scintilla editing control.
+use std::ops::Range;
+
+use mdcore::style::{State, Tok, style_line};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Controls::NMHDR;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{Result, w};
+
+pub use crate::sci_consts::*;
+use crate::theme::{Theme, bgr};
+
+unsafe extern "C" {
+    fn Scintilla_RegisterClasses(instance: *mut core::ffi::c_void) -> i32;
+}
+
+type DirectFunction = unsafe extern "C" fn(isize, u32, usize, isize) -> isize;
+
+/// The start of `SCNotification`, as far as this program reads it.
+#[repr(C)]
+pub struct Notification {
+    pub header: NMHDR,
+    pub position: isize,
+    pub ch: i32,
+    pub modifiers: i32,
+    pub modification_type: i32,
+    pub text: *const u8,
+    pub length: isize,
+    pub lines_added: isize,
+    pub message: i32,
+    pub wparam: usize,
+    pub lparam: isize,
+    pub line: isize,
+    pub fold_level_now: i32,
+    pub fold_level_prev: i32,
+    pub margin: i32,
+    pub list_type: i32,
+    pub x: i32,
+    pub y: i32,
+    pub token: i32,
+    pub annotation_lines_added: isize,
+    pub updated: i32,
+}
+
+pub struct Sci {
+    pub hwnd: HWND,
+    function: DirectFunction,
+    pointer: isize,
+}
+
+impl Sci {
+    pub fn new(parent: HWND, instance: HINSTANCE) -> Result<Sci> {
+        unsafe {
+            Scintilla_RegisterClasses(instance.0);
+            let style = WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP;
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("Scintilla"), w!(""), style, 0, 0, 0, 0,
+                Some(parent), None, Some(instance), None,
+            )?;
+            let ask = |message| SendMessageW(hwnd, message, Some(WPARAM(0)), Some(LPARAM(0))).0;
+            let function = std::mem::transmute::<isize, DirectFunction>(ask(SCI_GETDIRECTFUNCTION));
+            let sci = Sci { hwnd, function, pointer: ask(SCI_GETDIRECTPOINTER) };
+            sci.configure();
+            Ok(sci)
+        }
+    }
+
+    pub fn send(&self, message: u32, wparam: usize, lparam: isize) -> isize {
+        unsafe { (self.function)(self.pointer, message, wparam, lparam) }
+    }
+
+    /// Sends a message whose second argument is a zero-terminated string.
+    fn send_str(&self, message: u32, wparam: usize, text: &str) {
+        let text = format!("{text}\0");
+        self.send(message, wparam, text.as_ptr() as isize);
+    }
+
+    fn configure(&self) {
+        self.send(SCI_SETTECHNOLOGY, SC_TECHNOLOGY_DIRECTWRITE as usize, 0);
+        self.send(SCI_SETBUFFEREDDRAW, 0, 0);
+        self.send(SCI_SETCODEPAGE, SC_CP_UTF8 as usize, 0);
+        self.send(SCI_SETMODEVENTMASK, (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT) as usize, 0);
+        self.send(SCI_SETLAYOUTCACHE, SC_CACHE_PAGE as usize, 0);
+        self.send(SCI_SETMULTIPLESELECTION, 1, 0);
+        self.send(SCI_SETADDITIONALSELECTIONTYPING, 1, 0);
+        self.send(SCI_SETMULTIPASTE, SC_MULTIPASTE_EACH as usize, 0);
+        self.send(SCI_SETUSETABS, 0, 0);
+        self.send(SCI_SETTABWIDTH, 4, 0);
+        self.send(SCI_SETWRAPINDENTMODE, SC_WRAPINDENT_SAME as usize, 0);
+        self.send(SCI_SETSCROLLWIDTH, 1, 0);
+        self.send(SCI_SETSCROLLWIDTHTRACKING, 1, 0);
+        self.send(SCI_SETEXTRAASCENT, 2, 0);
+        self.send(SCI_SETEXTRADESCENT, 2, 0);
+        self.send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER as isize);
+        self.send(SCI_SETMARGINWIDTHN, 1, 0);
+    }
+
+    pub fn set_theme(&self, theme: &Theme, font: &str) {
+        let default = STYLE_DEFAULT as usize;
+        self.send_str(SCI_STYLESETFONT, default, font);
+        self.send(SCI_STYLESETSIZE, default, 11);
+        self.send(SCI_STYLESETFORE, default, bgr(theme.text));
+        self.send(SCI_STYLESETBACK, default, bgr(theme.editor));
+        self.send(SCI_STYLECLEARALL, 0, 0);
+        for (tok, colour, bold, italic) in [
+            (Tok::Mark, theme.faint, false, false),
+            (Tok::Heading, theme.heading, true, false),
+            (Tok::Bold, theme.text, true, false),
+            (Tok::Italic, theme.text, false, true),
+            (Tok::BoldItalic, theme.text, true, true),
+            (Tok::Strike, theme.muted, false, false),
+            (Tok::Code, theme.string, false, false),
+            (Tok::Link, theme.accent, false, false),
+            (Tok::Url, theme.muted, false, false),
+            (Tok::Bullet, theme.keyword, true, false),
+            (Tok::Html, theme.muted, false, false),
+        ] {
+            self.send(SCI_STYLESETFORE, tok as usize, bgr(colour));
+            self.send(SCI_STYLESETBOLD, tok as usize, bold as isize);
+            self.send(SCI_STYLESETITALIC, tok as usize, italic as isize);
+        }
+        self.send(SCI_STYLESETFORE, STYLE_LINENUMBER as usize, bgr(theme.faint));
+        self.send(SCI_STYLESETBACK, STYLE_LINENUMBER as usize, bgr(theme.editor));
+        self.send(SCI_SETCARETFORE, bgr(theme.text) as usize, 0);
+        self.send(SCI_SETCARETWIDTH, 2, 0);
+        let opaque = |colour| bgr(colour) | 0xFF00_0000;
+        for element in [
+            SC_ELEMENT_SELECTION_BACK,
+            SC_ELEMENT_SELECTION_ADDITIONAL_BACK,
+            SC_ELEMENT_SELECTION_INACTIVE_BACK,
+        ] {
+            self.send(SCI_SETELEMENTCOLOUR, element as usize, opaque(theme.selection));
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.send(SCI_GETLENGTH, 0, 0) as usize
+    }
+
+    /// The whole text, without copying it. Valid only until the next change.
+    pub fn with_text<R>(&self, use_text: impl FnOnce(&str) -> R) -> R {
+        let len = self.len();
+        let start = self.send(SCI_GETCHARACTERPOINTER, 0, 0) as *const u8;
+        let bytes = unsafe { std::slice::from_raw_parts(start, len) };
+        // Pasted text could in principle be damaged, so this can't assume valid UTF-8.
+        use_text(&String::from_utf8_lossy(bytes))
+    }
+
+    /// Replaces the document and forgets the undo history.
+    pub fn load(&self, text: &str) {
+        self.send(SCI_SETUNDOCOLLECTION, 0, 0);
+        self.send(SCI_CLEARALL, 0, 0);
+        self.send(SCI_ALLOCATE, text.len() + 1024, 0);
+        self.send(SCI_ADDTEXT, text.len(), text.as_ptr() as isize);
+        self.send(SCI_SETUNDOCOLLECTION, 1, 0);
+        self.send(SCI_EMPTYUNDOBUFFER, 0, 0);
+        self.send(SCI_SETSAVEPOINT, 0, 0);
+        self.send(SCI_SETSEL, 0, 0);
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.send(SCI_GETSELECTIONSTART, 0, 0) as usize..self.send(SCI_GETSELECTIONEND, 0, 0) as usize
+    }
+
+    pub fn select(&self, range: Range<usize>) {
+        self.send(SCI_SETSEL, range.start, range.end as isize);
+    }
+
+    /// Replaces a range as one undo step.
+    pub fn replace(&self, range: Range<usize>, text: &str) {
+        self.send(SCI_BEGINUNDOACTION, 0, 0);
+        self.send(SCI_SETTARGETRANGE, range.start, range.end as isize);
+        self.send(SCI_REPLACETARGET, text.len(), text.as_ptr() as isize);
+        self.send(SCI_ENDUNDOACTION, 0, 0);
+    }
+
+    /// The bytes of a line, without its line break.
+    pub fn line_range(&self, line: usize) -> Range<usize> {
+        self.send(SCI_POSITIONFROMLINE, line, 0) as usize..self.send(SCI_GETLINEENDPOSITION, line, 0) as usize
+    }
+
+    pub fn line_at(&self, position: usize) -> usize {
+        self.send(SCI_LINEFROMPOSITION, position, 0) as usize
+    }
+
+    /// Finds text and returns where it is. Searches backwards when `range` is reversed.
+    pub fn find(&self, needle: &str, start: usize, end: usize, flags: u32) -> Option<Range<usize>> {
+        self.send(SCI_SETSEARCHFLAGS, flags as usize, 0);
+        self.send(SCI_SETTARGETRANGE, start, end as isize);
+        let found = self.send(SCI_SEARCHINTARGET, needle.len(), needle.as_ptr() as isize);
+        (found >= 0).then(|| found as usize..self.send(SCI_GETTARGETEND, 0, 0) as usize)
+    }
+
+    /// Copies part of the text. Unlike `with_text`, its cost doesn't depend on the document's size.
+    fn slice(&self, range: Range<usize>) -> String {
+        let start = self.send(SCI_GETRANGEPOINTER, range.start, range.len() as isize) as *const u8;
+        if range.is_empty() || start.is_null() {
+            return String::new();
+        }
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(start, range.len()) }).into_owned()
+    }
+
+    pub fn text_in(&self, range: Range<usize>) -> String {
+        self.slice(range)
+    }
+
+    /// Colours the text from where styling last stopped up to `end`.
+    pub fn style_to(&self, end: usize) {
+        let first = self.line_at(self.send(SCI_GETENDSTYLED, 0, 0) as usize);
+        let last = self.line_at(end);
+        let mut state = match first {
+            0 => {
+                let head = self.line_range((self.send(SCI_GETLINECOUNT, 0, 0) as usize - 1).min(500)).end;
+                if opens_front_matter(&self.slice(0..head)) { State::START } else { State::NORMAL }
+            }
+            _ => State(self.send(SCI_GETLINESTATE, first - 1, 0) as i32),
+        };
+        let start = self.line_range(first).start;
+        let mut styles: Vec<u8> = Vec::new();
+        let mut states = Vec::with_capacity(last - first + 1);
+        for line in first..=last {
+            let range = self.line_range(line);
+            let (runs, next) = style_line(&self.slice(range.clone()), state);
+            state = next;
+            states.push(state);
+            for (len, tok) in runs {
+                styles.resize(styles.len() + len, tok as u8);
+            }
+            let next_start = match self.send(SCI_POSITIONFROMLINE, line + 1, 0) {
+                -1 => range.end,
+                next => next as usize,
+            };
+            // Covers the line break, and corrects for text that was not valid UTF-8.
+            styles.resize(next_start - start, Tok::Text as u8);
+        }
+        self.send(SCI_STARTSTYLING, start, 0);
+        self.send(SCI_SETSTYLINGEX, styles.len(), styles.as_ptr() as isize);
+        for (index, state) in states.into_iter().enumerate() {
+            self.send(SCI_SETLINESTATE, first + index, state.0 as isize);
+        }
+    }
+}
+
+/// `---` on the first line is front matter only if something closes it; otherwise it is a rule.
+fn opens_front_matter(text: &str) -> bool {
+    let mut lines = text.lines().take(500);
+    lines.next().is_some_and(|line| line.trim_end() == "---")
+        && lines.any(|line| matches!(line.trim_end(), "---" | "..."))
+}

@@ -1,0 +1,92 @@
+//! Colours, as 0xRRGGBB.
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::core::w;
+
+pub struct Theme {
+    pub dark: bool,
+    pub editor: u32,
+    pub page: u32,
+    pub bar: u32,
+    pub hover: u32,
+    pub pressed: u32,
+    pub border: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub faint: u32,
+    pub heading: u32,
+    pub accent: u32,
+    pub selection: u32,
+    pub code: u32,
+    pub keyword: u32,
+    pub string: u32,
+    pub number: u32,
+    pub comment: u32,
+    /// Note, tip, important, warning, caution.
+    pub alerts: [u32; 5],
+}
+
+pub static LIGHT: Theme = Theme {
+    dark: false,
+    editor: 0xFFFFFF,
+    page: 0xFFFFFF,
+    bar: 0xF6F7F9,
+    hover: 0xE7E9ED,
+    pressed: 0xDCE6F5,
+    border: 0xD9DDE3,
+    text: 0x1F2328,
+    muted: 0x59636E,
+    faint: 0x9AA2AC,
+    heading: 0x0B3D91,
+    accent: 0x0A60CC,
+    selection: 0xBBD7FB,
+    code: 0xF3F5F7,
+    keyword: 0xB3261E,
+    string: 0x0A5C36,
+    number: 0x0550AE,
+    comment: 0x6A737D,
+    alerts: [0x0969DA, 0x1A7F37, 0x8250DF, 0x9A6700, 0xD1242F],
+};
+
+pub static DARK: Theme = Theme {
+    dark: true,
+    editor: 0x1C1E21,
+    page: 0x1C1E21,
+    bar: 0x25282C,
+    hover: 0x34383E,
+    pressed: 0x2B4263,
+    border: 0x3A3F46,
+    text: 0xDDE1E6,
+    muted: 0x9BA4AF,
+    faint: 0x6D7681,
+    heading: 0x8AB8FF,
+    accent: 0x6CAEFF,
+    selection: 0x2F4F7A,
+    code: 0x282B30,
+    keyword: 0xFF8F85,
+    string: 0x8FD6A8,
+    number: 0x8CC4FF,
+    comment: 0x8B949E,
+    alerts: [0x4493F8, 0x3FB950, 0xAB7DF8, 0xD29922, 0xF85149],
+};
+
+/// Windows and Scintilla store colours as 0xBBGGRR.
+pub fn bgr(colour: u32) -> isize {
+    ((colour & 0xFF) << 16 | (colour & 0xFF00) | colour >> 16) as isize
+}
+
+pub fn system_is_dark() -> bool {
+    let mut light = 1u32;
+    let mut size = 4u32;
+    unsafe {
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&raw mut light as _),
+            Some(&mut size),
+        );
+    }
+    light == 0
+}
