@@ -12,13 +12,26 @@ cargo build --release
 ./target/release/markdown-editor.exe notes.md
 ```
 
-The result is a single `.exe` that needs no installation.
+The result is a single `.exe` that also runs without being installed.
 
 ## Test
 
 ```bash
 cargo test
 ```
+
+## Installer
+
+Every pull request builds an installer, which you can download from the run's page on GitHub.
+To release a version, set `version` in `Cargo.toml` and merge that, then push a matching tag:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The installer is then attached to a new GitHub release. It installs for the current user, without
+administrator rights. Its script is `installer/markdown-editor.iss`.
 
 ## Layout
 

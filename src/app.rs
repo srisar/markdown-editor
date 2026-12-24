@@ -1446,6 +1446,14 @@ impl App {
             WM_VIEWER_LINK => self.follow_link(&unsafe { Box::from_raw(lparam.0 as *mut String) }),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
             WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard() as isize)),
+            // Windows is shutting down, or an installer wants to update this program. The question
+            // about unsaved changes was already asked by the message above.
+            WM_ENDSESSION if wparam.0 != 0 => {
+                self.save_settings();
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+            }
             WM_CLOSE => {
                 if self.may_discard() {
                     self.save_settings();
