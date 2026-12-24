@@ -17,6 +17,8 @@ const SEPARATOR_HEIGHT: i32 = 9;
 /// Room for the check mark on the left, and for the arrow on the right.
 const SIDE: i32 = 32;
 const GAP: i32 = 32;
+/// Text sizes for the heading levels in the heading menu.
+const HEADING_POINTS: [i32; 6] = [19, 16, 14, 12, 11, 10];
 
 /// What an item shows. Windows hands back a pointer to it when the item is measured or drawn.
 struct Item {
@@ -24,6 +26,8 @@ struct Item {
     shortcut: String,
     separator: bool,
     submenu: bool,
+    /// Shows the label as a heading of this level looks; 0 for normal text.
+    heading: usize,
 }
 
 pub struct Menu {
@@ -41,8 +45,25 @@ pub struct Look {
 }
 
 impl Look {
-    fn scale(&self, size: i32) -> i32 {
+    pub fn scale(&self, size: i32) -> i32 {
         size * self.dpi / 96
+    }
+
+    /// Calls `body` with the font for a menu label.
+    fn with_label_font<T>(&self, item: &Item, body: impl FnOnce(HFONT) -> T) -> T {
+        if item.heading == 0 {
+            return body(self.text);
+        }
+        unsafe {
+            let mut font = LOGFONTW::default();
+            GetObjectW(self.text.into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()));
+            font.lfHeight = -HEADING_POINTS[item.heading - 1] * self.dpi / 72;
+            font.lfWeight = FW_SEMIBOLD.0 as i32;
+            let font = CreateFontIndirectW(&font);
+            let result = body(font);
+            let _ = DeleteObject(font.into());
+            result
+        }
     }
 }
 
@@ -54,6 +75,14 @@ impl Menu {
     /// `text` may hold a shortcut after a tab.
     pub fn item(&mut self, command: u16, text: &str, enabled: bool, checked: bool) {
         self.add(text, MFT_OWNERDRAW, command, enabled, checked, None);
+    }
+
+    /// An item that looks like the heading it makes.
+    pub fn heading(&mut self, command: u16, text: &str, level: usize, checked: bool) {
+        self.item(command, text, true, checked);
+        if let Some(item) = self.items.last_mut() {
+            item.heading = level;
+        }
     }
 
     pub fn separator(&mut self) {
@@ -77,6 +106,7 @@ impl Menu {
             shortcut: shortcut.to_string(),
             separator: kind.contains(MFT_SEPARATOR),
             submenu: submenu.is_some(),
+            heading: 0,
         });
         let mut state = MENU_ITEM_STATE(0);
         if !enabled {
@@ -140,16 +170,20 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
         return;
     }
     let mut width = look.scale(2 * SIDE);
+    let mut height = look.scale(ITEM_HEIGHT);
     unsafe {
         let dc = CreateCompatibleDC(None);
-        let before = SelectObject(dc, look.text.into());
-        for text in [&item.label, &item.shortcut] {
+        let measure = |text: &str, font: HFONT| {
+            let before = SelectObject(dc, font.into());
             let units: Vec<u16> = text.encode_utf16().collect();
             let mut size = SIZE::default();
             let _ = GetTextExtentPoint32W(dc, &units, &mut size);
-            width += size.cx;
-        }
-        SelectObject(dc, before);
+            SelectObject(dc, before);
+            size
+        };
+        let label = look.with_label_font(item, |font| measure(&item.label, font));
+        width += label.cx + measure(&item.shortcut, look.text).cx;
+        height = height.max(label.cy + look.scale(6));
         let _ = DeleteDC(dc);
         // Windows adds room for its own check mark, which isn't used.
         width -= GetSystemMetrics(SM_CXMENUCHECK);
@@ -158,7 +192,7 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
         width += look.scale(GAP);
     }
     request.itemWidth = width.max(0) as u32;
-    request.itemHeight = look.scale(ITEM_HEIGHT) as u32;
+    request.itemHeight = height as u32;
 }
 
 /// Answers `WM_DRAWITEM`. The item must come from a `Menu` that is being shown.
@@ -194,7 +228,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
         let side = look.scale(SIDE);
         let (text, muted) = if grayed { (theme.faint, theme.faint) } else { (theme.text, theme.muted) };
         let middle = RECT { left: area.left + side, right: area.right - side, ..area };
-        write(&item.label, look.text, text, middle, DT_LEFT);
+        look.with_label_font(item, |font| write(&item.label, font, text, middle, DT_LEFT));
         write(&item.shortcut, look.text, muted, middle, DT_RIGHT);
         if has(ODS_CHECKED) {
             write(CHECK, look.icons, text, RECT { right: area.left + side, ..area }, DT_CENTER);

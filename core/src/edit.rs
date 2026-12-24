@@ -115,9 +115,8 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
 
 /// Makes a line a heading of `level`, or plain text if it already is one (or level is 0).
 pub fn set_heading(line: &str, level: usize) -> String {
-    let hashes = line.bytes().take_while(|&b| b == b'#').count();
-    let is_heading = (1..=6).contains(&hashes) && line[hashes..].starts_with(' ');
-    let (current, title) = if is_heading { (hashes, line[hashes..].trim_start()) } else { (0, line) };
+    let current = crate::insert::heading_level(line);
+    let title = if current > 0 { line[current..].trim_start() } else { line };
     if level == 0 || level == current {
         title.to_string()
     } else {
