@@ -4,6 +4,7 @@ mod app;
 mod commands;
 mod files;
 mod images;
+mod menu;
 mod sci;
 mod sci_consts;
 mod theme;
