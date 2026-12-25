@@ -111,8 +111,28 @@ fn enter_in_something_empty_leaves_it() {
     assert_eq!(enter("- a\n  - ¦\n"), "- a\n- ¦\n");
     assert_eq!(enter("1. a\n   - b\n   - ¦\n2. c\n"), "1. a\n   - b\n2. ¦\n2. c\n");
     assert_eq!(enter("- [ ] a\n- [ ] ¦\n"), "- [ ] a\n\n¦\n");
-    assert_eq!(enter("> a\n>\n> ¦\n"), "> a\n>\n¦\n");
+    assert_eq!(enter("> a\n>\n> ¦\n"), "> a\n\n¦\n");
+    assert_eq!(enter("> a\n>\n> ¦\n>\n> b\n"), "> a\n\n¦\n>\n> b\n");
+    assert_eq!(enter("> > a\n> >\n> > ¦\n"), "> > a\n>\n> ¦\n");
     assert_eq!(enter("> - a\n> - ¦\n"), "> - a\n>\n> ¦\n");
+}
+
+#[test]
+fn an_alert_does_not_stay_without_text() {
+    assert_eq!(backspace("x\n\n> [!TIP]\n> ¦a\n> b\n\ny\n"), "x\n\n¦a\nb\n\ny\n");
+    assert_eq!(backspace("> [!TIP]\n> ¦a\n>\n> b\n"), "¦a\n\n> [!TIP]\n> b\n");
+    assert_eq!(enter("> [!NOTE]\n> ¦\n"), "¦\n");
+    assert_eq!(backspace("> [!TIP]\n> a\n>\n> ¦b\n"), "> [!TIP]\n> a\n>\n¦b\n");
+}
+
+#[test]
+fn an_alert_is_found_from_any_of_its_text() {
+    let source = "a\n\n> [!TIP]\n> b\n>\n> - c\n> - d\n\n> e\n";
+    let doc = parse(source);
+    let page = Page { source, blocks: &doc.blocks, syntax: Syntax::default(), eol: "\n" };
+    let found = |block: usize| page.alert_of(block).map(|lines| &source[lines]);
+    let lines = "> [!TIP]\n> b\n>\n> - c\n> - d";
+    assert_eq!([0, 2, 3, 4, 5].map(found), [None, Some(lines), Some(lines), Some(lines), None]);
 }
 
 #[test]
@@ -169,6 +189,7 @@ fn a_selection_can_go_across() {
     assert_eq!(delete("a«b\n\n> c»d\n> e\n"), "a¦d\ne\n");
     assert_eq!(delete("# A«b\n\n- c»d\n- e\n"), "# A¦d\n\n- e\n");
     assert_eq!(delete("«a\n\nb»\n\nc\n"), "¦\n\nc\n");
+    assert_eq!(delete("«# T\n\na\n\n> b\n\nLast *one*.»\n"), "# ¦\n");
     assert_eq!(act("a«b\n\nc»d\n", |page, from, to| page.replace(from, to, "x")), "ax¦d\n");
 }
 

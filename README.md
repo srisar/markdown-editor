@@ -3,10 +3,27 @@
 A fast, native markdown editor for Windows, written in Rust. The editor is
 [Scintilla](https://www.scintilla.org); the preview is drawn directly with Direct2D, without a browser.
 
-## Tables
+## Typing in the preview
 
-Click in a table of the preview to type in it. The bar above it aligns a column, and has a menu to add, move and
-delete rows and columns, which a right click shows as well.
+Click anywhere in the preview's text to type there, as in a word processor. Clicking below the last line, or in an
+empty document, starts a new paragraph. The toolbar and the Edit and Insert menus work there too.
+
+| Key | Does |
+| --- | --- |
+| Enter | A new paragraph or item; in an empty one, ends the list or quote |
+| Shift+Enter | A line break in the same paragraph |
+| Tab, Shift+Tab | Moves a list item in or out |
+| Backspace at the start | Turns a heading, item or quote into normal text; joins paragraphs |
+| Ctrl+click | Opens a link |
+| Esc | Leaves the text, so that the arrow keys scroll |
+
+Markdown that is typed works: `# `, `- `, `1. `, `> ` and `[ ] ` at the start of a paragraph, and `**bold**`. Anything
+else is kept as the letters that were typed. Code blocks and HTML are changed in the editor.
+
+### Tables
+
+The bar above a table aligns a column, and has a menu to add, move and delete rows and columns, which a right click
+shows as well.
 
 | Key | Does |
 | --- | --- |
@@ -15,7 +32,6 @@ delete rows and columns, which a right click shows as well.
 | Shift+Enter | A line break in the cell |
 | Ctrl+Enter | Adds a row below |
 | Alt+arrows | Moves the row or column |
-| Esc | Leaves the table |
 
 ## Build
 
@@ -55,8 +71,9 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
   `src/settings_window.rs`. `src/font_picker.rs`: the searchable list of fonts.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.
-- Typing in the preview's tables: `core/src/cells.rs` and `core/src/table.rs` have the rules,
-  `src/viewer/editing.rs` the caret and the bar, `src/app/table_editing.rs` the keys and commands.
+- Typing in the preview: `core/src/typing.rs` has the rules within a text, `core/src/flow.rs` those between paragraphs,
+  and `core/src/cells.rs` and `core/src/table.rs` those of tables. `src/viewer/editing.rs` has the caret and the bar,
+  `src/app/preview_editing.rs` and `src/app/table_editing.rs` the keys and commands.
 - `vendor/`: Scintilla's source code.
 
 Settings are kept in `%APPDATA%\Markdown Editor\settings.txt`; set `MARKDOWN_EDITOR_CONFIG` to use another folder.

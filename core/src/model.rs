@@ -944,6 +944,13 @@ impl Builder<'_> {
     }
 }
 
+/// The tags of `html_tag`.
+const KNOWN_TAGS: [&str; 38] = [
+    "b", "strong", "i", "em", "s", "del", "strike", "code", "kbd", "samp", "tt", "sup", "sub", "mark", "br", "a", "img",
+    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "tr", "table", "summary", "details", "blockquote",
+    "pre", "hr", "center", "td", "th",
+];
+
 fn is_inline(tag: TagEnd) -> bool {
     matches!(tag, TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image)
 }
@@ -984,6 +991,11 @@ fn trim_end(rich: &mut Rich) {
         span.range.end = span.range.end.min(len);
     }
     rich.spans.retain(|span| span.range.start < span.range.end);
+}
+
+/// Whether a tag is one that shows something, or changes how the text after it looks.
+pub(crate) fn is_known_tag(tag: &str) -> bool {
+    KNOWN_TAGS.contains(&tag_name(tag).as_str())
 }
 
 fn tag_name(tag: &str) -> String {

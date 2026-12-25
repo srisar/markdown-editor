@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use crate::cells::clean;
 use crate::edit::{Change, list_marker, toggle_mark};
-use crate::model::{Block, Container, Kind, Rich, Syntax, open_place, parse_with};
+use crate::model::{Block, Container, Kind, Rich, Syntax, is_known_tag, open_place, parse_with};
 
 /// A piece of text in the source.
 pub struct Target<'a> {
@@ -145,6 +145,11 @@ impl<'a> Target<'a> {
             return Change { range: selection, text: new.into(), select: end..end };
         }
         let change = self.guard(self.put(selection.clone(), new));
+        if new == ">"
+            && let Some(change) = self.without_tag(selection.clone(), &change)
+        {
+            return change;
+        }
         if new.contains(|c: char| c.is_ascii_punctuation() || c.is_whitespace()) {
             return change;
         }
@@ -166,6 +171,29 @@ impl<'a> Target<'a> {
         let safe =
             Change { range: all, text: format!("{left}{new}{}", self.without_loose_marks(&right)), select: end..end };
         if is_right(&safe) { tighten(self.source, safe) } else { change }
+    }
+
+    /// A `>` can complete a tag, as in `List<String>`. If that shows nothing, it stays text.
+    fn without_tag(&self, selection: Range<usize>, change: &Change) -> Option<Change> {
+        let all = self.all();
+        let before = &self.source[all.start..selection.start];
+        let start = before.rfind('<')?;
+        if is_known_tag(&before[start..]) {
+            return None;
+        }
+        let (from, to) = (self.to_text(selection.start), self.to_text(selection.end));
+        let shown = &self.rich.text;
+        let wanted = format!("{}>{}", shown.get(..from)?, shown.get(to..)?);
+        let now = self.shown(&self.after(change));
+        // An address in `<` and `>` is shown without those.
+        if now.is_some_and(|now| now.trim() == wanted.trim() || now.contains(&before[start + 1..])) {
+            return None;
+        }
+        let start = all.start + start;
+        let text = format!("\\{}>", &self.source[start..selection.start]);
+        let end = start + text.len();
+        let safe = self.guard(Change { range: start..selection.end, text, select: end..end });
+        (self.shown(&self.after(&safe))?.trim() == wanted.trim()).then_some(safe)
     }
 
     /// The markdown of the text before `from` and of the text after `to`, each with its own marks.

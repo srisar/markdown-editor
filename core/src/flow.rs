@@ -505,14 +505,58 @@ impl<'a> Page<'a> {
         self.change(range..last, format!("{above}{text}{rest}{below}"), caret)
     }
 
+    /// The lines of the alert that a block is in.
+    pub fn alert_of(&self, block: usize) -> Option<Range<usize>> {
+        let is_in = |block: &Block| matches!(block.containers.first(), Some(Container::Quote(Some(_))));
+        let is_title = |block: &Block| matches!(block.kind, Kind::AlertTitle(_)) && block.containers.len() == 1;
+        self.blocks.get(block).filter(|block| is_in(block))?;
+        let title = self.blocks[..=block].iter().rposition(is_title)?;
+        let below = self.blocks[title + 1..].iter().take_while(|block| is_in(block) && !is_title(block)).count();
+        Some(self.line_start(self.blocks[title].src.start)..self.end(title + below))
+    }
+
+    /// The first text of an alert goes out of it, to above it. If that is all, the alert goes too.
+    fn leave_alert(&self, block: usize) -> Option<Change> {
+        let title = block.checked_sub(1).filter(|title| matches!(self.blocks[*title].kind, Kind::AlertTitle(_)))?;
+        let depth = self.blocks[block].containers.len() - 1;
+        let lead = self.lead(block, depth);
+        let raw = self.relead(self.target(block)?.raw(), block, &lead);
+        let (text, _) = settle(&raw, 0..0, false, quotes(&self.blocks[block]) - 1, self.syntax);
+        let line = self.line_start(self.blocks[title].src.start);
+        // An item can have its mark on this line.
+        let start = line + self.source[line..].find("[!")?;
+        let start = line + self.source[line..start].rfind('>')?;
+        let is_in = |next: &Block| next.containers.get(..=depth) == self.blocks[block].containers.get(..=depth);
+        let Some(next) = self.blocks.get(block + 1).filter(|next| is_in(next) && !matches!(next.kind, Kind::AlertTitle(_)))
+        else {
+            let end = self.end(block);
+            let below = if self.touches_below(end) { format!("{}{}", self.eol, lead.trim_end()) } else { String::new() };
+            return self.change(start..end, format!("{text}{below}"), 0);
+        };
+        let end = self.line_start(next.src.start);
+        let kept = &self.source[start..self.line_end(start)];
+        let gap = format!("{0}{1}{0}{lead}", self.eol, lead.trim_end());
+        self.change(start..end, format!("{text}{gap}{kept}{}", self.eol), 0)
+    }
+
     fn leave_quote(&self, block: usize) -> Option<Change> {
+        if let Some(change) = self.leave_alert(block) {
+            return Some(change);
+        }
         let depth = self.blocks[block].containers.len() - 1;
         let target = self.target(block)?;
         let mark = self.levels(block)?[depth].clone();
         let lead = self.lead(block, depth);
         let raw = self.relead(target.raw(), block, &lead);
         let (text, _) = settle(&raw, 0..0, false, quotes(&self.blocks[block]) - 1, self.syntax);
-        let (from, above) = self.apart(mark.start, &lead);
+        let (mut from, mut above) = self.apart(mark.start, &lead);
+        if text.is_empty()
+            && let Some(line) = self.line_start(from).checked_sub(1).map(|end| self.line_start(end))
+            && self.source[line..self.line_end(line)].strip_prefix(&lead).is_some_and(|line| line.trim() == ">")
+        {
+            // The line that kept this one apart from the text above is no longer in the quote.
+            (from, above) = (line, format!("{}{}{lead}", lead.trim_end(), self.eol));
+        }
         let caret = above.len();
         let end = self.end(block);
         let below = if self.touches_below(end) { format!("{}{}", self.eol, lead.trim_end()) } else { String::new() };

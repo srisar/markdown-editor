@@ -227,11 +227,7 @@ pub fn set_alert(lines: &str, label: &str, eol: &str) -> String {
         if !now[2..now.len() - 1].eq_ignore_ascii_case(label) {
             return format!("> [!{label}]{eol}{rest}");
         }
-        let bare = |line: &str| {
-            let line = line.strip_prefix('>').unwrap_or(line);
-            line.strip_prefix(' ').unwrap_or(line).to_string()
-        };
-        return rest.split(eol).map(bare).collect::<Vec<_>>().join(eol);
+        return remove_alert(lines, eol);
     }
     let quoted = lines.split(eol).filter(|line| !line.is_empty()).all(|line| line.starts_with('>'));
     let quote = |line: &str| match line {
@@ -241,6 +237,15 @@ pub fn set_alert(lines: &str, label: &str, eol: &str) -> String {
     };
     let body: Vec<_> = lines.split(eol).map(quote).collect();
     format!("> [!{label}]{eol}{}", body.join(eol))
+}
+
+/// The text of an alert without its first line, which is only the kind, and without the `>`.
+pub fn remove_alert(lines: &str, eol: &str) -> String {
+    let bare = |line: &str| {
+        let line = line.strip_prefix('>').unwrap_or(line);
+        line.strip_prefix(' ').unwrap_or(line).to_string()
+    };
+    lines.split(eol).skip(1).map(bare).collect::<Vec<_>>().join(eol)
 }
 
 /// Adds `block` after `line`, with an empty line on each side where there is none. Returns

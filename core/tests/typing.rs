@@ -118,6 +118,17 @@ fn text_never_turns_into_something_else() {
 }
 
 #[test]
+fn tags_that_show_nothing_stay_text() {
+    assert_eq!(type_in("a List¦", "<String> x"), "a List\\<String> x¦");
+    assert_eq!(type_in("|a¦|\n|-|\n", "<T> x"), "|a\\<T> x¦|\n|-|\n");
+    assert_eq!(type_in("¦", "<T> x"), "\\<T> x¦");
+    assert_eq!(type_in("a ¦", "<!-- b -->"), "a \\<!-- b -->¦");
+    assert_eq!(type_in("a ¦", "<b>x</b>"), "a <b>x</b>¦");
+    assert_eq!(type_in("a ¦", "<https://x.y>"), "a <https://x.y>¦");
+    assert_eq!(type_in("a 2 < 3 and 4 ¦", "> 3"), "a 2 < 3 and 4 > 3¦");
+}
+
+#[test]
 fn marks_take_effect_at_the_space() {
     for (mark, kind) in [("#", "h1"), ("###", "h3"), ("-", "Item"), ("1.", "Number(1)"), (">", "Quote"), ("*", "Item")] {
         let typed = type_in("a\n\n¦\n\nb\n", mark);

@@ -4,6 +4,7 @@
 //! height. The scroll position is therefore kept as "this block, this far down"
 //! rather than as a distance from the top, so corrected estimates never make
 //! the text jump.
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,7 +31,10 @@ use windows::core::{HSTRING, Interface, PCWSTR, Ref, Result, implement, w};
 use windows_numerics::Vector2;
 
 mod editing;
-pub use editing::{BAR_DELETE, BAR_MORE, Caret, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TABLE, WM_VIEWER_TYPED};
+pub use editing::{
+    BAR_DELETE, BAR_MORE, Caret, PRESSED_BELOW, PRESSED_TEXT, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TABLE,
+    WM_VIEWER_TYPED, neighbour, text_at, text_of,
+};
 use editing::{BLINK, Editing};
 
 use crate::images::{Pixels, decode};
@@ -169,8 +173,8 @@ struct State {
     across: HashMap<usize, f32>,
     /// The listing whose bar is being dragged, and where in the bar it was taken.
     dragging: Option<(usize, f32)>,
-    /// Whether the mouse was pressed in a table cell.
-    pressed_cell: bool,
+    /// What the mouse was pressed on, one of `PRESSED_…`.
+    pressed_on: usize,
     editing: Option<Editing>,
     old_table: Option<OldTable>,
 }
@@ -489,9 +493,9 @@ impl OldTable {
 }
 
 impl State {
-    /// Makes sure that a table is laid out again, with what is still right about it.
+    /// Makes sure that a block is laid out again. For a table, keeps what is still right about it.
     /// `spaced` is the cell that has spaces added.
-    fn keep_table(&mut self, block: usize, spaced: Option<usize>) {
+    fn lay_out_again(&mut self, block: usize, spaced: Option<usize>) {
         if let Some(laid) = self.entries.get_mut(block).and_then(|entry| entry.laid.take())
             && !laid.cells.is_empty()
         {
@@ -635,11 +639,13 @@ impl State {
         let width = (self.column() - x).max(40.0);
         let mut bottom = match &block.kind {
             Kind::Paragraph(rich) => {
+                let rich = &self.with_spaces(index, rich);
                 top + self.rich(rich, None, size, false, colour, (x, top, width), Align::Left, &mut out)?
             }
             Kind::Heading { level, text, .. } => {
                 let size = size * heading_scale(*level);
                 let colour = if *level == 6 { theme.muted } else { theme.text };
+                let text = &self.with_spaces(index, text);
                 let height = self.rich(text, None, size, true, colour, (x, top, width), Align::Left, &mut out)?;
                 let mut bottom = top + height;
                 if *level <= 2 {
@@ -723,6 +729,14 @@ impl State {
             out.fills.push(line(rect(x, start, 4.0, bottom - start), rgb));
         }
         Ok((bottom, out))
+    }
+
+    /// Spaces after the text are left out by markdown, but not while they are being typed.
+    fn with_spaces<'a>(&self, block: usize, rich: &'a Rich) -> Cow<'a, Rich> {
+        match &self.editing {
+            Some(editing) if editing.block == block && editing.spaces > 0 => Cow::Owned(with_spaces(rich, editing.spaces)),
+            _ => Cow::Borrowed(rich),
+        }
     }
 
     fn marker(&self, marker: &Marker, depth: usize, x: f32, y: f32, size: f32, out: &mut Laid) -> Result<()> {
@@ -949,12 +963,8 @@ impl State {
     ) -> Result<f32> {
         let columns = align.len();
         let pad = CELL_PAD.0 * 2.0;
-        // Spaces after the text are left out by markdown, but not while they are being typed.
-        let spaced = rows.iter().flatten().nth(spaces.0).filter(|_| spaces.1 > 0).map(|cell| {
-            let mut rich = cell.rich.clone();
-            rich.text.extend(std::iter::repeat_n('\u{A0}', spaces.1));
-            rich
-        });
+        let spaced = rows.iter().flatten().nth(spaces.0).filter(|_| spaces.1 > 0);
+        let spaced = spaced.map(|cell| with_spaces(&cell.rich, spaces.1));
         let rich_of = |row: usize, column: usize| match &spaced {
             Some(rich) if row * columns + column == spaces.0 => rich,
             _ => &rows[row][column].rich,
@@ -1392,6 +1402,12 @@ fn line(rect: D2D_RECT_F, colour: u32) -> Fill {
     Fill { rect, colour, radius: 0.0, outline: false }
 }
 
+fn with_spaces(rich: &Rich, count: usize) -> Rich {
+    let mut rich = rich.clone();
+    rich.text.extend(std::iter::repeat_n('\u{A0}', count));
+    rich
+}
+
 fn heading_scale(level: u8) -> f32 {
     [2.0, 1.5, 1.25, 1.1, 1.0, 0.9][(level.clamp(1, 6) - 1) as usize]
 }
@@ -1462,7 +1478,7 @@ impl Viewer {
                 pressed_link: None,
                 across: HashMap::new(),
                 dragging: None,
-                pressed_cell: false,
+                pressed_on: 0,
                 editing: None,
                 old_table: None,
             };
@@ -1507,10 +1523,10 @@ impl Viewer {
             let (old, new) = (state.doc.blocks.len(), doc.blocks.len());
             let edited = state.editing.as_ref().map(|editing| (editing.block, editing.spaces > 0, editing.run));
             if let Some((block, spaced, run)) = edited.filter(|(block, ..)| (prefix..old - suffix).contains(block)) {
-                state.keep_table(block, spaced.then_some(run));
+                state.lay_out_again(block, spaced.then_some(run));
             } else if prefix + suffix + 1 == old {
                 // Typing in the editor changes one block at a time.
-                state.keep_table(prefix, None);
+                state.lay_out_again(prefix, None);
             }
             state.doc = doc;
             let mut previous = std::mem::take(&mut state.entries);
@@ -1845,10 +1861,10 @@ impl Viewer {
                 if self.state.borrow_mut().on_bar(x, y) {
                     return Some(LRESULT(0));
                 }
-                let in_cell = self.state.borrow_mut().cell_at(x, y).is_some();
-                let follow = !in_cell || unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                let on = self.state.borrow_mut().pressed_at(x, y);
+                let follow = on != PRESSED_TEXT || unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 self.update(|state| {
-                    state.pressed_cell = in_cell;
+                    state.pressed_on = on;
                     if let Some(strip) = state.strips().into_iter().find(|strip| strip.holds(x, y)) {
                         let bar = strip.bar();
                         let on_bar = x >= bar.left && x < bar.right;
@@ -1858,7 +1874,7 @@ impl Viewer {
                         state.across.insert(strip.listing, strip.for_bar(x - taken));
                         return;
                     }
-                    // In a table, a click is for typing. Ctrl opens the link.
+                    // In text that can be edited, a click is for typing. Ctrl opens the link.
                     state.pressed_link = if follow { state.link_at(x, y) } else { None };
                     if let Some((pos, _)) = state.locate(x, y) {
                         state.selection.1 = pos;
@@ -1868,7 +1884,7 @@ impl Viewer {
                         state.selecting = true;
                     }
                 });
-                self.pressed(in_cell);
+                self.pressed(on);
             }
             WM_LBUTTONDBLCLK => {
                 self.about_to_press();
@@ -1886,35 +1902,38 @@ impl Viewer {
                         state.selection = state.word_at(pos);
                     }
                 });
-                let in_cell = self.state.borrow_mut().cell_at(x, y).is_some();
-                self.pressed(in_cell);
+                let on = self.state.borrow_mut().pressed_at(x, y);
+                self.pressed(on);
             }
             WM_RBUTTONDOWN => {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
                 }
                 self.about_to_press();
-                // The menu is about the cell under the mouse, and about the selection if that is there.
+                // The menu is about the text under the mouse, and about the selection if that is there.
                 let (x, y) = self.point(lparam);
                 if self.state.borrow_mut().on_bar(x, y) {
                     return Some(LRESULT(0));
                 }
-                let (moved, in_cell) = {
+                let pressed = {
                     let mut state = self.state.borrow_mut();
+                    let on = state.pressed_at(x, y);
+                    let (a, b) = ordered(state.selection);
                     let cell = state.cell_at(x, y);
-                    let (a, b) = state.selection;
-                    let selected = a != b && cell == Some((a.block, a.run)) && cell == Some((b.block, b.run));
-                    if cell.is_some() && !selected {
-                        if let Some((pos, _)) = state.locate(x, y) {
+                    let pos = state.locate(x, y).map(|(pos, _)| pos);
+                    let in_cell = cell == Some((a.block, a.run)) && cell == Some((b.block, b.run));
+                    let is_inside = in_cell || pos.is_some_and(|pos| a <= pos && pos <= b);
+                    if a != b && on != PRESSED_BELOW && is_inside {
+                        None
+                    } else {
+                        if let Some(pos) = pos.filter(|_| on == PRESSED_TEXT) {
                             state.selection = (pos, pos);
                         }
-                        (true, true)
-                    } else {
-                        (cell.is_none(), false)
+                        Some(on)
                     }
                 };
-                if moved {
-                    self.pressed(in_cell);
+                if let Some(on) = pressed {
+                    self.pressed(on);
                 }
             }
             WM_MOUSELEAVE => self.hover(-1.0, -1.0),
@@ -1958,8 +1977,8 @@ impl Viewer {
                     state.selecting && state.selection.0 != state.selection.1
                 };
                 if selected {
-                    let in_cell = self.state.borrow().pressed_cell;
-                    self.pressed(in_cell);
+                    let on = self.state.borrow().pressed_on;
+                    self.pressed(on);
                 }
                 let link = {
                     let mut state = self.state.borrow_mut();
@@ -1990,11 +2009,11 @@ impl Viewer {
                     let (x, y) = self.point(LPARAM((point.y << 16 | point.x & 0xFFFF) as isize));
                     let mut state = self.state.borrow_mut();
                     let on_bar = state.on_bar(x, y);
-                    let follow = state.cell_at(x, y).is_none() || GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    let on = if on_bar { 0 } else { state.pressed_at(x, y) };
+                    let follow = on != PRESSED_TEXT || GetKeyState(VK_CONTROL.0 as i32) < 0;
                     let on_link = !on_bar && follow && state.link_at(x, y).is_some();
                     let on_strip = state.strips().iter().any(|strip| strip.holds(x, y));
-                    let in_cell = !on_bar && state.cell_at(x, y).is_some();
-                    let on_text = in_cell || !on_strip && !on_bar && state.locate(x, y).is_some_and(|(_, inside)| inside);
+                    let on_text = on != 0 || !on_strip && !on_bar && state.locate(x, y).is_some_and(|(_, inside)| inside);
                     LoadCursorW(None, if on_link { IDC_HAND } else if on_text { IDC_IBEAM } else { IDC_ARROW })
                 };
                 unsafe { SetCursor(cursor.ok()) };
