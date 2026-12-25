@@ -47,7 +47,6 @@ const QUOTE_INDENT: f32 = 20.0;
 const ITEM_INDENT: f32 = 28.0;
 const CODE_PAD: f32 = 14.0;
 const CELL_PAD: (f32, f32) = (12.0, 7.0);
-const TEXT_SIZE: f32 = 15.0;
 const LINE_SPACING: f32 = 1.22;
 /// Laid-out blocks to keep before dropping the ones far from view.
 const MAX_LAID: usize = 1200;
@@ -128,7 +127,16 @@ struct Gfx {
     theme: &'static Theme,
     zoom: f32,
     dpi: f32,
-    mono: HSTRING,
+    fonts: Fonts,
+}
+
+/// The preview's fonts, with their sizes in pixels at 96 dots per inch.
+#[derive(Clone, PartialEq)]
+pub struct Fonts {
+    pub text: HSTRING,
+    pub text_size: f32,
+    pub code: HSTRING,
+    pub code_size: f32,
 }
 
 /// Reserves room for a picture inside a line of text. The picture itself is drawn separately.
@@ -218,7 +226,34 @@ pub fn mono_font(dwrite: &IDWriteFactory) -> &'static str {
     if found.as_bool() { "Cascadia Mono" } else { "Consolas" }
 }
 
+/// The names of the installed fonts, in order.
+pub fn font_families() -> Result<Vec<String>> {
+    unsafe {
+        let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let mut fonts = None;
+        dwrite.GetSystemFontCollection(&mut fonts, false)?;
+        let fonts = fonts.ok_or_else(windows::core::Error::empty)?;
+        let mut names = Vec::new();
+        for index in 0..fonts.GetFontFamilyCount() {
+            let family = fonts.GetFontFamily(index)?.GetFamilyNames()?;
+            let (mut language, mut found) = (0, windows::core::BOOL(0));
+            let _ = family.FindLocaleName(w!("en-us"), &mut language, &mut found);
+            let language = if found.as_bool() { language } else { 0 };
+            let mut units = vec![0u16; family.GetStringLength(language)? as usize + 1];
+            family.GetString(language, &mut units)?;
+            units.pop();
+            names.push(String::from_utf16_lossy(&units));
+        }
+        names.sort_by_key(|name| name.to_lowercase());
+        Ok(names)
+    }
+}
+
 impl Gfx {
+    fn text_size(&self) -> f32 {
+        self.fonts.text_size * self.zoom
+    }
+
     fn brush(&self, rgb: u32) -> Option<ID2D1SolidColorBrush> {
         if let Some(brush) = self.brushes.borrow().get(&rgb) {
             return Some(brush.clone());
@@ -233,10 +268,9 @@ impl Gfx {
         if let Some(format) = self.formats.borrow().get(&key) {
             return Ok(format.clone());
         }
-        let sans = HSTRING::from("Segoe UI");
         let format = unsafe {
             self.dwrite.CreateTextFormat(
-                if mono { &self.mono } else { &sans },
+                if mono { &self.fonts.code } else { &self.fonts.text },
                 None,
                 if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL },
                 DWRITE_FONT_STYLE_NORMAL,
@@ -325,7 +359,7 @@ fn indent(block: &Block) -> f32 {
 
 impl State {
     fn column(&self) -> f32 {
-        (self.width - 2.0 * SIDE).clamp(80.0, MAX_COLUMN * self.gfx.zoom.max(1.0))
+        (self.width - 2.0 * SIDE).clamp(80.0, MAX_COLUMN * (self.gfx.text_size() / 15.0).max(1.0))
     }
 
     fn column_x(&self) -> f32 {
@@ -335,7 +369,7 @@ impl State {
     /// A quick guess at a block's height, used until it is laid out.
     fn estimate(&self, index: usize) -> f32 {
         let block = &self.doc.blocks[index];
-        let size = TEXT_SIZE * self.gfx.zoom;
+        let size = self.gfx.text_size();
         let line = size * 1.33 * LINE_SPACING;
         let width = (self.column() - indent(block)).max(40.0);
         let lines = |text: &str, size: f32| (text.len() as f32 * size * 0.5 / width).ceil().max(1.0);
@@ -348,7 +382,7 @@ impl State {
                     lines(&text.text, size * scale) * line * scale
                 }
                 Kind::Code { text, .. } => {
-                    (text.bytes().filter(|&b| b == b'\n').count() + 1) as f32 * size * 1.5
+                    (text.bytes().filter(|&b| b == b'\n').count() + 1) as f32 * self.gfx.fonts.code_size * self.gfx.zoom * 1.67
                 }
                 Kind::Table { rows, .. } => rows.len() as f32 * (line + 2.0 * CELL_PAD.1),
                 Kind::AlertTitle(_) => line,
@@ -425,7 +459,7 @@ impl State {
         let block = &doc.blocks[index];
         let previous = index.checked_sub(1).map(|index| &doc.blocks[index]);
         let theme = self.gfx.theme;
-        let size = TEXT_SIZE * self.gfx.zoom;
+        let size = self.gfx.text_size();
         let top = gap(previous, block);
         let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![] };
         let mut colour = theme.text;
@@ -474,7 +508,7 @@ impl State {
             Kind::Code { lang, text, first, last } => {
                 let above = if *first { top + CODE_PAD } else { 0.0 };
                 let inner = width - 2.0 * CODE_PAD;
-                let layout = self.gfx.plain(text, size * 0.9, false, true, inner)?;
+                let layout = self.gfx.plain(text, self.gfx.fonts.code_size * self.gfx.zoom, false, true, inner)?;
                 self.gfx.space_lines(&layout);
                 let mut offsets = Offsets::new(text);
                 for (range, tok) in code::highlight(lang, text) {
@@ -621,8 +655,9 @@ impl State {
                     layout.SetStrikethrough(true, range)?;
                 }
                 if span.style.has(Style::CODE) {
-                    layout.SetFontFamilyName(&self.gfx.mono, range)?;
-                    layout.SetFontSize(size * 0.9, range)?;
+                    layout.SetFontFamilyName(&self.gfx.fonts.code, range)?;
+                    // In a heading, code grows along.
+                    layout.SetFontSize(size * self.gfx.fonts.code_size / self.gfx.fonts.text_size, range)?;
                 }
                 if span.style.has(Style::SUP) || span.style.has(Style::SUB) {
                     layout.SetFontSize(size * 0.75, range)?;
@@ -991,7 +1026,7 @@ fn upload(target: &ID2D1HwndRenderTarget, pixels: &Pixels) -> Result<ID2D1Bitmap
 }
 
 impl Viewer {
-    pub fn new(owner: HWND, instance: HINSTANCE, dwrite: IDWriteFactory, mono: &str) -> Result<Rc<Viewer>> {
+    pub fn new(owner: HWND, instance: HINSTANCE, dwrite: IDWriteFactory, fonts: Fonts) -> Result<Rc<Viewer>> {
         unsafe {
             let class = WNDCLASSW {
                 style: CS_DBLCLKS,
@@ -1017,7 +1052,7 @@ impl Viewer {
                     theme: &LIGHT,
                     zoom: 1.0,
                     dpi: 96.0,
-                    mono: HSTRING::from(mono),
+                    fonts,
                 },
                 doc: Default::default(),
                 entries: Vec::new(),
@@ -1105,8 +1140,12 @@ impl Viewer {
         });
     }
 
-    pub fn set_look(&self, theme: &'static Theme, zoom: f32) {
+    pub fn set_look(&self, theme: &'static Theme, fonts: Fonts, zoom: f32) {
         self.update(|state| {
+            if state.gfx.fonts != fonts {
+                state.gfx.fonts = fonts;
+                state.gfx.formats.borrow_mut().clear();
+            }
             state.gfx.theme = theme;
             state.gfx.zoom = zoom;
             state.relayout();

@@ -12,6 +12,7 @@ pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;
 pub const SAVE_AS: u16 = 103;
 pub const EXIT: u16 = 104;
+pub const SETTINGS: u16 = 105;
 pub const UNDO: u16 = 110;
 pub const REDO: u16 = 111;
 pub const CUT: u16 = 112;
@@ -49,7 +50,7 @@ pub const RECENT: u16 = 200;
 pub fn accelerators() -> Result<HACCEL> {
     let (c, s, a) = (FCONTROL, FSHIFT, FALT);
     let mut table = vec![
-        (c, VK_N, NEW), (c, VK_O, OPEN), (c, VK_S, SAVE), (c | s, VK_S, SAVE_AS),
+        (c, VK_N, NEW), (c, VK_O, OPEN), (c, VK_S, SAVE), (c | s, VK_S, SAVE_AS), (c, VK_OEM_COMMA, SETTINGS),
         (c, VK_F, FIND), (c, VK_H, REPLACE), (ACCEL_VIRT_FLAGS(0), VK_F3, FIND_NEXT), (s, VK_F3, FIND_PREVIOUS),
         (c, VK_B, BOLD), (c, VK_I, ITALIC), (c, VK_E, CODE), (c, VK_K, LINK), (c | s, VK_I, IMAGE), (c | s, VK_X, STRIKE),
         (c | s, VK_8, BULLETS), (c | s, VK_9, QUOTE),

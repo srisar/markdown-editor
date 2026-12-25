@@ -41,6 +41,7 @@ pub struct Look {
     pub theme: &'static Theme,
     pub text: HFONT,
     pub icons: HFONT,
+    pub small_icons: HFONT,
     pub dpi: i32,
 }
 

@@ -1,4 +1,4 @@
-//! The box for adding or changing a link, drawn in the program's own font and colours.
+//! Dialog windows in the program's own font and colours, and the controls inside them.
 use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::*;
@@ -8,132 +8,110 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::menu::Look;
 use crate::theme::bgr;
 
-const LABEL: i32 = 10;
-const ADDRESS: i32 = 11;
-const REMOVE: i32 = 12;
+/// Height of a text field, list or button at 96 dots per inch.
+pub const FIELD: i32 = 30;
+const CHECK: &str = "\u{E73E}";
+const ARROW: &str = "\u{E70D}";
 
-/// Sizes at 96 dots per inch.
-const WIDTH: i32 = 440;
-const HEIGHT: i32 = 164;
-const PAD: i32 = 16;
-const FIELD: i32 = 30;
-const FIELD_LEFT: i32 = 84;
-const BUTTON: i32 = 96;
-
-pub enum Answer {
-    Set { label: String, address: String },
-    Remove,
+/// How a button is drawn.
+pub enum Role {
+    Normal,
+    /// The one Enter presses.
+    Main,
+    /// Chooses a page; true for the page that is shown.
+    Page(bool),
 }
 
-struct Form {
-    look: Look,
+/// What a dialog does.
+pub trait Content {
+    /// Draws anything besides the controls.
+    fn paint(&self, _dialog: &Dialog, _dc: HDC) {}
+    fn role(&self, _id: i32) -> Role {
+        Role::Normal
+    }
+    /// The button that Enter presses unless another button has the focus.
+    fn default_button(&self) -> i32;
+    /// The control `id` reports `code`. Buttons only report being pressed.
+    fn command(&self, dialog: &Dialog, id: i32, code: u32);
+}
+
+pub struct Dialog {
+    pub look: Look,
+    owner: HWND,
+    window: HWND,
+    instance: HINSTANCE,
     background: HBRUSH,
-    label: Cell<HWND>,
-    address: Cell<HWND>,
-    editing: bool,
-    answer: RefCell<Option<Answer>>,
+    /// Text fields, with the frames drawn around them.
+    fields: RefCell<Vec<(HWND, RECT)>>,
     done: Cell<bool>,
 }
 
-/// Asks for a link's text and address. `None` means it was cancelled.
-pub fn ask_link(owner: HWND, look: Look, label: &str, address: &str, editing: bool) -> Result<Option<Answer>> {
-    unsafe {
-        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(procedure),
-            hInstance: instance,
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: w!("MarkdownEditorDialog"),
-            ..Default::default()
-        };
-        // Fails harmlessly when the class is already there.
-        RegisterClassExW(&class);
-
-        let form = Form {
-            background: CreateSolidBrush(COLORREF(bgr(look.theme.editor) as u32)),
-            look,
-            label: Cell::default(),
-            address: Cell::default(),
-            editing,
-            answer: RefCell::default(),
-            done: Cell::new(false),
-        };
-        let result = form.run(owner, instance, label, address);
-        let _ = DeleteObject(form.background.into());
-        result?;
-        Ok(form.answer.take())
-    }
+/// What the window procedure needs; the window points to it while the dialog runs.
+struct Running<'a> {
+    dialog: &'a Dialog,
+    content: &'a dyn Content,
 }
 
-impl Form {
-    unsafe fn run(&self, owner: HWND, instance: HINSTANCE, label: &str, address: &str) -> Result<()> {
-        let scale = |size| self.look.scale(size);
-        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-        let extended = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+impl Dialog {
+    /// Creates a hidden dialog in the middle of its owner. Sizes and positions here and
+    /// below are at 96 dots per inch.
+    pub fn new(owner: HWND, look: Look, title: &str, width: i32, height: i32) -> Result<Dialog> {
         unsafe {
-            let mut outer = RECT { left: 0, top: 0, right: scale(WIDTH), bottom: scale(HEIGHT) };
-            AdjustWindowRectExForDpi(&mut outer, style, false, extended, self.look.dpi as u32)?;
+            let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(procedure),
+                hInstance: instance,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpszClassName: w!("MarkdownEditorDialog"),
+                ..Default::default()
+            };
+            // Fails harmlessly when the class is already there.
+            RegisterClassExW(&class);
+
+            let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+            let extended = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+            let mut outer = RECT { left: 0, top: 0, right: look.scale(width), bottom: look.scale(height) };
+            AdjustWindowRectExForDpi(&mut outer, style, false, extended, look.dpi as u32)?;
             let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
             let mut around = RECT::default();
             GetWindowRect(owner, &mut around)?;
-            let title = if self.editing { w!("Edit link") } else { w!("Add link") };
             let window = CreateWindowExW(
-                extended, w!("MarkdownEditorDialog"), title, style,
+                extended, w!("MarkdownEditorDialog"), &HSTRING::from(title), style,
                 (around.left + around.right - width) / 2, (around.top + around.bottom - height) / 2, width, height,
                 Some(owner), None, Some(instance), None,
             )?;
-            let dark = windows::core::BOOL::from(self.look.theme.dark);
+            let dark = windows::core::BOOL::from(look.theme.dark);
             let _ = DwmSetWindowAttribute(
                 window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), size_of_val(&dark) as u32,
             );
+            Ok(Dialog {
+                background: CreateSolidBrush(COLORREF(bgr(look.theme.editor) as u32)),
+                look,
+                owner,
+                window,
+                instance,
+                fields: RefCell::default(),
+                done: Cell::new(false),
+            })
+        }
+    }
 
-            let child = |class: PCWSTR, text: &str, style: i32, id: i32, area: RECT| {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0), class, &HSTRING::from(text),
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(style as u32),
-                    area.left, area.top, area.right - area.left, area.bottom - area.top,
-                    Some(window), Some(HMENU(id as usize as _)), Some(instance), None,
-                )
-            };
-            let line = self.text_height();
-            for (id, text, slot) in [(LABEL, label, &self.label), (ADDRESS, address, &self.address)] {
-                let mut area = self.field(id);
-                area.left += scale(8);
-                area.right -= scale(8);
-                area.top = (area.top + area.bottom - line) / 2;
-                area.bottom = area.top + line;
-                let edit = child(w!("EDIT"), text, ES_AUTOHSCROLL, id, area)?;
-                SendMessageW(edit, WM_SETFONT, Some(WPARAM(self.look.text.0 as usize)), None);
-                SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                slot.set(edit);
-            }
-            let top = scale(HEIGHT - PAD - FIELD);
-            let button = |text: &str, id: i32, left: i32| {
-                let area = RECT { left, top, right: left + scale(BUTTON), bottom: top + scale(FIELD) };
-                child(w!("BUTTON"), text, BS_OWNERDRAW, id, area)
-            };
-            let right = scale(WIDTH - PAD - BUTTON);
-            button(if self.editing { "Update" } else { "Insert" }, IDOK.0, right - scale(BUTTON + 8))?;
-            button("Cancel", IDCANCEL.0, right)?;
-            if self.editing {
-                button("Remove link", REMOVE, scale(PAD))?;
-            }
-
-            // From here on the window can find this form.
-            SetWindowLongPtrW(window, GWLP_USERDATA, std::ptr::from_ref(self) as isize);
-            let _ = EnableWindow(owner, false);
-            let _ = ShowWindow(window, SW_SHOW);
-            // Start at whatever is still missing.
-            let first = if label.is_empty() || !address.is_empty() { &self.label } else { &self.address };
-            let _ = SetFocus(Some(first.get()));
-
+    /// Shows the dialog and waits until it is closed.
+    pub fn run(&self, content: &dyn Content, first: HWND) {
+        let running = Running { dialog: self, content };
+        unsafe {
+            SetWindowLongPtrW(self.window, GWLP_USERDATA, &raw const running as isize);
+            let _ = EnableWindow(self.owner, false);
+            let _ = ShowWindow(self.window, SW_SHOW);
+            let _ = SetFocus(Some(first));
             let mut message = MSG::default();
             while !self.done.get() {
                 if !GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -141,18 +119,118 @@ impl Form {
                     PostQuitMessage(message.wParam.0 as i32);
                     break;
                 }
-                if !IsDialogMessageW(window, &message).as_bool() {
+                if !IsDialogMessageW(self.window, &message).as_bool() {
                     let _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
             }
-            // Enable the owner first, or Windows brings another program to the front.
-            let _ = EnableWindow(owner, true);
-            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-            let _ = DestroyWindow(window);
+            SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
         }
-        Ok(())
     }
+
+    pub fn close(&self) {
+        self.done.set(true);
+    }
+
+    // ---- Controls
+
+    fn area(&self, left: i32, top: i32, width: i32, height: i32) -> RECT {
+        let scale = |size| self.look.scale(size);
+        RECT { left: scale(left), top: scale(top), right: scale(left + width), bottom: scale(top + height) }
+    }
+
+    fn child(&self, class: PCWSTR, text: &str, style: i32, id: i32, area: RECT) -> Result<HWND> {
+        unsafe {
+            let child = CreateWindowExW(
+                WINDOW_EX_STYLE(0), class, &HSTRING::from(text),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style as u32),
+                area.left, area.top, area.right - area.left, area.bottom - area.top,
+                Some(self.window), Some(HMENU(id as usize as _)), Some(self.instance), None,
+            )?;
+            SendMessageW(child, WM_SETFONT, Some(WPARAM(self.look.text.0 as usize)), None);
+            Ok(child)
+        }
+    }
+
+    /// Text that names the control added after it, also for screen readers.
+    pub fn label(&self, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
+        // SS_CENTERIMAGE | SS_NOPREFIX: centred vertically, and `&` is just a character.
+        self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, FIELD))
+    }
+
+    pub fn text_field(&self, id: i32, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
+        let frame = self.area(left, top, width, FIELD);
+        let (pad, line) = (self.look.scale(8), self.text_height());
+        let top = (frame.top + frame.bottom - line) / 2;
+        let inside = RECT { left: frame.left + pad, top, right: frame.right - pad, bottom: top + line };
+        let edit = self.child(w!("EDIT"), text, WS_TABSTOP.0 as i32 | ES_AUTOHSCROLL, id, inside)?;
+        unsafe { SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
+        self.fields.borrow_mut().push((edit, frame));
+        Ok(edit)
+    }
+
+    pub fn button(&self, id: i32, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
+        let style = WS_TABSTOP.0 as i32 | BS_OWNERDRAW;
+        self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, FIELD))
+    }
+
+    pub fn check_box(&self, id: i32, text: &str, on: bool, left: i32, top: i32, width: i32) -> Result<HWND> {
+        let style = WS_TABSTOP.0 as i32 | BS_AUTOCHECKBOX;
+        let check = self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, FIELD))?;
+        unsafe { SendMessageW(check, BM_SETCHECK, Some(WPARAM(on as usize)), None) };
+        Ok(check)
+    }
+
+    /// A field that drops down a list of choices.
+    pub fn list<T: AsRef<str>>(
+        &self, id: i32, choices: &[T], chosen: usize, left: i32, top: i32, width: i32,
+    ) -> Result<HWND> {
+        let style = (WS_TABSTOP.0 | WS_VSCROLL.0) as i32 | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+        let list = self.child(w!("COMBOBOX"), "", style, id, self.area(left, top, width, FIELD))?;
+        let ask = |message, wparam: usize, lparam: isize| unsafe {
+            SendMessageW(list, message, Some(WPARAM(wparam)), Some(LPARAM(lparam)))
+        };
+        for choice in choices {
+            ask(CB_ADDSTRING, 0, HSTRING::from(choice.as_ref()).as_ptr() as isize);
+        }
+        ask(CB_SETITEMHEIGHT, 0, self.look.scale(26) as isize);
+        // The closed field adds a border of its own to this height.
+        ask(CB_SETITEMHEIGHT, usize::MAX, self.look.scale(FIELD) as isize - 6);
+        ask(CB_SETMINVISIBLE, 12, 0);
+        ask(CB_SETCURSEL, chosen, 0);
+        unsafe {
+            let mut info = COMBOBOXINFO { cbSize: size_of::<COMBOBOXINFO>() as u32, ..Default::default() };
+            if GetComboBoxInfo(list, &mut info).is_ok() {
+                let name = if self.look.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
+                let _ = SetWindowTheme(info.hwndList, name, None);
+            }
+            let _ = SetWindowSubclass(list, Some(list_procedure), 1, 0);
+        }
+        Ok(list)
+    }
+
+    /// The text of a control.
+    pub fn text_of(control: HWND) -> String {
+        unsafe {
+            let mut units = vec![0u16; GetWindowTextLengthW(control) as usize + 1];
+            let len = GetWindowTextW(control, &mut units) as usize;
+            String::from_utf16_lossy(&units[..len])
+        }
+    }
+
+    pub fn control(&self, id: i32) -> HWND {
+        unsafe { GetDlgItem(Some(self.window), id) }.unwrap_or_default()
+    }
+
+    pub fn is_checked(&self, id: i32) -> bool {
+        unsafe { SendMessageW(self.control(id), BM_GETCHECK, None, None) }.0 != 0
+    }
+
+    pub fn chosen(&self, id: i32) -> Option<usize> {
+        usize::try_from(unsafe { SendMessageW(self.control(id), CB_GETCURSEL, None, None) }.0).ok()
+    }
+
+    // ---- Drawing
 
     fn text_height(&self) -> i32 {
         unsafe {
@@ -166,21 +244,11 @@ impl Form {
         }
     }
 
-    fn field(&self, id: i32) -> RECT {
-        let top = PAD + (id - LABEL) * (FIELD + 10);
-        RECT {
-            left: self.look.scale(FIELD_LEFT),
-            top: self.look.scale(top),
-            right: self.look.scale(WIDTH - PAD),
-            bottom: self.look.scale(top + FIELD),
-        }
-    }
-
-    fn text_of(edit: HWND) -> String {
+    pub fn fill(&self, dc: HDC, area: RECT, colour: u32) {
         unsafe {
-            let mut units = vec![0u16; GetWindowTextLengthW(edit) as usize + 1];
-            let len = GetWindowTextW(edit, &mut units) as usize;
-            String::from_utf16_lossy(&units[..len])
+            let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
+            FillRect(dc, &area, brush);
+            let _ = DeleteObject(brush.into());
         }
     }
 
@@ -199,106 +267,218 @@ impl Form {
         }
     }
 
-    fn write(&self, dc: HDC, text: &str, mut area: RECT, colour: u32, align: DRAW_TEXT_FORMAT) {
+    fn write(&self, dc: HDC, text: &str, mut area: RECT, font: HFONT, colour: u32, align: DRAW_TEXT_FORMAT) {
         let mut units: Vec<u16> = text.encode_utf16().collect();
         if units.is_empty() {
             return; // `DrawTextW` crashes on empty text.
         }
         unsafe {
-            let before = SelectObject(dc, self.look.text.into());
+            let before = SelectObject(dc, font.into());
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(bgr(colour) as u32));
-            DrawTextW(dc, &mut units, &mut area, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            let format = align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+            DrawTextW(dc, &mut units, &mut area, format);
             SelectObject(dc, before);
         }
     }
 
-    unsafe fn paint(&self, window: HWND) {
+    unsafe fn paint(&self, content: &dyn Content) {
         let theme = self.look.theme;
         unsafe {
             let mut paint = PAINTSTRUCT::default();
-            let dc = BeginPaint(window, &mut paint);
+            let dc = BeginPaint(self.window, &mut paint);
             FillRect(dc, &paint.rcPaint, self.background);
+            content.paint(self, dc);
             let focus = GetFocus();
-            for (id, name, edit) in [(LABEL, "Text", &self.label), (ADDRESS, "Address", &self.address)] {
-                let area = self.field(id);
-                let border = if focus == edit.get() { theme.accent } else { theme.border };
-                self.rounded(dc, area, theme.editor, border);
-                self.write(dc, name, RECT { left: self.look.scale(PAD), ..area }, theme.text, DT_LEFT);
+            for (edit, frame) in &*self.fields.borrow() {
+                self.rounded(dc, *frame, theme.editor, if focus == *edit { theme.accent } else { theme.border });
             }
-            let _ = EndPaint(window, &paint);
+            let _ = EndPaint(self.window, &paint);
         }
     }
 
-    unsafe fn draw_button(&self, item: &DRAWITEMSTRUCT) {
+    unsafe fn draw_button(&self, item: &DRAWITEMSTRUCT, role: Role) {
         let theme = self.look.theme;
         let has = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
-        unsafe { FillRect(item.hDC, &item.rcItem, self.background) };
-        let main = item.CtlID == IDOK.0 as u32;
-        let fill = match (has(ODS_SELECTED), main) {
-            (true, _) => theme.hover,
-            (false, true) => theme.pressed,
-            (false, false) => theme.bar,
+        let mut area = item.rcItem;
+        let focus = has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT);
+        let (behind, fill, border, align) = match role {
+            Role::Page(shown) => {
+                let fill = if shown { theme.pressed } else { theme.bar };
+                (theme.bar, fill, fill, DT_LEFT)
+            }
+            Role::Main => (theme.editor, theme.pressed, theme.border, DT_CENTER),
+            Role::Normal => (theme.editor, theme.bar, theme.border, DT_CENTER),
         };
-        let border = if has(ODS_FOCUS) { theme.accent } else { theme.border };
-        self.rounded(item.hDC, item.rcItem, fill, border);
-        self.write(item.hDC, &Self::text_of(item.hwndItem), item.rcItem, theme.text, DT_CENTER);
+        self.fill(item.hDC, area, behind);
+        let fill = if has(ODS_SELECTED) { theme.hover } else { fill };
+        self.rounded(item.hDC, area, fill, if focus { theme.accent } else { border });
+        if align == DT_LEFT {
+            area.left += self.look.scale(12);
+        }
+        self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.text, theme.text, align);
     }
 
-    fn command(&self, window: HWND, id: i32, code: u32) {
-        match id {
-            LABEL | ADDRESS if code == EN_SETFOCUS || code == EN_KILLFOCUS => unsafe {
-                let _ = InvalidateRect(Some(window), Some(&self.field(id)), false);
-            },
-            _ if id == IDOK.0 => {
-                let address = Self::text_of(self.address.get());
-                if address.trim().is_empty() {
-                    unsafe {
-                        let _ = SetFocus(Some(self.address.get()));
-                    }
-                    return;
-                }
-                let label = Self::text_of(self.label.get());
-                *self.answer.borrow_mut() = Some(Answer::Set { label, address });
-                self.done.set(true);
+    unsafe fn draw_check_box(&self, item: &NMCUSTOMDRAW) {
+        let (theme, dc, area) = (self.look.theme, item.hdc, item.rc);
+        let has = |state: NMCUSTOMDRAW_DRAW_STATE_FLAGS| item.uItemState.0 & state.0 != 0;
+        let on = unsafe { SendMessageW(item.hdr.hwndFrom, BM_GETCHECK, None, None) }.0 != 0;
+        self.fill(dc, area, theme.editor);
+        if has(CDIS_FOCUS) && has(CDIS_SHOWKEYBOARDCUES) {
+            self.rounded(dc, area, theme.editor, theme.accent);
+        }
+        let side = self.look.scale(18);
+        let (left, top) = (area.left + self.look.scale(6), (area.top + area.bottom - side) / 2);
+        let square = RECT { left, top, right: left + side, bottom: top + side };
+        let fill = match (on, has(CDIS_SELECTED)) {
+            (true, _) => theme.accent,
+            (false, true) => theme.hover,
+            (false, false) => theme.editor,
+        };
+        self.rounded(dc, square, fill, if on { theme.accent } else { theme.faint });
+        if on {
+            self.write(dc, CHECK, square, self.look.small_icons, theme.editor, DT_CENTER);
+        }
+        let words = RECT { left: square.right + self.look.scale(9), ..area };
+        self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.text, theme.text, DT_LEFT);
+    }
+
+    /// Draws one line of an opened list.
+    unsafe fn draw_choice(&self, item: &DRAWITEMSTRUCT) {
+        if item.itemState.0 & ODS_COMBOBOXEDIT.0 != 0 || item.itemID == u32::MAX {
+            // The closed field is drawn by `draw_list`.
+            unsafe {
+                let _ = InvalidateRect(Some(item.hwndItem), None, false);
             }
-            REMOVE => {
-                *self.answer.borrow_mut() = Some(Answer::Remove);
-                self.done.set(true);
-            }
-            _ if id == IDCANCEL.0 => self.done.set(true),
-            _ => {}
+            return;
+        }
+        let theme = self.look.theme;
+        let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
+        self.fill(item.hDC, item.rcItem, if selected { theme.pressed } else { theme.editor });
+        let mut area = item.rcItem;
+        area.left += self.look.scale(9);
+        let text = unsafe { choice_text(item.hwndItem, item.itemID as usize) };
+        self.write(item.hDC, &text, area, self.look.text, theme.text, DT_LEFT);
+    }
+
+    /// Draws a list's closed field.
+    unsafe fn draw_list(&self, list: HWND) {
+        let theme = self.look.theme;
+        unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(list, &mut paint);
+            let mut area = RECT::default();
+            let _ = GetClientRect(list, &mut area);
+            self.fill(dc, area, theme.editor);
+            let border = if GetFocus() == list { theme.accent } else { theme.border };
+            self.rounded(dc, area, theme.editor, border);
+            area.left += self.look.scale(9);
+            area.right -= self.look.scale(9);
+            self.write(dc, ARROW, area, self.look.small_icons, theme.muted, DT_RIGHT);
+            area.right -= self.look.scale(14);
+            self.write(dc, &Self::text_of(list), area, self.look.text, theme.text, DT_LEFT);
+            let _ = EndPaint(list, &paint);
         }
     }
 }
 
+impl Drop for Dialog {
+    fn drop(&mut self) {
+        unsafe {
+            // Enable the owner first, or Windows brings another program to the front.
+            let _ = EnableWindow(self.owner, true);
+            let _ = DestroyWindow(self.window);
+            let _ = DeleteObject(self.background.into());
+        }
+    }
+}
+
+unsafe fn choice_text(list: HWND, index: usize) -> String {
+    unsafe {
+        let index = Some(WPARAM(index));
+        let len = SendMessageW(list, CB_GETLBTEXTLEN, index, None).0.max(0) as usize;
+        let mut units = vec![0u16; len + 1];
+        SendMessageW(list, CB_GETLBTEXT, index, Some(LPARAM(units.as_mut_ptr() as isize)));
+        String::from_utf16_lossy(&units[..len])
+    }
+}
+
+/// The dialog whose window this is, while it runs.
+unsafe fn running<'a>(window: HWND) -> Option<&'a Running<'a>> {
+    unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const Running).as_ref() }
+}
+
 extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
-        let form = (GetWindowLongPtrW(window, GWLP_USERDATA) as *const Form).as_ref();
-        let Some(form) = form else { return DefWindowProcW(window, message, wparam, lparam) };
+        let Some(Running { dialog, content }) = running(window) else {
+            return DefWindowProcW(window, message, wparam, lparam);
+        };
         match message {
-            WM_PAINT => form.paint(window),
+            WM_PAINT => dialog.paint(*content),
             WM_ERASEBKGND => return LRESULT(1),
-            WM_CTLCOLOREDIT => {
+            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let dc = HDC(wparam.0 as _);
-                SetTextColor(dc, COLORREF(bgr(form.look.theme.text) as u32));
-                SetBkColor(dc, COLORREF(bgr(form.look.theme.editor) as u32));
-                return LRESULT(form.background.0 as isize);
+                SetTextColor(dc, COLORREF(bgr(dialog.look.theme.text) as u32));
+                SetBkColor(dc, COLORREF(bgr(dialog.look.theme.editor) as u32));
+                return LRESULT(dialog.background.0 as isize);
             }
             WM_DRAWITEM => {
-                form.draw_button(&*(lparam.0 as *const DRAWITEMSTRUCT));
+                let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                match item.CtlType {
+                    ODT_COMBOBOX => dialog.draw_choice(item),
+                    _ => dialog.draw_button(item, content.role(item.CtlID as i32)),
+                }
                 return LRESULT(1);
             }
-            WM_COMMAND => form.command(window, (wparam.0 & 0xFFFF) as i32, (wparam.0 >> 16) as u32),
-            // Enter presses the focused button, or the first one from a text field.
+            WM_NOTIFY => {
+                let item = &*(lparam.0 as *const NMCUSTOMDRAW);
+                if item.hdr.code == NM_CUSTOMDRAW && item.dwDrawStage == CDDS_PREPAINT {
+                    dialog.draw_check_box(item);
+                    return LRESULT(CDRF_SKIPDEFAULT as isize);
+                }
+                return LRESULT(CDRF_DODEFAULT as isize);
+            }
+            WM_COMMAND => {
+                let (id, code) = ((wparam.0 & 0xFFFF) as i32, (wparam.0 >> 16) as u32);
+                let field = dialog.fields.borrow().iter().find(|(edit, _)| edit.0 as isize == lparam.0).copied();
+                match field {
+                    Some((_, frame)) if code == EN_SETFOCUS || code == EN_KILLFOCUS => {
+                        let _ = InvalidateRect(Some(window), Some(&frame), false);
+                    }
+                    _ => content.command(dialog, id, code),
+                }
+            }
             DM_GETDEFID => {
-                let focused = GetDlgCtrlID(GetFocus());
-                let id = if [REMOVE, IDCANCEL.0].contains(&focused) { focused } else { IDOK.0 };
+                let focus = GetFocus();
+                let is_button = GetWindowLongW(focus, GWL_STYLE) & BS_TYPEMASK == BS_OWNERDRAW;
+                let id = if is_button { GetDlgCtrlID(focus) } else { content.default_button() };
                 return LRESULT(((DC_HASDEFID << 16) | id as u32) as isize);
             }
-            WM_CLOSE => form.done.set(true),
+            WM_CLOSE => dialog.close(),
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
         LRESULT(0)
+    }
+}
+
+/// Draws lists ourselves, because Windows only lets a program draw what is inside the frame.
+extern "system" fn list_procedure(
+    list: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    unsafe {
+        let dialog = GetParent(list).ok().and_then(|parent| running(parent)).map(|running| running.dialog);
+        match (message, dialog) {
+            (WM_PAINT, Some(dialog)) => {
+                dialog.draw_list(list);
+                return LRESULT(0);
+            }
+            (WM_ERASEBKGND, Some(_)) => return LRESULT(1),
+            _ => {}
+        }
+        let result = DefSubclassProc(list, message, wparam, lparam);
+        if matches!(message, WM_SETFOCUS | WM_KILLFOCUS | CB_SETCURSEL) {
+            let _ = InvalidateRect(Some(list), None, false);
+        }
+        result
     }
 }

@@ -70,9 +70,9 @@ impl Sci {
     }
 
     /// Sends a message whose second argument is a zero-terminated string.
-    fn send_str(&self, message: u32, wparam: usize, text: &str) {
+    pub fn send_str(&self, message: u32, wparam: usize, text: &str) -> isize {
         let text = format!("{text}\0");
-        self.send(message, wparam, text.as_ptr() as isize);
+        self.send(message, wparam, text.as_ptr() as isize)
     }
 
     fn configure(&self) {
@@ -85,7 +85,6 @@ impl Sci {
         self.send(SCI_SETADDITIONALSELECTIONTYPING, 1, 0);
         self.send(SCI_SETMULTIPASTE, SC_MULTIPASTE_EACH as usize, 0);
         self.send(SCI_SETUSETABS, 0, 0);
-        self.send(SCI_SETTABWIDTH, 4, 0);
         self.send(SCI_SETWRAPINDENTMODE, SC_WRAPINDENT_SAME as usize, 0);
         self.send(SCI_SETSCROLLWIDTH, 1, 0);
         self.send(SCI_SETSCROLLWIDTHTRACKING, 1, 0);
@@ -93,12 +92,14 @@ impl Sci {
         self.send(SCI_SETEXTRADESCENT, 2, 0);
         self.send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER as isize);
         self.send(SCI_SETMARGINWIDTHN, 1, 0);
+        self.send(SCI_AUTOCSETSEPARATOR, '\n' as usize, 0);
+        self.send(SCI_AUTOCSETMAXHEIGHT, 8, 0);
     }
 
-    pub fn set_theme(&self, theme: &Theme, font: &str) {
+    pub fn set_look(&self, theme: &Theme, font: &str, size: i32) {
         let default = STYLE_DEFAULT as usize;
         self.send_str(SCI_STYLESETFONT, default, font);
-        self.send(SCI_STYLESETSIZE, default, 11);
+        self.send(SCI_STYLESETSIZE, default, size as isize);
         self.send(SCI_STYLESETFORE, default, bgr(theme.text));
         self.send(SCI_STYLESETBACK, default, bgr(theme.editor));
         self.send(SCI_STYLECLEARALL, 0, 0);
@@ -130,6 +131,14 @@ impl Sci {
             SC_ELEMENT_SELECTION_INACTIVE_BACK,
         ] {
             self.send(SCI_SETELEMENTCOLOUR, element as usize, opaque(theme.selection));
+        }
+        for (element, colour) in [
+            (SC_ELEMENT_LIST, theme.text),
+            (SC_ELEMENT_LIST_BACK, theme.bar),
+            (SC_ELEMENT_LIST_SELECTED, theme.text),
+            (SC_ELEMENT_LIST_SELECTED_BACK, theme.pressed),
+        ] {
+            self.send(SCI_SETELEMENTCOLOUR, element as usize, opaque(colour));
         }
     }
 

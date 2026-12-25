@@ -1,4 +1,5 @@
 use mdcore::settings::*;
+use mdcore::text::Eol;
 
 #[test]
 fn settings_round_trip() {
@@ -11,6 +12,16 @@ fn settings_round_trip() {
         split: 0.25,
         window: Some([-10, 20, 800, 600]),
         maximized: true,
+        editor_font: Font { name: "Fira Code = é".into(), size: 14 },
+        preview_font: Font { name: "Georgia".into(), size: 13 },
+        code_font: Font { name: String::new(), size: 9 },
+        indent: 2,
+        new_eol: Eol::Lf,
+        close_brackets: false,
+        close_marks: true,
+        emoji: false,
+        copy_line: true,
+        typewriter: true,
         recent: vec![r"C:\a=b\é.md".into(), "D:/x.md".into()],
     };
     assert_eq!(Settings::parse(&s.serialize()), s);
@@ -26,6 +37,9 @@ fn bad_values_keep_their_defaults() {
 fn out_of_range_values_are_limited() {
     let s = Settings::parse("split=7\nzoom=5000\nwindow=0,0,1,1");
     assert_eq!((s.split, s.zoom, s.window), (0.9, 30, None));
+    let s = Settings::parse("editor_size=1\npreview_size=900\nindent=0\ncode_size=x\nnew_eol=cr");
+    assert_eq!((s.editor_font.size, s.preview_font.size, s.indent), (6, 72, 1));
+    assert_eq!((s.code_font.size, s.new_eol), (10, Eol::CrLf));
 }
 
 #[test]
