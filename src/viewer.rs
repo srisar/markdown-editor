@@ -4,7 +4,7 @@
 //! height. The scroll position is therefore kept as "this block, this far down"
 //! rather than as a distance from the top, so corrected estimates never make
 //! the text jump.
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -64,7 +64,7 @@ pub struct Viewer {
     owner: HWND,
     state: RefCell<State>,
     /// Set once a document has been drawn, for measuring start-up.
-    pub painted: Cell<bool>,
+    pub painted: std::cell::Cell<bool>,
 }
 
 enum Picture {
@@ -856,7 +856,7 @@ impl State {
     }
 
     fn table(
-        &mut self, align: &[Align], rows: &[Vec<Rich>], size: f32, colour: u32,
+        &mut self, align: &[Align], rows: &[Vec<Cell>], size: f32, colour: u32,
         (x, y, width): (f32, f32, f32), out: &mut Laid,
     ) -> Result<f32> {
         let columns = align.len();
@@ -865,7 +865,7 @@ impl State {
         let mut min = vec![0.0f32; columns];
         for (index, row) in rows.iter().enumerate() {
             for (column, cell) in row.iter().enumerate().take(columns) {
-                let layout = self.rich_layout(cell, size, index == 0, 100_000.0)?;
+                let layout = self.rich_layout(&cell.rich, size, index == 0, 100_000.0)?;
                 // A little slack, so rounding never wraps a cell that fits.
                 natural[column] = natural[column].max(metrics(&layout).width + pad + 1.0);
                 let word = unsafe { layout.DetermineMinWidth()? };
@@ -882,7 +882,7 @@ impl State {
             let mut height = size * 1.33;
             for (column, cell) in row.iter().enumerate().take(columns) {
                 let area = (left + CELL_PAD.0, at + CELL_PAD.1, (widths[column] - pad).max(1.0));
-                height = height.max(self.rich(cell, size, index == 0, colour, area, align[column], out)?);
+                height = height.max(self.rich(&cell.rich, size, index == 0, colour, area, align[column], out)?);
                 left += widths[column];
             }
             height += 2.0 * CELL_PAD.1;
@@ -1194,7 +1194,7 @@ impl State {
         }
         let rich = match &self.doc.blocks[pos.block].kind {
             Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => rich,
-            Kind::Table { rows, .. } => rows.iter().flatten().nth(pos.run)?,
+            Kind::Table { rows, .. } => &rows.iter().flatten().nth(pos.run)?.rich,
             _ => return None,
         };
         let byte = byte_offset(&rich.text, pos.offset);
@@ -1339,7 +1339,7 @@ impl Viewer {
                 hwnd,
                 owner,
                 state: RefCell::new(state),
-                painted: Cell::new(false),
+                painted: std::cell::Cell::new(false),
             });
             // The window borrows the viewer; `App` keeps it alive until the program ends.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&viewer) as isize);
@@ -1757,7 +1757,7 @@ impl Viewer {
                     for (block, entry) in state.doc.blocks.iter().zip(&mut state.entries) {
                         let affected = match &block.kind {
                             Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => shows(rich),
-                            Kind::Table { rows, .. } => rows.iter().flatten().any(shows),
+                            Kind::Table { rows, .. } => rows.iter().flatten().any(|cell| shows(&cell.rich)),
                             _ => false,
                         };
                         if affected {

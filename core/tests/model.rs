@@ -168,9 +168,9 @@ fn tables_keep_alignment_and_header_first() {
     let b = blocks("|a|b|c|\n|:-|:-:|-:|\n|1|**2**|3|");
     let Kind::Table { align, rows } = &b[0].kind else { panic!() };
     assert_eq!(align, &vec![Align::Left, Align::Center, Align::Right]);
-    let text: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect()).collect();
+    let text: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(|c| c.rich.text.as_str()).collect()).collect();
     assert_eq!(text, vec![vec!["a", "b", "c"], vec!["1", "2", "3"]]);
-    assert_eq!(spans(&rows[1][1]), vec![("2", Style::BOLD, None)]);
+    assert_eq!(spans(&rows[1][1].rich), vec![("2", Style::BOLD, None)]);
 }
 
 #[test]

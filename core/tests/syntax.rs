@@ -8,7 +8,7 @@ const NONE: Syntax =
 fn rich(source: &str, syntax: Syntax) -> Rich {
     match parse_with(source, syntax).blocks.remove(0).kind {
         Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => rich,
-        Kind::Table { mut rows, .. } => rows.remove(0).remove(0),
+        Kind::Table { mut rows, .. } => rows.remove(0).remove(0).rich,
         other => panic!("{other:?}"),
     }
 }
