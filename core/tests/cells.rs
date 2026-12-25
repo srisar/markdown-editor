@@ -116,7 +116,8 @@ fn places_hold_for_any_mix_of_marks() {
 
 // ---- Editing. `¦` is the caret.
 
-use mdcore::cells::{self, Target};
+use mdcore::cells;
+use mdcore::typing::Target;
 use mdcore::edit::Change;
 
 fn apply(source: &str, change: &Change) -> String {
@@ -234,7 +235,7 @@ fn places_go_both_ways() {
     assert_eq!(found(at("b**")), Some((1, 0, 0, 2)));
     assert_eq!(found(at("|  |") + 2), Some((1, 0, 1, 0)));
     assert_eq!(found(at("||") + 1), Some((1, 1, 0, 0)));
-    assert_eq!((found(0), found(at("|---") + 2)), (None, None));
+    assert_eq!((found(0), found(at("|---") + 2)), (Some((0, 0, 0, 0)), None));
 }
 
 #[test]

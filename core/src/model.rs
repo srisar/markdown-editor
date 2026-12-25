@@ -240,12 +240,12 @@ pub fn open_place(source: &str, caret: usize) -> Option<usize> {
     let start = source.get(..caret)?.rfind(['\n', '\r']).map_or(0, |at| at + 1);
     let end = source[caret..].find(['\n', '\r']).map_or(source.len(), |at| at + caret);
     let line = &source[start..end];
-    let mut at = 0;
+    let (mut at, mut in_item) = (0, false);
     loop {
         let rest = &line[at..];
         let blank = rest.len() - rest.trim_start_matches([' ', '\t']).len();
         let rest = &rest[blank..];
-        if rest == ">" {
+        if rest == ">" || (in_item && matches!(rest, "[ ]" | "[x]" | "[X]")) {
             return Some(start + at + blank);
         }
         let note = rest.strip_prefix("[^").and_then(|rest| rest.find("]:")).map(|end| end + 4);
@@ -268,6 +268,7 @@ pub fn open_place(source: &str, caret: usize) -> Option<usize> {
             };
             return is_half.then_some(start + at + blank);
         }
+        in_item = !rest.starts_with('>');
         at += blank + len;
     }
 }

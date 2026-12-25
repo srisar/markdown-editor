@@ -127,6 +127,7 @@ fn half_typed_marks_are_letters_until_the_caret_leaves() {
         assert_eq!(texts(&format!("a\n\n{mark}¦\n\nb\n")), ["a", mark, "b"]);
     }
     assert_eq!(texts("- -¦\n"), ["-"]);
+    assert_eq!(texts("- [ ]¦\n"), ["[ ]"]);
     assert_eq!(texts("a\n\n#b¦\n"), ["a", "#b"]);
     assert_eq!(texts("a\n\n# ¦\n"), ["a", "h1 "]);
 }
