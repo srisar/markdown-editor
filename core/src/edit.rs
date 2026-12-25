@@ -60,7 +60,7 @@ pub(crate) fn list_marker(line: &str) -> Option<(String, usize)> {
     Some((next, len))
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Change {
     pub range: Range<usize>,
     pub text: String,

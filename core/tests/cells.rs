@@ -113,3 +113,155 @@ fn places_hold_for_any_mix_of_marks() {
         }
     }
 }
+
+// ---- Editing. `¦` is the caret.
+
+use mdcore::cells::{self, Target};
+use mdcore::edit::Change;
+
+fn apply(source: &str, change: &Change) -> String {
+    let mut out = source.to_string();
+    out.replace_range(change.range.clone(), &change.text);
+    out.insert(change.select.end, '¦');
+    out
+}
+
+/// The markdown of a cell, after doing something to a part of its text.
+fn change(content: &str, text: std::ops::Range<usize>, what: impl Fn(&Target, std::ops::Range<usize>) -> Change) -> String {
+    let source = format!("| z | {content} |\n|---|---|\n| n | o |\n");
+    let blocks = parse_with(&source, ALL).blocks;
+    let target = Target::new(&source, &blocks[0], 0, 1, ALL).unwrap();
+    let change = what(&target, text);
+    let result = apply(&source, &change);
+    let after = result.strip_prefix("| z | ").and_then(|rest| rest.strip_suffix(" |\n|---|---|\n| n | o |\n"));
+    after.unwrap_or_else(|| panic!("changed something else: {result:?}")).to_string()
+}
+
+fn delete(content: &str, text: std::ops::Range<usize>) -> String {
+    change(content, text, |target, text| target.delete(text))
+}
+
+fn insert(content: &str, text: std::ops::Range<usize>, new: &str) -> String {
+    change(content, text, |target, text| {
+        let selection = if text.is_empty() {
+            let at = target.to_source(text.start, true);
+            at..at
+        } else {
+            target.to_source(text.start, false)..target.to_source(text.end, true)
+        };
+        target.insert(selection, new)
+    })
+}
+
+#[test]
+fn typing_goes_where_the_caret_is() {
+    assert_eq!(insert("abc", 1..1, "x"), "ax¦bc");
+    assert_eq!(insert("abc", 0..0, "x"), "x¦abc");
+    assert_eq!(insert("abc", 3..3, " "), "abc ¦");
+    assert_eq!(insert("abc", 1..2, "é"), "aé¦c");
+    // Bold text goes on at its end, but a space there would undo it.
+    assert_eq!(insert("**ab** c", 2..2, "x"), "**abx¦** c");
+    assert_eq!(insert("**ab** c", 2..2, " "), "**ab** ¦ c");
+    assert_eq!(insert("a **b**", 2..2, " "), "a  ¦**b**");
+    assert_eq!(insert("==ab==", 2..2, " "), "==ab== ¦");
+    assert_eq!(insert("`ab`", 2..2, " "), "`ab ¦`");
+    assert_eq!(insert("[ab](u)", 2..2, " "), "[ab ¦](u)");
+    // Typed markdown works.
+    assert_eq!(insert("**ab", 4..4, "*"), "**ab*¦");
+    // Replacing all of something bold leaves no marks behind.
+    assert_eq!(insert("a **b** c", 2..3, "x"), "a x¦ c");
+}
+
+#[test]
+fn text_from_elsewhere_stays_in_its_cell() {
+    assert_eq!(cells::clean("a|b\r\nc\nd\te"), r"a\|b c d e");
+    assert_eq!(cells::clean("a\n"), "a");
+    assert_eq!(cells::clean("\n"), "");
+    assert_eq!(cells::clean(r"a\|b"), r"a\|b");
+}
+
+#[test]
+fn deleting_leaves_no_marks_behind() {
+    assert_eq!(delete("abc", 1..2), "a¦c");
+    assert_eq!(delete("a **b** c", 2..3), "a ¦ c");
+    assert_eq!(delete("**bc**", 0..1), "**¦c**");
+    assert_eq!(delete("**bc**", 1..2), "**b¦**");
+    assert_eq!(delete("***b***", 0..1), "¦");
+    assert_eq!(delete("a ==b==", 2..3), "a ¦");
+    assert_eq!(delete("`b` c", 0..1), "¦ c");
+    assert_eq!(delete("[b](u) c", 0..1), "¦ c");
+    assert_eq!(delete("<b>b</b> c", 0..1), "¦ c");
+    // Part of it, and across its edges.
+    assert_eq!(delete("**abc** d", 1..5), "**a¦**");
+    assert_eq!(delete("a **bcd**", 0..3), "¦**cd**");
+    assert_eq!(delete("**a** and *b*", 1..7), "**a**¦");
+}
+
+#[test]
+fn single_steps_are_deleted_whole() {
+    assert_eq!(delete("a &amp; b", 2..3), "a ¦ b");
+    assert_eq!(delete(r"a\|b", 1..2), "a¦b");
+    assert_eq!(delete("a<br>b", 1..2), "a¦b");
+    assert_eq!(delete("a ![p](q) b", 2..5), "a ¦ b");
+}
+
+#[test]
+fn places_go_both_ways() {
+    let source = "x\n\n| a **b** &amp; |  |\n|---|---|\n||\n";
+    let blocks = parse_with(source, ALL).blocks;
+    let cell = |row, column| Target::new(source, &blocks[1], row, column, ALL).unwrap();
+    let first = cell(0, 0);
+    let at = |text: &str| source.find(text).unwrap();
+    assert_eq!(first.to_source(3, true), at("** &amp;"));
+    assert_eq!(first.to_source(3, false), at(" &amp;"));
+    assert_eq!(first.to_source(2, false), at("b**"));
+    assert_eq!(first.to_source(5, true), at("&amp;") + 5);
+    // Beyond the text are the spaces that markdown doesn't show.
+    assert_eq!(first.to_source(6, true), at("&amp;") + 6);
+    for offset in 0..=6 {
+        assert_eq!(first.to_text(first.to_source(offset, true)), offset);
+    }
+    // In the middle of a mark or an entity.
+    assert_eq!((first.to_text(at("**") + 1), first.to_text(at("&amp;") + 2)), (2, 5));
+    let empty = cell(0, 1);
+    assert_eq!((empty.to_source(0, true), empty.to_text(at("|  |") + 2)), (at("|  |") + 2, 0));
+
+    let found = |byte| cells::find(source, &blocks, byte, ALL).map(|place| (place.block, place.row, place.column, place.offset));
+    assert_eq!(found(at("b**")), Some((1, 0, 0, 2)));
+    assert_eq!(found(at("|  |") + 2), Some((1, 0, 1, 0)));
+    assert_eq!(found(at("||") + 1), Some((1, 1, 0, 0)));
+    assert_eq!((found(0), found(at("|---") + 2)), (None, None));
+}
+
+#[test]
+fn any_edit_stays_in_its_cell() {
+    let parts = ["**", "*", "`", "é", "x y", " ", "\\|", "&amp;", "<br>", "==", "~", "[", "](c)", "😀", "a", "b"];
+    let mut seed = 5u32;
+    let mut random = |below: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as usize % below
+    };
+    for _ in 0..4_000 {
+        let content: String = (0..7).map(|_| parts[random(parts.len())]).collect();
+        let source = format!("| {content} | z |\n|---|---|\n");
+        let blocks = parse_with(&source, ALL).blocks;
+        let Kind::Table { rows, .. } = &blocks[0].kind else { continue };
+        if rows[0].len() != 2 || rows[0][1].rich.text != "z" {
+            continue;
+        }
+        let target = Target::new(&source, &blocks[0], 0, 0, ALL).unwrap();
+        let text = &rows[0][0].rich.text;
+        let mut ends: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
+        let (a, b) = (ends.swap_remove(random(ends.len())), 0);
+        let b = if ends.is_empty() { b } else { ends[random(ends.len())] };
+        let range = a.min(b)..a.max(b);
+        let at = target.to_source(range.start, true);
+        let place = random(3);
+        for change in [target.delete(range.clone()), target.insert(at..at, ["q", " ", "\\|"][place])] {
+            let mut result = source.clone();
+            result.replace_range(change.range.clone(), &change.text);
+            assert!(result.starts_with("| ") && result.ends_with(" | z |\n|---|---|\n"), "{source:?} {change:?}");
+            assert!(result.is_char_boundary(change.select.end), "{source:?} {change:?}");
+        }
+    }
+}
