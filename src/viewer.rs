@@ -256,7 +256,7 @@ pub fn colour(rgb: u32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: part(16), g: part(8), b: part(0), a: 1.0 }
 }
 
-/// The font to use for code: Cascadia Mono where present, otherwise Consolas.
+/// The default font for code in the preview: Cascadia Mono where present, otherwise Consolas.
 pub fn mono_font(dwrite: &IDWriteFactory) -> &'static str {
     let mut found = windows::core::BOOL(0);
     let mut fonts = None;

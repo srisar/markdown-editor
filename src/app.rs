@@ -62,6 +62,8 @@ const ALERTS: [(&str, &str); 5] = [
 ];
 /// The preview's font unless another is chosen. The editor's depends on what is installed.
 const SANS: &str = "Segoe UI";
+/// The editor's font unless another is chosen. It comes with Windows.
+const EDITOR_FONT: &str = "Consolas";
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -111,6 +113,7 @@ pub struct App {
     encoding: Cell<Encoding>,
     stamp: Cell<Option<Stamp>>,
     theme: Cell<&'static Theme>,
+    /// The default font for code in the preview.
     mono: &'static str,
     fonts: RefCell<Fonts>,
     buttons: RefCell<Vec<Button>>,
@@ -384,7 +387,7 @@ impl App {
         let theme = if dark { &DARK } else { &LIGHT };
         self.theme.set(theme);
         let Font { name, size } = self.settings.borrow().editor_font.clone();
-        self.sci.set_look(theme, if name.is_empty() { self.mono } else { &name }, size);
+        self.sci.set_look(theme, if name.is_empty() { EDITOR_FONT } else { &name }, size);
         self.apply_zoom();
         unsafe {
             let value = windows::core::BOOL::from(dark);
@@ -461,7 +464,7 @@ impl App {
     fn show_settings(&self) {
         let shown = viewer::font_families().and_then(|families| {
             let settings = self.settings.borrow().clone();
-            let defaults = [self.mono, SANS, self.mono];
+            let defaults = [EDITOR_FONT, SANS, self.mono];
             settings_window::show(self.hwnd, self.menu_look(), &settings, &families, defaults, &|settings| {
                 self.apply_settings(settings);
             })
