@@ -1,4 +1,6 @@
 //! User settings, stored as `key=value` lines.
+use crate::blocks::ListStyle;
+use crate::model::Syntax;
 use crate::text::Eol;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +60,16 @@ pub struct Settings {
     pub copy_line: bool,
     /// Keep the line with the caret in the middle.
     pub typewriter: bool,
+    pub syntax: Syntax,
+    pub lists: ListStyle,
+    /// Number the lines of code in the preview.
+    pub code_numbers: bool,
+    /// Wrap long lines of code in the preview.
+    pub code_wrap: bool,
+    /// Spaces per level in code blocks, or 0 for the same as elsewhere.
+    pub code_indent: i32,
+    /// Written on new code blocks. May be empty.
+    pub code_language: String,
     /// Most recent first.
     pub recent: Vec<String>,
 }
@@ -85,6 +97,12 @@ impl Default for Settings {
             emoji: true,
             copy_line: false,
             typewriter: false,
+            syntax: Syntax::default(),
+            lists: ListStyle::default(),
+            code_numbers: false,
+            code_wrap: true,
+            code_indent: 0,
+            code_language: String::new(),
             recent: Vec::new(),
         }
     }
@@ -119,6 +137,23 @@ impl Settings {
                 ("emoji", _) => read_bool(value, &mut s.emoji),
                 ("copy_line", _) => read_bool(value, &mut s.copy_line),
                 ("typewriter", _) => read_bool(value, &mut s.typewriter),
+                ("links", _) => read_bool(value, &mut s.syntax.links),
+                ("subscript", _) => read_bool(value, &mut s.syntax.subscript),
+                ("superscript", _) => read_bool(value, &mut s.syntax.superscript),
+                ("highlight", _) => read_bool(value, &mut s.syntax.highlight),
+                ("alerts", _) => read_bool(value, &mut s.syntax.alerts),
+                ("smart", _) => read_bool(value, &mut s.syntax.smart),
+                ("bullet", "-") => s.lists.bullet = '-',
+                ("bullet", "*") => s.lists.bullet = '*',
+                ("bullet", "+") => s.lists.bullet = '+',
+                ("number", ".") => s.lists.number = '.',
+                ("number", ")") => s.lists.number = ')',
+                ("code_numbers", _) => read_bool(value, &mut s.code_numbers),
+                ("code_wrap", _) => read_bool(value, &mut s.code_wrap),
+                ("code_indent", _) => read_number(value, 0, 8, &mut s.code_indent),
+                ("code_language", name) if !name.contains(|c: char| c.is_whitespace() || c == '`') => {
+                    s.code_language = name.to_string();
+                }
                 ("zoom", _) => read_number(value, -6, 30, &mut s.zoom),
                 ("split", _) => {
                     if let Some(split) = value.parse().ok().filter(|split: &f32| split.is_finite()) {
@@ -166,6 +201,23 @@ impl Settings {
             self.emoji as u8,
             self.copy_line as u8,
             self.typewriter as u8,
+        );
+        let syntax = &self.syntax;
+        for (key, on) in [
+            ("links", syntax.links),
+            ("subscript", syntax.subscript),
+            ("superscript", syntax.superscript),
+            ("highlight", syntax.highlight),
+            ("alerts", syntax.alerts),
+            ("smart", syntax.smart),
+            ("code_numbers", self.code_numbers),
+            ("code_wrap", self.code_wrap),
+        ] {
+            out += &format!("{key}={}\n", on as u8);
+        }
+        out += &format!(
+            "bullet={}\nnumber={}\ncode_indent={}\ncode_language={}\n",
+            self.lists.bullet, self.lists.number, self.code_indent, self.code_language,
         );
         if let Some([left, top, width, height]) = self.window {
             out += &format!("window={left},{top},{width},{height}\n");

@@ -22,48 +22,48 @@ fn every_selected_line_becomes_a_heading() {
 
 #[test]
 fn text_becomes_a_list_and_back() {
-    assert_eq!(set_list("a\r\n\r\nb", List::Bullets), "- a\r\n\r\n- b");
-    assert_eq!(set_list("- a\n\n* b\n", List::Bullets), "a\n\nb\n");
-    assert_eq!(set_list("- a\nb", List::Bullets), "- a\n- b");
-    assert_eq!(set_list("a\nb\nc", List::Numbers), "1. a\n2. b\n3. c");
-    assert_eq!(set_list("3. a\n4) b", List::Numbers), "a\nb");
-    assert_eq!(set_list("a\nb", List::Tasks), "- [ ] a\n- [ ] b");
-    assert_eq!(set_list("- [ ] a\n- [x] b", List::Tasks), "a\nb");
-    assert_eq!(set_list("", List::Numbers), "1. ");
-    assert_eq!(set_list("", List::Tasks), "- [ ] ");
+    assert_eq!(set_list("a\r\n\r\nb", List::Bullets, ListStyle::default()), "- a\r\n\r\n- b");
+    assert_eq!(set_list("- a\n\n* b\n", List::Bullets, ListStyle::default()), "a\n\nb\n");
+    assert_eq!(set_list("- a\nb", List::Bullets, ListStyle::default()), "- a\n- b");
+    assert_eq!(set_list("a\nb\nc", List::Numbers, ListStyle::default()), "1. a\n2. b\n3. c");
+    assert_eq!(set_list("3. a\n4) b", List::Numbers, ListStyle::default()), "a\nb");
+    assert_eq!(set_list("a\nb", List::Tasks, ListStyle::default()), "- [ ] a\n- [ ] b");
+    assert_eq!(set_list("- [ ] a\n- [x] b", List::Tasks, ListStyle::default()), "a\nb");
+    assert_eq!(set_list("", List::Numbers, ListStyle::default()), "1. ");
+    assert_eq!(set_list("", List::Tasks, ListStyle::default()), "- [ ] ");
 }
 
 #[test]
 fn lists_and_headings_turn_into_each_other() {
-    assert_eq!(set_list("1. a\n2. b", List::Bullets), "- a\n- b");
-    assert_eq!(set_list("- a\n- b", List::Numbers), "1. a\n2. b");
-    assert_eq!(set_list("- [x] a\n- b", List::Tasks), "- [x] a\n- [ ] b");
-    assert_eq!(set_list("- [x] a\n- [ ] b", List::Bullets), "- a\n- b");
-    assert_eq!(set_list("## a\ntext", List::Bullets), "- a\n- text");
-    assert_eq!(set_list("> a\n> b", List::Numbers), "> 1. a\n> 2. b");
+    assert_eq!(set_list("1. a\n2. b", List::Bullets, ListStyle::default()), "- a\n- b");
+    assert_eq!(set_list("- a\n- b", List::Numbers, ListStyle::default()), "1. a\n2. b");
+    assert_eq!(set_list("- [x] a\n- b", List::Tasks, ListStyle::default()), "- [x] a\n- [ ] b");
+    assert_eq!(set_list("- [x] a\n- [ ] b", List::Bullets, ListStyle::default()), "- a\n- b");
+    assert_eq!(set_list("## a\ntext", List::Bullets, ListStyle::default()), "- a\n- text");
+    assert_eq!(set_list("> a\n> b", List::Numbers, ListStyle::default()), "> 1. a\n> 2. b");
 }
 
 #[test]
 fn nested_lists_stay_nested() {
-    let numbers = set_list("- a\n  - b\n  - c\n    - d\n- e", List::Numbers);
+    let numbers = set_list("- a\n  - b\n  - c\n    - d\n- e", List::Numbers, ListStyle::default());
     assert_eq!(numbers, "1. a\n   1. b\n   2. c\n      1. d\n2. e");
     let depths: Vec<_> = parse(&numbers).blocks.iter().map(|block| block.containers.len()).collect();
     assert_eq!(depths, [1, 2, 2, 3, 1]);
-    assert_eq!(set_list("1. a\n    1. b", List::Bullets), "- a\n    - b");
+    assert_eq!(set_list("1. a\n    1. b", List::Bullets, ListStyle::default()), "- a\n    - b");
     // Further lines of an item are not items.
-    assert_eq!(set_list("- a\n  more\n- b", List::Numbers), "1. a\n   more\n2. b");
+    assert_eq!(set_list("- a\n  more\n- b", List::Numbers, ListStyle::default()), "1. a\n   more\n2. b");
 }
 
 #[test]
 fn a_code_block_is_put_around_lines_and_taken_off() {
-    assert_eq!(toggle_code_block("a\r\nb", "\r\n"), ("```\r\na\r\nb\r\n```".into(), 3));
-    assert_eq!(toggle_code_block("```rust\na\n```", "\n"), ("a".into(), 0));
-    assert_eq!(toggle_code_block("~~~\na\n~~~", "\n").0, "a");
+    assert_eq!(toggle_code_block("a\r\nb", "\r\n", ""), ("```\r\na\r\nb\r\n```".into(), 3));
+    assert_eq!(toggle_code_block("```rust\na\n```", "\n", ""), ("a".into(), 0));
+    assert_eq!(toggle_code_block("~~~\na\n~~~", "\n", "").0, "a");
     // The caret goes inside an empty block, and after the opening marks otherwise.
-    assert_eq!(toggle_code_block("", "\n"), ("```\n\n```".into(), 4));
+    assert_eq!(toggle_code_block("", "\n", ""), ("```\n\n```".into(), 4));
     // Marks in the text must not end the block.
-    assert_eq!(toggle_code_block("a\n```\nb", "\n").0, "````\na\n```\nb\n````");
-    assert_eq!(toggle_code_block("```", "\n").0, "````\n```\n````");
+    assert_eq!(toggle_code_block("a\n```\nb", "\n", "").0, "````\na\n```\nb\n````");
+    assert_eq!(toggle_code_block("```", "\n", "").0, "````\n```\n````");
 }
 
 #[test]
@@ -107,4 +107,22 @@ fn footnotes_are_numbered_and_collected_at_the_end() {
     let doc = parse("a[^1]\n\n[^1]: note");
     let is_note = |container: &Container| matches!(container, Container::Item { marker: Some(Marker::Footnote(_)) });
     assert!(doc.blocks.iter().any(|block| block.containers.iter().any(is_note)));
+}
+
+#[test]
+fn new_lists_use_the_chosen_marks() {
+    let style = ListStyle { bullet: '*', number: ')' };
+    assert_eq!(set_list("a\nb", List::Bullets, style), "* a\n* b");
+    assert_eq!(set_list("a\nb", List::Numbers, style), "1) a\n2) b");
+    assert_eq!(set_list("a", List::Tasks, style), "* [ ] a");
+    // Any mark counts as a list when turning it off.
+    assert_eq!(set_list("- a\n+ b", List::Bullets, style), "a\nb");
+    assert_eq!(set_list("- [x] a\nb", List::Tasks, style), "- [x] a\n* [ ] b");
+}
+
+#[test]
+fn new_code_blocks_get_the_default_language() {
+    assert_eq!(toggle_code_block("a", "\n", "rust"), ("```rust\na\n```".into(), 7));
+    assert_eq!(toggle_code_block("", "\n", "rust"), ("```rust\n\n```".into(), 8));
+    assert_eq!(toggle_code_block("```rust\na\n```", "\n", "python").0, "a");
 }

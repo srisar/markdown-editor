@@ -113,3 +113,12 @@ fn long_lines_of_unclosed_marks_do_not_freeze_the_editor() {
         assert!(took.as_secs_f32() < 2.0, "{unit:?} took {took:?}");
     }
 }
+
+#[test]
+fn the_state_tells_when_a_code_block_is_open() {
+    let after = |line, state| style_line(line, state).1;
+    let open = after("```rust", State::NORMAL);
+    assert!(open.in_code() && after("text", open).in_code());
+    assert!(!after("```", open).in_code());
+    assert!(!after("---", State::START).in_code() && !after("<!-- a", State::NORMAL).in_code());
+}

@@ -20,6 +20,8 @@ impl Style {
     pub const CODE: Style = Style(8);
     pub const SUP: Style = Style(16);
     pub const SUB: Style = Style(32);
+    /// Highlighted, as with a marker pen.
+    pub const MARK: Style = Style(64);
 
     pub fn has(self, other: Style) -> bool {
         self.0 & other.0 == other.0
@@ -106,7 +108,9 @@ pub enum Kind {
     Paragraph(Rich),
     Heading { level: u8, text: Rich, slug: String },
     /// Long code is split into pieces; `first`/`last` say where the box starts and ends.
-    Code { lang: String, text: String, first: bool, last: bool },
+    /// `line` is the number of the first line, from 1, and `digits` how many digits the last
+    /// number of the whole listing has.
+    Code { lang: String, text: String, first: bool, last: bool, line: usize, digits: usize },
     /// The first row is the header.
     Table { align: Vec<Align>, rows: Vec<Vec<Rich>> },
     AlertTitle(Alert),
@@ -140,15 +144,46 @@ pub struct Pos {
 /// Lines of code per block, so one huge listing is never laid out in one go.
 pub const CODE_CHUNK_LINES: usize = 100;
 
+/// Syntax that can be turned on and off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Syntax {
+    /// Turn web addresses into links.
+    pub links: bool,
+    /// `H~2~O`
+    pub subscript: bool,
+    /// `x^2^`
+    pub superscript: bool,
+    /// `==text==`
+    pub highlight: bool,
+    /// `> [!NOTE]`
+    pub alerts: bool,
+    /// Show straight quotes, `--` and `...` as typographic characters.
+    pub smart: bool,
+}
+
+impl Default for Syntax {
+    /// What GitHub shows.
+    fn default() -> Self {
+        Syntax { links: true, subscript: false, superscript: false, highlight: false, alerts: true, smart: false }
+    }
+}
+
+/// Parses with the usual syntax.
 pub fn parse(source: &str) -> Document {
-    let options = Options::ENABLE_TABLES
+    parse_with(source, Syntax::default())
+}
+
+pub fn parse_with(source: &str, syntax: Syntax) -> Document {
+    let mut options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        | Options::ENABLE_MATH
-        | Options::ENABLE_GFM;
-    let mut builder = Builder::default();
+        | Options::ENABLE_MATH;
+    options.set(Options::ENABLE_SMART_PUNCTUATION, syntax.smart);
+    // All this one does is recognise alerts.
+    options.set(Options::ENABLE_GFM, syntax.alerts);
+    let mut builder = Builder { source, syntax, ..Default::default() };
     for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
         builder.event(event, range);
     }
@@ -165,17 +200,21 @@ struct Leaf {
     end: usize,
     rich: Rich,
     tight: bool,
+    /// Where `==`, `^` and `~` are in the text.
+    marks: Vec<(usize, char)>,
 }
 
 #[derive(Default)]
-struct Builder {
+struct Builder<'a> {
+    source: &'a str,
+    syntax: Syntax,
     blocks: Vec<Block>,
     containers: Vec<Container>,
     /// Next number of each open list, or `None` for bullets.
     lists: Vec<Option<u64>>,
     leaf: Option<Leaf>,
     /// How many times each style bit is currently switched on.
-    styles: [u8; 6],
+    styles: [u8; 7],
     links: Vec<Arc<str>>,
     /// The open image and how many images are nested in its description.
     image: Option<(Image, usize)>,
@@ -187,7 +226,7 @@ struct Builder {
     slugs: HashMap<String, usize>,
 }
 
-impl Builder {
+impl Builder<'_> {
     fn event(&mut self, event: Event, range: Range<usize>) {
         if let Some(leaf) = &mut self.leaf {
             leaf.end = leaf.end.max(range.end);
@@ -200,7 +239,7 @@ impl Builder {
                     code.push_str(&text);
                 } else {
                     self.open_leaf(&range);
-                    self.push(&text);
+                    self.text(&text, &range);
                 }
             }
             Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
@@ -243,9 +282,7 @@ impl Builder {
         match tag {
             Tag::Emphasis => return self.toggle(Style::ITALIC, true),
             Tag::Strong => return self.toggle(Style::BOLD, true),
-            Tag::Strikethrough => return self.toggle(Style::STRIKE, true),
-            Tag::Superscript => return self.toggle(Style::SUP, true),
-            Tag::Subscript => return self.toggle(Style::SUB, true),
+            Tag::Strikethrough => return self.toggle(self.tilde_style(&range), true),
             Tag::Link { dest_url, .. } => {
                 self.open_leaf(&range);
                 return self.links.push(dest_url.as_ref().into());
@@ -323,9 +360,7 @@ impl Builder {
         match tag {
             TagEnd::Emphasis => self.toggle(Style::ITALIC, false),
             TagEnd::Strong => self.toggle(Style::BOLD, false),
-            TagEnd::Strikethrough => self.toggle(Style::STRIKE, false),
-            TagEnd::Superscript => self.toggle(Style::SUP, false),
-            TagEnd::Subscript => self.toggle(Style::SUB, false),
+            TagEnd::Strikethrough => self.toggle(self.tilde_style(&range), false),
             TagEnd::Link => {
                 self.links.pop();
             }
@@ -386,7 +421,7 @@ impl Builder {
 
     fn new_leaf(&mut self, range: &Range<usize>, tight: bool) {
         let rich = Rich::default();
-        self.leaf = Some(Leaf { start: range.start, end: range.end, rich, tight });
+        self.leaf = Some(Leaf { start: range.start, end: range.end, rich, tight, marks: Vec::new() });
     }
 
     /// Text can arrive without a paragraph around it: that is how tight lists look.
@@ -405,9 +440,12 @@ impl Builder {
     fn take_leaf(&mut self) -> Option<Leaf> {
         let mut leaf = self.leaf.take()?;
         // HTML tags may be left open; they must not leak into the next block.
-        self.styles = [0; 6];
+        self.styles = [0; 7];
         self.links.clear();
-        link_bare_urls(&mut leaf.rich);
+        apply_marks(&mut leaf.rich, &leaf.marks);
+        if self.syntax.links {
+            link_bare_urls(&mut leaf.rich);
+        }
         Some(leaf)
     }
 
@@ -442,6 +480,7 @@ impl Builder {
         pieces.push(start..text.len());
         // Where a piece sits in the source is estimated from its share of the text.
         let total = text.len().max(1);
+        let digits = (text.matches('\n').count() + 1).ilog10() as usize + 1;
         let place = |at: usize| src.start + src.len() * at / total;
         let count = pieces.len();
         for (index, piece) in pieces.into_iter().enumerate() {
@@ -452,6 +491,8 @@ impl Builder {
                 text: text[piece.clone()].to_string(),
                 first: index == 0,
                 last,
+                line: index * CODE_CHUNK_LINES + 1,
+                digits,
             };
             self.emit(place(piece.start)..end, kind, false);
         }
@@ -462,11 +503,49 @@ impl Builder {
         *count = if on { count.saturating_add(1) } else { count.saturating_sub(1) };
     }
 
+    /// The parser takes one tilde for two, but only around whole words.
+    fn tilde_style(&self, range: &Range<usize>) -> Style {
+        let single = !self.source[range.start..].starts_with("~~");
+        if single && self.syntax.subscript { Style::SUB } else { Style::STRIKE }
+    }
+
+    /// Adds text from the source, where there may be marks that the parser doesn't know.
+    fn text(&mut self, text: &str, range: &Range<usize>) {
+        // Typographic characters would break a web address.
+        let is_smart = matches!(text, "‘" | "’" | "–" | "—" | "…");
+        if is_smart && self.syntax.smart && in_address(self.source, range) {
+            return self.push(&self.source[range.clone()]);
+        }
+        if self.image.is_none() && let Some(leaf) = &mut self.leaf {
+            let bytes = self.source.as_bytes();
+            let mut at = 0;
+            while let Some(found) = text[at..].find(['=', '^', '~']) {
+                at += found;
+                let mark = text.as_bytes()[at];
+                let len = text[at..].bytes().take_while(|b| *b == mark).count();
+                let (wanted, right) = match mark {
+                    b'=' => (self.syntax.highlight, 2),
+                    b'^' => (self.syntax.superscript, 1),
+                    _ => (self.syntax.subscript, 1),
+                };
+                // Marks may be split over several pieces of text, so look around in the source.
+                let place = range.start + at..range.start + at + len;
+                let alone = bytes[..place.start].last().is_none_or(|b| *b != mark && *b != b'\\')
+                    && bytes.get(place.end) != Some(&mark);
+                if wanted && len == right && alone && !in_address(self.source, &place) {
+                    leaf.marks.push((leaf.rich.text.len() + at, mark as char));
+                }
+                at += len;
+            }
+        }
+        self.push(text);
+    }
+
     fn push(&mut self, text: &str) {
         if let Some((image, _)) = &mut self.image {
             return image.alt.push_str(text);
         }
-        let style = (0..6).filter(|&bit| self.styles[bit] > 0).fold(0, |all, bit| all | 1 << bit);
+        let style = (0..7).filter(|&bit| self.styles[bit] > 0).fold(0, |all, bit| all | 1 << bit);
         let link = self.links.last();
         let Some(Leaf { rich, .. }) = &mut self.leaf else { return };
         let start = rich.text.len();
@@ -565,6 +644,7 @@ impl Builder {
             "code" | "kbd" | "samp" | "tt" => Style::CODE,
             "sup" => Style::SUP,
             "sub" => Style::SUB,
+            "mark" => Style::MARK,
             "br" => return self.push("\n"),
             "a" => {
                 if !opening {
@@ -672,7 +752,82 @@ fn unescape(text: &str) -> String {
     out
 }
 
+/// Whether a part of the source is in the middle of a web address.
+fn in_address(source: &str, part: &Range<usize>) -> bool {
+    let next = source[part.end..].chars().next();
+    if !next.is_some_and(|c| c.is_alphanumeric() || "/_-=&#%+~@$".contains(c)) {
+        return false;
+    }
+    // Addresses are short, so there is no need to look back through a long line.
+    let mut from = part.start.saturating_sub(2000);
+    while !source.is_char_boundary(from) {
+        from += 1;
+    }
+    let before = &source[from..part.start];
+    let word = before.rsplit(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"')).next().unwrap_or("");
+    word.contains("http://") || word.contains("https://")
+}
+
+/// Styles what is between two of the same marks, and removes those.
+fn apply_marks(rich: &mut Rich, marks: &[(usize, char)]) {
+    let mut pairs = Vec::new();
+    for (mark, len, style) in [('=', 2, Style::MARK), ('^', 1, Style::SUP), ('~', 1, Style::SUB)] {
+        let mut open = None;
+        for &(at, _) in marks.iter().filter(|(_, other)| *other == mark) {
+            let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
+            let (before, after) = (&rich.text[..at], &rich.text[at + len..]);
+            let closes = open.is_some_and(|start: usize| {
+                let inside = &rich.text[start + len..at];
+                // Only a highlight may have spaces inside.
+                !inside.is_empty()
+                    && if len == 2 { !blank(before.chars().next_back()) } else { !inside.contains(char::is_whitespace) }
+            });
+            if let (Some(start), true) = (open, closes) {
+                pairs.push((start, at, len, style));
+                open = None;
+            } else if !blank(after.chars().next()) && !(mark == '^' && before.ends_with('[')) {
+                open = Some(at);
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return;
+    }
+    let mut removed: Vec<_> = pairs.iter().flat_map(|(start, end, len, _)| [(*start, *len), (*end, *len)]).collect();
+    removed.sort_unstable();
+    let mut text = String::with_capacity(rich.text.len());
+    let (mut from, mut total) = (0, 0);
+    // How much is removed up to and including each mark.
+    let mut totals = vec![0];
+    for (at, len) in &removed {
+        text.push_str(&rich.text[from..*at]);
+        from = at + len;
+        total += len;
+        totals.push(total);
+    }
+    text.push_str(&rich.text[from..]);
+    rich.text = text;
+    let moved = |at: usize| at - totals[removed.partition_point(|(mark, _)| *mark < at)];
+    for span in &mut rich.spans {
+        span.range = moved(span.range.start)..moved(span.range.end);
+    }
+    rich.spans.retain(|span| !span.range.is_empty());
+    for image in &mut rich.images {
+        image.at = moved(image.at);
+    }
+    for wanted in [Style::MARK, Style::SUP, Style::SUB] {
+        let parts = pairs.iter().filter(|pair| pair.3 == wanted);
+        let parts = parts.map(|(start, end, len, style)| Span {
+            range: moved(start + len)..moved(*end),
+            style: *style,
+            link: None,
+        });
+        restyle(&mut rich.spans, parts.collect());
+    }
+}
+
 fn link_bare_urls(rich: &mut Rich) {
+    let mut links = Vec::new();
     let mut from = 0;
     while let Some(found) = rich.text[from..].find("http") {
         let start = from + found;
@@ -698,44 +853,62 @@ fn link_bare_urls(rich: &mut Rich) {
         }
         let range = start..start + url.len();
         from = range.end;
-        let taken = |span: &Span| {
-            span.range.start < range.end
-                && range.start < span.range.end
-                && (span.link.is_some() || span.style.has(Style::CODE))
-        };
-        if !rich.spans.iter().any(taken) {
-            let link = url.into();
-            add_link(&mut rich.spans, range, link);
+        let first = rich.spans.partition_point(|span| span.range.end <= range.start);
+        let mut inside = rich.spans[first..].iter().take_while(|span| span.range.start < range.end);
+        if !inside.any(|span| span.link.is_some() || span.style.has(Style::CODE)) {
+            links.push(Span { range, style: Style::default(), link: Some(url.into()) });
         }
     }
+    restyle(&mut rich.spans, links);
 }
 
-/// Lays a link over `range`, keeping whatever styles are already there.
-fn add_link(spans: &mut Vec<Span>, range: Range<usize>, link: Arc<str>) {
-    let mut out = Vec::with_capacity(spans.len() + 1);
-    let mut covered = range.start;
-    for span in spans.drain(..) {
-        let (start, end) = (span.range.start.max(range.start), span.range.end.min(range.end));
-        if start >= end {
-            out.push(span);
-            continue;
+/// Adds a style or a link to parts of the text, keeping whatever else is already there. The
+/// parts, like the spans, are in order and don't overlap.
+fn restyle(spans: &mut Vec<Span>, parts: Vec<Span>) {
+    if parts.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(spans.len() + 2 * parts.len());
+    let mut old = std::mem::take(spans).into_iter();
+    let mut next = old.next();
+    for part in parts {
+        let mut at = part.range.start;
+        while let Some(mut span) = next.take() {
+            if span.range.start >= part.range.end {
+                next = Some(span);
+                break;
+            }
+            if span.range.start < at {
+                let before = span.range.start..span.range.end.min(at);
+                out.push(Span { range: before, ..span.clone() });
+                if span.range.end <= at {
+                    next = old.next();
+                    continue;
+                }
+                span.range.start = at;
+            }
+            if at < span.range.start {
+                out.push(Span { range: at..span.range.start, ..part.clone() });
+            }
+            at = span.range.end.min(part.range.end);
+            out.push(Span {
+                range: span.range.start..at,
+                style: span.style | part.style,
+                link: part.link.clone().or_else(|| span.link.clone()),
+            });
+            if at < span.range.end {
+                span.range.start = at;
+                next = Some(span);
+                break;
+            }
+            next = old.next();
         }
-        if span.range.start < start {
-            out.push(Span { range: span.range.start..start, ..span.clone() });
-        }
-        if covered < start {
-            out.push(Span { range: covered..start, style: Style::default(), link: Some(link.clone()) });
-        }
-        out.push(Span { range: start..end, style: span.style, link: Some(link.clone()) });
-        covered = end;
-        if end < span.range.end {
-            out.push(Span { range: end..span.range.end, ..span });
+        if at < part.range.end {
+            out.push(Span { range: at..part.range.end, ..part });
         }
     }
-    if covered < range.end {
-        out.push(Span { range: covered..range.end, style: Style::default(), link: Some(link) });
-    }
-    out.sort_by_key(|span| span.range.start);
+    out.extend(next);
+    out.extend(old);
     *spans = out;
 }
 

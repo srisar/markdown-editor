@@ -134,7 +134,7 @@ fn fenced_code_keeps_language_and_exact_text() {
     let b = blocks("```rust ignore\nfn a() {}\n\n  b\n```");
     assert_eq!(
         b[0].kind,
-        Kind::Code { lang: "rust".into(), text: "fn a() {}\n\n  b".into(), first: true, last: true }
+        Kind::Code { lang: "rust".into(), text: "fn a() {}\n\n  b".into(), first: true, last: true, line: 1, digits: 1 }
     );
 }
 

@@ -11,7 +11,7 @@ use mdcore::edit::{self, Enter};
 use mdcore::emoji;
 use mdcore::insert;
 use mdcore::links::{Target, classify};
-use mdcore::model::{Document, parse, unchanged};
+use mdcore::model::{Document, Syntax, parse_with, unchanged};
 use mdcore::pairs::{self, Typed};
 use mdcore::settings::{Font, Settings, Theme as ThemeChoice, View};
 use mdcore::style::State;
@@ -62,6 +62,8 @@ const ALERTS: [(&str, &str); 5] = [
 ];
 /// The preview's font unless another is chosen. The editor's depends on what is installed.
 const SANS: &str = "Segoe UI";
+/// The editor's font unless another is chosen. It comes with Windows.
+const EDITOR_FONT: &str = "Consolas";
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -111,6 +113,7 @@ pub struct App {
     encoding: Cell<Encoding>,
     stamp: Cell<Option<Stamp>>,
     theme: Cell<&'static Theme>,
+    /// The default font for code in the preview.
     mono: &'static str,
     fonts: RefCell<Fonts>,
     buttons: RefCell<Vec<Button>>,
@@ -121,7 +124,7 @@ pub struct App {
     notice: RefCell<String>,
     status: RefCell<String>,
     dragging_splitter: Cell<bool>,
-    parser: Sender<String>,
+    parser: Sender<(String, Syntax)>,
     parsing: Cell<bool>,
     /// The text changed while the last version was still being parsed.
     stale: Cell<bool>,
@@ -139,12 +142,12 @@ pub struct App {
 }
 
 /// Parses on its own thread, so typing never waits for a large document.
-fn start_parser(hwnd: HWND, jobs: Receiver<String>) {
+fn start_parser(hwnd: HWND, jobs: Receiver<(String, Syntax)>) {
     let window = hwnd.0 as isize;
     std::thread::spawn(move || {
         let mut current = Arc::new(Document::default());
-        for text in jobs {
-            let doc = Arc::new(parse(&text));
+        for (text, syntax) in jobs {
+            let doc = Arc::new(parse_with(&text, syntax));
             let (prefix, suffix) = unchanged(&current.blocks, &doc.blocks);
             current = doc.clone();
             let parsed = Box::into_raw(Box::new(Parsed { doc, prefix, suffix }));
@@ -198,7 +201,7 @@ pub fn run() -> Result<()> {
         let app = Rc::new(App {
             hwnd,
             sci: Sci::new(hwnd, instance)?,
-            viewer: Viewer::new(hwnd, instance, dwrite, viewer_fonts(&settings, mono))?,
+            viewer: Viewer::new(hwnd, instance, dwrite, viewer_fonts(&settings, mono), code_look(&settings))?,
             config,
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
@@ -384,7 +387,7 @@ impl App {
         let theme = if dark { &DARK } else { &LIGHT };
         self.theme.set(theme);
         let Font { name, size } = self.settings.borrow().editor_font.clone();
-        self.sci.set_look(theme, if name.is_empty() { self.mono } else { &name }, size);
+        self.sci.set_look(theme, if name.is_empty() { EDITOR_FONT } else { &name }, size);
         self.apply_zoom();
         unsafe {
             let value = windows::core::BOOL::from(dark);
@@ -443,8 +446,11 @@ impl App {
     fn apply_zoom(&self) {
         let zoom = self.settings.borrow().zoom;
         self.sci.send(SCI_SETZOOM, zoom as usize, 0);
-        let fonts = viewer_fonts(&self.settings.borrow(), self.mono);
-        self.viewer.set_look(self.theme.get(), fonts, self.zoom_factor());
+        let (fonts, code) = {
+            let settings = self.settings.borrow();
+            (viewer_fonts(&settings, self.mono), code_look(&settings))
+        };
+        self.viewer.set_look(self.theme.get(), fonts, code, self.zoom_factor());
         self.size_margins();
     }
 
@@ -458,7 +464,7 @@ impl App {
     fn show_settings(&self) {
         let shown = viewer::font_families().and_then(|families| {
             let settings = self.settings.borrow().clone();
-            let defaults = [self.mono, SANS, self.mono];
+            let defaults = [EDITOR_FONT, SANS, self.mono];
             settings_window::show(self.hwnd, self.menu_look(), &settings, &families, defaults, &|settings| {
                 self.apply_settings(settings);
             })
@@ -477,6 +483,11 @@ impl App {
         };
         if fonts(&before) != fonts(settings) {
             self.apply_look();
+        } else if code_look(&before) != code_look(settings) {
+            self.apply_zoom();
+        }
+        if before.syntax != settings.syntax {
+            self.text_changed();
         }
         self.apply_editor_options();
         if before.typewriter != settings.typewriter {
@@ -708,7 +719,7 @@ impl App {
         }
         self.parsing.set(true);
         self.stale.set(false);
-        let _ = self.parser.send(self.sci.with_text(str::to_string));
+        let _ = self.parser.send((self.sci.with_text(str::to_string), self.settings.borrow().syntax));
     }
 
     fn parsed(&self, parsed: Parsed) {
@@ -1019,6 +1030,11 @@ impl App {
             return false;
         }
         let selection = self.sci.selection();
+        let line = self.sci.line_at(selection.start);
+        if key == VK_TAB && !down(VK_CONTROL) && !down(VK_MENU) && self.state_before(line).in_code() {
+            self.indent_code(down(VK_SHIFT));
+            return true;
+        }
         let (copy, cut) = (key == VK_C || key == VK_INSERT, key == VK_X);
         if (copy || cut) && down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU) && selection.is_empty() {
             self.copy(cut);
@@ -1102,9 +1118,26 @@ impl App {
         true
     }
 
+    /// Indents code, which can have a width of its own.
+    fn indent_code(&self, back: bool) {
+        let (indent, code) = {
+            let settings = self.settings.borrow();
+            (settings.indent, code_indent(&settings))
+        };
+        // The width is the same for the whole document, so change it only for a moment.
+        self.sci.send(SCI_SETTABWIDTH, code as usize, 0);
+        self.sci.send(if back { SCI_BACKTAB } else { SCI_TAB }, 0, 0);
+        self.sci.send(SCI_SETTABWIDTH, indent as usize, 0);
+    }
+
+    /// What carries over from the line before.
+    fn state_before(&self, line: usize) -> State {
+        if line == 0 { State::NORMAL } else { State(self.sci.send(SCI_GETLINESTATE, line - 1, 0) as i32) }
+    }
+
     /// Whether a line is inside a code block, front matter or a comment.
     fn is_special(&self, line: usize) -> bool {
-        line > 0 && self.sci.send(SCI_GETLINESTATE, line - 1, 0) as i32 != State::NORMAL.0
+        self.state_before(line) != State::NORMAL
     }
 
     /// Which characters close themselves on this line.
@@ -1198,9 +1231,15 @@ impl App {
         self.change(range, &text, select);
     }
 
+    fn convert_to_list(&self, list: List) {
+        let style = self.settings.borrow().lists;
+        self.convert_lines(|lines| blocks::set_list(lines, list, style));
+    }
+
     fn toggle_code_block(&self) {
         let range = self.selected_lines();
-        let (text, caret) = blocks::toggle_code_block(&self.sci.text_in(range.clone()), self.eol());
+        let language = self.settings.borrow().code_language.clone();
+        let (text, caret) = blocks::toggle_code_block(&self.sci.text_in(range.clone()), self.eol(), &language);
         let caret = range.start + caret;
         self.change(range, &text, caret..caret);
     }
@@ -1762,9 +1801,9 @@ impl App {
             cmd::CODE => self.toggle_mark("`"),
             cmd::LINK => self.edit_link(),
             cmd::IMAGE => self.choose_picture(),
-            cmd::BULLETS => self.convert_lines(|lines| blocks::set_list(lines, List::Bullets)),
-            cmd::NUMBERS => self.convert_lines(|lines| blocks::set_list(lines, List::Numbers)),
-            cmd::TASKS => self.convert_lines(|lines| blocks::set_list(lines, List::Tasks)),
+            cmd::BULLETS => self.convert_to_list(List::Bullets),
+            cmd::NUMBERS => self.convert_to_list(List::Numbers),
+            cmd::TASKS => self.convert_to_list(List::Tasks),
             cmd::QUOTE => self.convert_lines(|lines| edit::toggle_prefix(lines, "> ")),
             cmd::CODE_BLOCK => self.toggle_code_block(),
             cmd::TABLE => self.insert_block(&blocks::new_table(self.eol()), blocks::TABLE_TITLE),
@@ -2026,6 +2065,18 @@ fn eol_mode(eol: Eol) -> u32 {
         Eol::Lf => SC_EOL_LF,
         Eol::Cr => SC_EOL_CR,
     }
+}
+
+fn code_look(settings: &Settings) -> viewer::CodeLook {
+    viewer::CodeLook {
+        numbers: settings.code_numbers,
+        wrap: settings.code_wrap,
+        indent: code_indent(settings),
+    }
+}
+
+fn code_indent(settings: &Settings) -> i32 {
+    if settings.code_indent == 0 { settings.indent } else { settings.code_indent }
 }
 
 fn viewer_fonts(settings: &Settings, mono: &str) -> viewer::Fonts {

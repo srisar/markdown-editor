@@ -11,6 +11,21 @@ pub enum List {
     Tasks,
 }
 
+/// How new lists are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListStyle {
+    /// `-`, `*` or `+`.
+    pub bullet: char,
+    /// What follows a number: `.` or `)`.
+    pub number: char,
+}
+
+impl Default for ListStyle {
+    fn default() -> Self {
+        ListStyle { bullet: '-', number: '.' }
+    }
+}
+
 /// A line taken apart.
 #[derive(Clone, Copy)]
 struct Line<'a> {
@@ -101,12 +116,12 @@ struct Item {
 
 /// Makes every line an item of a list, or normal text if they all are items of it already.
 /// Skips blank lines unless there is nothing else, and the further lines of an item.
-pub fn set_list(lines: &str, list: List) -> String {
+pub fn set_list(lines: &str, list: List, style: ListStyle) -> String {
     let lines = read(lines);
     let marker = |number: usize| match list {
-        List::Bullets => "- ".to_string(),
-        List::Numbers => format!("{number}. "),
-        List::Tasks => "- [ ] ".to_string(),
+        List::Bullets => format!("{} ", style.bullet),
+        List::Numbers => format!("{number}{} ", style.number),
+        List::Tasks => format!("{} [ ] ", style.bullet),
     };
     if lines.iter().all(Line::is_blank) {
         let rest: String =
@@ -184,9 +199,9 @@ fn columns(indent: &str) -> usize {
     indent.chars().fold(0, |column, c| if c == '\t' { column / 4 * 4 + 4 } else { column + 1 })
 }
 
-/// Puts lines in a code block, or takes them out if they are one. Also returns where the
-/// caret goes: inside an empty block, otherwise where the language is written.
-pub fn toggle_code_block(lines: &str, eol: &str) -> (String, usize) {
+/// Puts lines in a code block of the language `lang`, or takes them out if they are one. Also
+/// returns where the caret goes: inside an empty block, otherwise after the language.
+pub fn toggle_code_block(lines: &str, eol: &str, lang: &str) -> (String, usize) {
     let run = |line: &str, c: char| line.len() - line.trim_start_matches(c).len();
     if let (Some((first, rest)), Some(c)) = (lines.split_once(eol), lines.chars().next())
         && matches!(c, '`' | '~')
@@ -198,8 +213,9 @@ pub fn toggle_code_block(lines: &str, eol: &str) -> (String, usize) {
     }
     let longest = lines.lines().map(|line| run(line.trim_start(), '`')).max().unwrap_or(0);
     let fence = "`".repeat((longest + 1).max(3));
-    let caret = if lines.trim().is_empty() { fence.len() + eol.len() } else { fence.len() };
-    (format!("{fence}{eol}{lines}{eol}{fence}"), caret)
+    let start = fence.len() + lang.len();
+    let caret = if lines.trim().is_empty() { start + eol.len() } else { start };
+    (format!("{fence}{lang}{eol}{lines}{eol}{fence}"), caret)
 }
 
 /// Puts lines in an alert such as `> [!NOTE]`, changes the kind of one, or removes it if it
