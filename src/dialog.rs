@@ -12,7 +12,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::menu::Look;
+use crate::menu::{self, Look};
 use crate::theme::bgr;
 
 /// Height of a text field, list or button at 96 dots per inch.
@@ -167,6 +167,9 @@ impl Dialog {
         let inside = RECT { left: frame.left + pad, top, right: frame.right - pad, bottom: top + line };
         let edit = self.child(w!("EDIT"), text, WS_TABSTOP.0 as i32 | ES_AUTOHSCROLL, id, inside)?;
         unsafe { SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
+        unsafe {
+            let _ = SetWindowSubclass(edit, Some(edit_procedure), 1, 0);
+        }
         self.fields.borrow_mut().push((edit, frame));
         Ok(edit)
     }
@@ -421,8 +424,16 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             WM_DRAWITEM => {
                 let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
                 match item.CtlType {
+                    ODT_MENU => menu::draw(item, &dialog.look),
                     ODT_COMBOBOX => dialog.draw_choice(item),
                     _ => dialog.draw_button(item, content.role(item.CtlID as i32)),
+                }
+                return LRESULT(1);
+            }
+            WM_MEASUREITEM => {
+                let item = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
+                if item.CtlType == ODT_MENU {
+                    menu::measure(item, &dialog.look);
                 }
                 return LRESULT(1);
             }
@@ -454,6 +465,22 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
         LRESULT(0)
+    }
+}
+
+/// Gives text fields a right-click menu that fits.
+extern "system" fn edit_procedure(
+    edit: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    unsafe {
+        if message == WM_CONTEXTMENU
+            && let Ok(parent) = GetParent(edit)
+            && let Some(running) = running(parent)
+        {
+            let _ = menu::show_for_text_box(edit, parent, &running.dialog.look, lparam);
+            return LRESULT(0);
+        }
+        DefSubclassProc(edit, message, wparam, lparam)
     }
 }
 

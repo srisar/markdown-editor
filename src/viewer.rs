@@ -1199,6 +1199,11 @@ impl Viewer {
         index.is_some()
     }
 
+    pub fn has_selection(&self) -> bool {
+        let selection = self.state.borrow().selection;
+        selection.0 != selection.1
+    }
+
     pub fn selected_text(&self) -> String {
         self.state.borrow().selected_text()
     }

@@ -92,6 +92,8 @@ impl Sci {
         self.send(SCI_SETEXTRADESCENT, 2, 0);
         self.send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER as isize);
         self.send(SCI_SETMARGINWIDTHN, 1, 0);
+        // The program shows its own menu for a right click.
+        self.send(SCI_USEPOPUP, 0, 0);
         self.send(SCI_AUTOCSETSEPARATOR, '\n' as usize, 0);
         self.send(SCI_AUTOCSETMAXHEIGHT, 8, 0);
     }

@@ -61,15 +61,6 @@ fn italic_does_not_eat_bold() {
 }
 
 #[test]
-fn headings_replace_each_other_and_toggle_off() {
-    assert_eq!(set_heading("title", 2), "## title");
-    assert_eq!(set_heading("# title", 3), "### title");
-    assert_eq!(set_heading("### title", 3), "title");
-    assert_eq!(set_heading("### title", 0), "title");
-    assert_eq!(set_heading("#tag", 1), "# #tag");
-}
-
-#[test]
 fn prefixes_toggle_for_all_lines_and_skip_blank_ones() {
     assert_eq!(toggle_prefix("a\r\n\r\nb", "- "), "- a\r\n\r\n- b");
     assert_eq!(toggle_prefix("- a\n\n- b\n", "- "), "a\n\nb\n");

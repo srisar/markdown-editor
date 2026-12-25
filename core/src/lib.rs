@@ -1,4 +1,5 @@
 //! Platform-independent logic: no Windows code lives here.
+pub mod blocks;
 pub mod code;
 pub mod edit;
 pub mod emoji;

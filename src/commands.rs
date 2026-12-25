@@ -7,6 +7,7 @@ pub const FILE_MENU: u16 = 50;
 pub const EDIT_MENU: u16 = 51;
 pub const VIEW_MENU: u16 = 52;
 pub const HEADING_MENU: u16 = 53;
+pub const INSERT_MENU: u16 = 54;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;
@@ -23,6 +24,12 @@ pub const FIND: u16 = 116;
 pub const FIND_NEXT: u16 = 117;
 pub const FIND_PREVIOUS: u16 = 118;
 pub const REPLACE: u16 = 119;
+pub const DELETE: u16 = 120;
+pub const MOVE_UP: u16 = 121;
+pub const MOVE_DOWN: u16 = 122;
+pub const DUPLICATE: u16 = 123;
+pub const EOL_CRLF: u16 = 124;
+pub const EOL_LF: u16 = 125;
 pub const BOLD: u16 = 130;
 pub const ITALIC: u16 = 131;
 pub const STRIKE: u16 = 132;
@@ -44,6 +51,14 @@ pub const ZOOM_RESET: u16 = 157;
 pub const THEME_SYSTEM: u16 = 158;
 pub const THEME_LIGHT: u16 = 159;
 pub const THEME_DARK: u16 = 160;
+pub const NUMBERS: u16 = 170;
+pub const TASKS: u16 = 171;
+pub const CODE_BLOCK: u16 = 172;
+pub const TABLE: u16 = 173;
+pub const RULE: u16 = 174;
+pub const FOOTNOTE: u16 = 175;
+/// `ALERT + index` into the kinds of alerts.
+pub const ALERT: u16 = 180;
 /// `RECENT + index`.
 pub const RECENT: u16 = 200;
 
@@ -53,9 +68,10 @@ pub fn accelerators() -> Result<HACCEL> {
         (c, VK_N, NEW), (c, VK_O, OPEN), (c, VK_S, SAVE), (c | s, VK_S, SAVE_AS), (c, VK_OEM_COMMA, SETTINGS),
         (c, VK_F, FIND), (c, VK_H, REPLACE), (ACCEL_VIRT_FLAGS(0), VK_F3, FIND_NEXT), (s, VK_F3, FIND_PREVIOUS),
         (c, VK_B, BOLD), (c, VK_I, ITALIC), (c, VK_E, CODE), (c, VK_K, LINK), (c | s, VK_I, IMAGE), (c | s, VK_X, STRIKE),
-        (c | s, VK_8, BULLETS), (c | s, VK_9, QUOTE),
+        (c | s, VK_7, NUMBERS), (c | s, VK_T, TASKS), (c | s, VK_E, CODE_BLOCK), (c | s, VK_8, BULLETS), (c | s, VK_9, QUOTE),
         (c | s, VK_1, VIEW_EDITOR), (c | s, VK_2, VIEW_SPLIT), (c | s, VK_3, VIEW_PREVIEW),
-        (a, VK_Z, WRAP), (a, VK_F, FILE_MENU), (a, VK_E, EDIT_MENU), (a, VK_V, VIEW_MENU),
+        (a, VK_Z, WRAP), (a, VK_F, FILE_MENU), (a, VK_E, EDIT_MENU), (a, VK_I, INSERT_MENU), (a, VK_V, VIEW_MENU),
+        (a, VK_UP, MOVE_UP), (a, VK_DOWN, MOVE_DOWN),
         (c, VK_OEM_PLUS, ZOOM_IN), (c, VK_ADD, ZOOM_IN), (c, VK_OEM_MINUS, ZOOM_OUT), (c, VK_SUBTRACT, ZOOM_OUT),
         (c, VK_0, ZOOM_RESET),
     ];

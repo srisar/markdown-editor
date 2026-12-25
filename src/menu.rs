@@ -2,7 +2,12 @@
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_CHECKED, ODS_FLAGS, ODS_GRAYED, ODS_SELECTED};
+use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
+use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, EM_CANUNDO, EM_GETSEL, EM_SETSEL, MEASUREITEMSTRUCT, ODS_CHECKED, ODS_FLAGS, ODS_GRAYED,
+    ODS_SELECTED,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, Result, w};
 
@@ -174,6 +179,45 @@ impl Drop for Menu {
             let _ = DestroyMenu(self.handle);
         }
     }
+}
+
+/// Shows the menu for a text box after a right click. `owner` has to pass `WM_MEASUREITEM` and
+/// `WM_DRAWITEM` on to this module. `lparam` is the one of `WM_CONTEXTMENU`.
+pub fn show_for_text_box(edit: HWND, owner: HWND, look: &Look, lparam: LPARAM) -> Result<()> {
+    let ask = |message, wparam, lparam| unsafe {
+        SendMessageW(edit, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))).0
+    };
+    let (selection, len) = (ask(EM_GETSEL, 0, 0), ask(WM_GETTEXTLENGTH, 0, 0));
+    let selected = selection & 0xFFFF != selection >> 16 & 0xFFFF;
+    let can_paste = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32) }.is_ok();
+    let actions = [WM_UNDO, WM_CUT, WM_COPY, WM_PASTE, WM_CLEAR, EM_SETSEL];
+    let mut menu = Menu::new()?;
+    menu.item(1, "Undo\tCtrl+Z", ask(EM_CANUNDO, 0, 0) != 0, false);
+    menu.separator();
+    menu.item(2, "Cut\tCtrl+X", selected, false);
+    menu.item(3, "Copy\tCtrl+C", selected, false);
+    menu.item(4, "Paste\tCtrl+V", can_paste, false);
+    menu.item(5, "Delete\tDel", selected, false);
+    menu.separator();
+    menu.item(6, "Select all\tCtrl+A", len > 0, false);
+    let point = clicked(lparam).unwrap_or_else(|| {
+        // Opened with the keyboard: show it under the box.
+        let mut area = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(edit, &mut area);
+        }
+        POINT { x: area.left, y: area.bottom }
+    });
+    if let Some(command) = menu.show(owner, point.x, point.y, look.theme) {
+        // Only selecting everything looks at the last number.
+        ask(actions[command as usize - 1], 0, -1);
+    }
+    Ok(())
+}
+
+/// Where `WM_CONTEXTMENU` says the mouse was, or `None` if it came from the keyboard.
+pub fn clicked(lparam: LPARAM) -> Option<POINT> {
+    (lparam.0 as i32 != -1).then(|| POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 })
 }
 
 /// Answers `WM_MEASUREITEM`. The item must come from a `Menu` that is being shown.

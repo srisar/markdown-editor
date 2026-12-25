@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use mdcore::blocks::{self, List};
 use mdcore::edit::{self, Enter};
 use mdcore::emoji;
 use mdcore::insert;
@@ -55,6 +56,10 @@ const SPLITTER: i32 = 6;
 const PICTURES: &str = "images";
 const HEADINGS: [&str; 7] =
     ["Normal text", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6"];
+/// What the kinds of alerts are called, and how they are written.
+const ALERTS: [(&str, &str); 5] = [
+    ("Note", "NOTE"), ("Tip", "TIP"), ("Important", "IMPORTANT"), ("Warning", "WARNING"), ("Caution", "CAUTION"),
+];
 /// The preview's font unless another is chosen. The editor's depends on what is installed.
 const SANS: &str = "Segoe UI";
 
@@ -548,6 +553,7 @@ impl App {
         let mut left = vec![
             text(cmd::FILE_MENU, "File", false, "File menu (Alt+F)"),
             text(cmd::EDIT_MENU, "Edit", false, "Edit menu (Alt+E)"),
+            text(cmd::INSERT_MENU, "Insert", false, "Insert menu (Alt+I)"),
             text(cmd::VIEW_MENU, "View", false, "View menu (Alt+V)"),
         ];
         let headings = text(
@@ -1033,7 +1039,7 @@ impl App {
             VK_RETURN if !down(VK_SHIFT) => match edit::enter(&before, &after) {
                 Enter::Plain => return false,
                 Enter::Continue(prefix) => {
-                    let eol = ["\r\n", "\r", "\n"][self.sci.send(SCI_GETEOLMODE, 0, 0) as usize % 3];
+                    let eol = self.eol();
                     let inserted = format!("{eol}{prefix}");
                     self.change(caret..caret, &inserted, caret + inserted.len()..caret + inserted.len());
                 }
@@ -1179,21 +1185,59 @@ impl App {
         self.change(shift(change.range), &change.text, shift(change.select));
     }
 
-    fn set_heading(&self, level: usize) {
+    /// Replaces the lines touched by the selection with what `convert` makes of them. Within a
+    /// line, the same text stays selected; otherwise the lines are.
+    fn convert_lines(&self, convert: impl FnOnce(&str) -> String) {
         let selection = self.sci.selection();
-        let range = self.sci.line_range(self.sci.line_at(selection.start));
-        let line = edit::set_heading(&self.sci.text_in(range.clone()), level);
-        let from_end = range.end.saturating_sub(selection.start);
-        let caret = range.start + line.len().saturating_sub(from_end);
-        self.change(range, &line, caret..caret);
+        let range = self.selected_lines();
+        let text = convert(&self.sci.text_in(range.clone()));
+        let end = range.start + text.len();
+        let one_line = self.sci.line_at(selection.start) == self.sci.line_at(selection.end);
+        let from_end = |position: usize| end.saturating_sub(range.end - position).max(range.start);
+        let select = if one_line { from_end(selection.start)..from_end(selection.end) } else { range.start..end };
+        self.change(range, &text, select);
     }
 
-    fn toggle_prefix(&self, prefix: &str) {
+    fn toggle_code_block(&self) {
         let range = self.selected_lines();
-        let single = self.sci.selection().is_empty();
-        let text = edit::toggle_prefix(&self.sci.text_in(range.clone()), prefix);
-        let end = range.start + text.len();
-        self.change(range.clone(), &text, if single { end..end } else { range.start..end });
+        let (text, caret) = blocks::toggle_code_block(&self.sci.text_in(range.clone()), self.eol());
+        let caret = range.start + caret;
+        self.change(range, &text, caret..caret);
+    }
+
+    /// Adds a block of its own after the selected lines, and selects `select` in it.
+    fn insert_block(&self, block: &str, select: std::ops::Range<usize>) {
+        let line = self.sci.line_at(self.selected_lines().end);
+        let read = |line: usize| self.sci.text_in(self.sci.line_range(line));
+        let previous = line.checked_sub(1).map(read).unwrap_or_default();
+        let is_last = line + 1 >= self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize;
+        let next = (!is_last).then(|| read(line + 1));
+        let (text, start) = blocks::place(&previous, &read(line), next.as_deref(), block, self.eol());
+        let range = self.sci.line_range(line);
+        let start = range.start + start;
+        self.change(range, &text, start + select.start..start + select.end);
+    }
+
+    /// Adds a footnote's number at the caret, and goes to the end to write its text.
+    fn insert_footnote(&self) {
+        let caret = self.sci.selection().end;
+        let number = self.sci.with_text(blocks::next_footnote);
+        self.sci.send(SCI_BEGINUNDOACTION, 0, 0);
+        self.sci.replace(caret..caret, &format!("[^{number}]"));
+        let gap = self.sci.with_text(|text| blocks::footnote_gap(text, self.eol()));
+        let end = self.sci.len();
+        self.sci.replace(end..end, &format!("{gap}[^{number}]: "));
+        self.sci.send(SCI_ENDUNDOACTION, 0, 0);
+        let end = self.sci.len();
+        self.sci.select(end..end);
+        self.sci.send(SCI_CHOOSECARETX, 0, 0);
+    }
+
+    fn convert_line_endings(&self, eol: Eol) {
+        let mode = eol_mode(eol) as usize;
+        self.sci.send(SCI_CONVERTEOLS, mode, 0);
+        self.sci.send(SCI_SETEOLMODE, mode, 0);
+        self.update_status();
     }
 
     /// Adds a link, or changes the one at the caret.
@@ -1274,9 +1318,14 @@ impl App {
         }
     }
 
+    /// The document's line ending.
+    fn eol(&self) -> &'static str {
+        ["\r\n", "\r", "\n"][self.sci.send(SCI_GETEOLMODE, 0, 0) as usize % 3]
+    }
+
     /// Replaces the selection, using the document's own line endings.
     fn insert_text(&self, text: &str) {
-        let eol = ["\r\n", "\r", "\n"][self.sci.send(SCI_GETEOLMODE, 0, 0) as usize % 3];
+        let eol = self.eol();
         let text = text.replace('\n', eol);
         let selection = self.sci.selection();
         let end = selection.start + text.len();
@@ -1454,10 +1503,98 @@ impl App {
         }
     }
 
+    /// Undo, the clipboard and selecting, for the pane that has the focus.
+    fn add_clipboard(&self, menu: &mut Menu, with_undo: bool) -> Result<()> {
+        let editing = self.view() != View::Preview;
+        let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
+        let can = |message| self.sci.send(message, 0, 0) != 0;
+        let selected = if in_viewer { self.viewer.has_selection() } else { !self.sci.selection().is_empty() };
+        let can_cut = !self.sci.selection().is_empty() || self.settings.borrow().copy_line;
+        if with_undo {
+            menu.item(cmd::UNDO, "Undo\tCtrl+Z", editing && can(SCI_CANUNDO), false);
+            menu.item(cmd::REDO, "Redo\tCtrl+Y", editing && can(SCI_CANREDO), false);
+            menu.separator();
+            menu.item(cmd::CUT, "Cut\tCtrl+X", editing && can_cut, false);
+        }
+        menu.item(cmd::COPY, "Copy\tCtrl+C", selected || (!in_viewer && can_cut), false);
+        if with_undo {
+            menu.item(cmd::PASTE, "Paste\tCtrl+V", editing && clipboard::can_paste(), false);
+            menu.item(cmd::DELETE, "Delete\tDel", editing && !self.sci.selection().is_empty(), false);
+        }
+        menu.item(cmd::SELECT_ALL, "Select all\tCtrl+A", true, false);
+        Ok(())
+    }
+
+    /// Everything that turns whole lines into something else.
+    fn add_blocks(&self, menu: &mut Menu, editing: bool) -> Result<()> {
+        let mut headings = Menu::new()?;
+        self.add_headings(&mut headings);
+        menu.submenu("Heading", headings, editing);
+        menu.item(cmd::BULLETS, "Bulleted list\tCtrl+Shift+8", editing, false);
+        menu.item(cmd::NUMBERS, "Numbered list\tCtrl+Shift+7", editing, false);
+        menu.item(cmd::TASKS, "Task list\tCtrl+Shift+T", editing, false);
+        menu.item(cmd::QUOTE, "Quote\tCtrl+Shift+9", editing, false);
+        let mut alerts = Menu::new()?;
+        for (index, (name, _)) in ALERTS.iter().enumerate() {
+            alerts.item(cmd::ALERT + index as u16, name, true, false);
+        }
+        menu.submenu("Alert", alerts, editing);
+        menu.item(cmd::CODE_BLOCK, "Code block\tCtrl+Shift+E", editing, false);
+        Ok(())
+    }
+
+    /// Shows the right-click menu of the editor or the preview. Returns false for other places.
+    fn show_context_menu(&self, window: HWND, lparam: LPARAM) -> Result<bool> {
+        let in_viewer = window == self.viewer.hwnd;
+        if !in_viewer && window != self.sci.hwnd {
+            return Ok(false);
+        }
+        let mut client = RECT::default();
+        let mut point = POINT { x: self.scale(24), y: self.scale(24) };
+        unsafe {
+            GetClientRect(window, &mut client)?;
+            if let Some(mut clicked) = menu::clicked(lparam) {
+                let _ = ScreenToClient(window, &mut clicked);
+                // Scroll bars have a menu of their own.
+                if clicked.x >= client.right || clicked.y >= client.bottom {
+                    return Ok(false);
+                }
+                point = clicked;
+            } else if !in_viewer {
+                // Opened with the keyboard: show it under the caret.
+                let caret = self.sci.send(SCI_GETCURRENTPOS, 0, 0);
+                let line = self.sci.send(SCI_TEXTHEIGHT, 0, 0);
+                let at = |question| self.sci.send(question, 0, caret);
+                point = POINT {
+                    x: (at(SCI_POINTXFROMPOSITION) as i32).clamp(0, client.right),
+                    y: ((at(SCI_POINTYFROMPOSITION) + line) as i32).clamp(0, client.bottom),
+                };
+            }
+            let _ = ClientToScreen(window, &mut point);
+            // Copying takes the text from the pane that has the focus.
+            let _ = SetFocus(Some(window));
+        }
+        let mut menu = Menu::new()?;
+        self.add_clipboard(&mut menu, !in_viewer)?;
+        if !in_viewer {
+            menu.separator();
+            self.add_blocks(&mut menu, true)?;
+            menu.separator();
+            let mut styles = Menu::new()?;
+            add_styles(&mut styles, true);
+            menu.submenu("Text style", styles, true);
+            menu.item(cmd::LINK, "Link…\tCtrl+K", true, false);
+            menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", true, false);
+        }
+        if let Some(command) = menu.show(self.hwnd, point.x, point.y, self.theme.get()) {
+            self.command(command);
+        }
+        Ok(true)
+    }
+
     fn show_menu(&self, which: u16) -> Result<()> {
         let mut menu = Menu::new()?;
         let editing = self.view() != View::Preview;
-        let can = |message| self.sci.send(message, 0, 0) != 0;
         match which {
             cmd::FILE_MENU => {
                 menu.item(cmd::NEW, "New\tCtrl+N", true, false);
@@ -1478,29 +1615,32 @@ impl App {
             }
             cmd::HEADING_MENU => self.add_headings(&mut menu),
             cmd::EDIT_MENU => {
-                menu.item(cmd::UNDO, "Undo\tCtrl+Z", editing && can(SCI_CANUNDO), false);
-                menu.item(cmd::REDO, "Redo\tCtrl+Y", editing && can(SCI_CANREDO), false);
+                self.add_clipboard(&mut menu, true)?;
                 menu.separator();
-                menu.item(cmd::CUT, "Cut\tCtrl+X", editing, false);
-                menu.item(cmd::COPY, "Copy\tCtrl+C", true, false);
-                menu.item(cmd::PASTE, "Paste\tCtrl+V", editing, false);
-                menu.item(cmd::SELECT_ALL, "Select all\tCtrl+A", true, false);
+                menu.item(cmd::DUPLICATE, "Duplicate\tCtrl+D", editing, false);
+                menu.item(cmd::MOVE_UP, "Move line up\tAlt+Up", editing, false);
+                menu.item(cmd::MOVE_DOWN, "Move line down\tAlt+Down", editing, false);
+                let mut endings = Menu::new()?;
+                let mode = self.sci.send(SCI_GETEOLMODE, 0, 0) as u32;
+                endings.item(cmd::EOL_CRLF, "Windows (CRLF)", true, mode == SC_EOL_CRLF);
+                endings.item(cmd::EOL_LF, "Linux and macOS (LF)", true, mode == SC_EOL_LF);
+                menu.submenu("Line endings", endings, editing);
                 menu.separator();
                 menu.item(cmd::FIND, "Find…\tCtrl+F", true, false);
                 menu.item(cmd::FIND_NEXT, "Find next\tF3", true, false);
+                menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
+            }
+            cmd::INSERT_MENU => {
+                self.add_blocks(&mut menu, editing)?;
                 menu.separator();
-                let mut headings = Menu::new()?;
-                self.add_headings(&mut headings);
-                menu.submenu("Heading", headings, editing);
-                menu.item(cmd::BOLD, "Bold\tCtrl+B", editing, false);
-                menu.item(cmd::ITALIC, "Italic\tCtrl+I", editing, false);
-                menu.item(cmd::STRIKE, "Strikethrough\tCtrl+Shift+X", editing, false);
-                menu.item(cmd::CODE, "Inline code\tCtrl+E", editing, false);
+                add_styles(&mut menu, editing);
+                menu.separator();
                 menu.item(cmd::LINK, "Link…\tCtrl+K", editing, false);
                 menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", editing, false);
-                menu.item(cmd::BULLETS, "Bulleted list\tCtrl+Shift+8", editing, false);
-                menu.item(cmd::QUOTE, "Quote\tCtrl+Shift+9", editing, false);
+                menu.item(cmd::TABLE, "Table", editing, false);
+                menu.item(cmd::RULE, "Horizontal line", editing, false);
+                menu.item(cmd::FOOTNOTE, "Footnote", editing, false);
             }
             _ => {
                 let settings = self.settings.borrow().clone();
@@ -1542,7 +1682,7 @@ impl App {
             self.sci.send(message, 0, 0);
         };
         match command {
-            cmd::FILE_MENU | cmd::EDIT_MENU | cmd::VIEW_MENU | cmd::HEADING_MENU => {
+            cmd::FILE_MENU | cmd::EDIT_MENU | cmd::INSERT_MENU | cmd::VIEW_MENU | cmd::HEADING_MENU => {
                 let _ = self.show_menu(command);
             }
             cmd::NEW => {
@@ -1622,10 +1762,26 @@ impl App {
             cmd::CODE => self.toggle_mark("`"),
             cmd::LINK => self.edit_link(),
             cmd::IMAGE => self.choose_picture(),
-            cmd::BULLETS => self.toggle_prefix("- "),
-            cmd::QUOTE => self.toggle_prefix("> "),
+            cmd::BULLETS => self.convert_lines(|lines| blocks::set_list(lines, List::Bullets)),
+            cmd::NUMBERS => self.convert_lines(|lines| blocks::set_list(lines, List::Numbers)),
+            cmd::TASKS => self.convert_lines(|lines| blocks::set_list(lines, List::Tasks)),
+            cmd::QUOTE => self.convert_lines(|lines| edit::toggle_prefix(lines, "> ")),
+            cmd::CODE_BLOCK => self.toggle_code_block(),
+            cmd::TABLE => self.insert_block(&blocks::new_table(self.eol()), blocks::TABLE_TITLE),
+            cmd::RULE => self.insert_block("---", 3..3),
+            cmd::FOOTNOTE => self.insert_footnote(),
+            cmd::DELETE => send(SCI_CLEAR),
+            cmd::DUPLICATE => send(SCI_SELECTIONDUPLICATE),
+            cmd::MOVE_UP => send(SCI_MOVESELECTEDLINESUP),
+            cmd::MOVE_DOWN => send(SCI_MOVESELECTEDLINESDOWN),
+            cmd::EOL_CRLF => self.convert_line_endings(Eol::CrLf),
+            cmd::EOL_LF => self.convert_line_endings(Eol::Lf),
             level if (cmd::HEADING..=cmd::HEADING + 6).contains(&level) => {
-                self.set_heading((level - cmd::HEADING) as usize);
+                self.convert_lines(|lines| blocks::set_heading(lines, (level - cmd::HEADING) as usize));
+            }
+            alert if (cmd::ALERT..cmd::ALERT + ALERTS.len() as u16).contains(&alert) => {
+                let (_, label) = ALERTS[(alert - cmd::ALERT) as usize];
+                self.convert_lines(|lines| blocks::set_alert(lines, label, self.eol()));
             }
             _ => {}
         }
@@ -1742,6 +1898,11 @@ impl App {
                 let _ = PostMessageW(Some(self.hwnd), WM_CHECK_FILE, WPARAM(0), LPARAM(0));
                 return None;
             },
+            WM_CONTEXTMENU => {
+                if !self.show_context_menu(HWND(wparam.0 as _), lparam).unwrap_or(false) {
+                    return None;
+                }
+            }
             WM_CHECK_FILE => self.check_file(),
             WM_NOTIFY => unsafe {
                 if (*(lparam.0 as *const NMHDR)).hwndFrom == self.sci.hwnd {
@@ -1850,6 +2011,13 @@ impl App {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+fn add_styles(menu: &mut Menu, editing: bool) {
+    menu.item(cmd::BOLD, "Bold\tCtrl+B", editing, false);
+    menu.item(cmd::ITALIC, "Italic\tCtrl+I", editing, false);
+    menu.item(cmd::STRIKE, "Strikethrough\tCtrl+Shift+X", editing, false);
+    menu.item(cmd::CODE, "Inline code\tCtrl+E", editing, false);
 }
 
 fn eol_mode(eol: Eol) -> u32 {
