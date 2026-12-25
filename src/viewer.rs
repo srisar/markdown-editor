@@ -4,7 +4,7 @@
 //! height. The scroll position is therefore kept as "this block, this far down"
 //! rather than as a distance from the top, so corrected estimates never make
 //! the text jump.
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -21,12 +21,17 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, UpdateWindow};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::Controls::SetScrollInfo;
+use windows::Win32::UI::Controls::{SetScrollInfo, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Interface, Ref, Result, implement, w};
+use windows::core::{HSTRING, Interface, PCWSTR, Ref, Result, implement, w};
 use windows_numerics::Vector2;
+
+mod editing;
+pub use editing::{BAR_DELETE, BAR_MORE, Caret, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TABLE, WM_VIEWER_TYPED};
+use editing::{BLINK, Editing};
 
 use crate::images::{Pixels, decode};
 use crate::theme::{LIGHT, Theme};
@@ -64,7 +69,7 @@ pub struct Viewer {
     owner: HWND,
     state: RefCell<State>,
     /// Set once a document has been drawn, for measuring start-up.
-    pub painted: Cell<bool>,
+    pub painted: std::cell::Cell<bool>,
 }
 
 enum Picture {
@@ -87,6 +92,20 @@ struct Laid {
     pictures: Vec<Placed>,
     /// Where code that doesn't wrap is visible.
     clip: Option<D2D_RECT_F>,
+    /// The cells of a table, with their padding.
+    cells: Vec<D2D_RECT_F>,
+    /// The width of each cell's text on one line, and of its longest word.
+    widths: Vec<(f32, f32)>,
+}
+
+/// A table before the last change. Most of its cells are still the same, and laying out text is
+/// by far the slowest part of showing a long table.
+struct OldTable {
+    doc: Arc<Document>,
+    block: usize,
+    /// The cell that had spaces added.
+    spaced: Option<usize>,
+    laid: Laid,
 }
 
 struct Run {
@@ -150,6 +169,10 @@ struct State {
     across: HashMap<usize, f32>,
     /// The listing whose bar is being dragged, and where in the bar it was taken.
     dragging: Option<(usize, f32)>,
+    /// Whether the mouse was pressed in a table cell.
+    pressed_cell: bool,
+    editing: Option<Editing>,
+    old_table: Option<OldTable>,
 }
 
 struct Gfx {
@@ -163,6 +186,7 @@ struct Gfx {
     dpi: f32,
     fonts: Fonts,
     code: CodeLook,
+    icon_font: PCWSTR,
 }
 
 /// The preview's fonts, with their sizes in pixels at 96 dots per inch.
@@ -405,7 +429,10 @@ fn range_rects(layout: &IDWriteTextLayout, start: u32, len: u32) -> Vec<DWRITE_H
 }
 
 fn gap(previous: Option<&Block>, block: &Block) -> f32 {
-    let Some(previous) = previous else { return TOP };
+    let Some(previous) = previous else {
+        // The bar of a table goes above it.
+        return if matches!(block.kind, Kind::Table { .. }) { editing::BAR_ROOM } else { TOP };
+    };
     match (&previous.kind, &block.kind) {
         (_, Kind::Code { first: false, .. }) => 0.0,
         (Kind::AlertTitle(_), _) => 6.0,
@@ -424,7 +451,54 @@ fn indent(block: &Block) -> f32 {
     block.containers.iter().map(width).sum()
 }
 
+impl OldTable {
+    /// Finds the layout of a cell that is the same as before. Rows are compared from both ends,
+    /// so that adding or changing one leaves all others.
+    fn cells(
+        &self, rows: &[Vec<Cell>], columns: usize, spaced: Option<usize>,
+    ) -> Option<impl Fn(usize, usize) -> Option<(IDWriteTextLayout, (f32, f32))>> {
+        let Kind::Table { align, rows: old } = &self.doc.blocks.get(self.block)?.kind else { return None };
+        if align.len() != columns || self.laid.runs.len() != self.laid.widths.len() {
+            return None;
+        }
+        let same = |a: &Vec<Cell>, b: &Vec<Cell>| {
+            a.len() == columns && b.len() == columns && a.iter().zip(b).all(|(a, b)| a.rich == b.rich)
+        };
+        let most = rows.len().min(old.len());
+        let before = rows.iter().zip(old).take_while(|(a, b)| same(a, b)).count();
+        let after = rows.iter().rev().zip(old.iter().rev()).take(most - before).take_while(|(a, b)| same(a, b)).count();
+        let (new_len, old_len) = (rows.len(), old.len());
+        let has_pictures = |row: usize, column: usize| !old[row][column].rich.images.is_empty();
+        Some(move |row: usize, column: usize| {
+            let from = if row < before {
+                row
+            } else if row >= new_len - after {
+                row + old_len - new_len
+            } else {
+                return None;
+            };
+            let run = from * columns + column;
+            // The header is bold.
+            let is_same = (row == 0) == (from == 0)
+                && !has_pictures(from, column)
+                && self.spaced != Some(run)
+                && spaced != Some(row * columns + column);
+            Some((self.laid.runs.get(run).filter(|_| is_same)?.layout.clone(), self.laid.widths[run]))
+        })
+    }
+}
+
 impl State {
+    /// Makes sure that a table is laid out again, with what is still right about it.
+    /// `spaced` is the cell that has spaces added.
+    fn keep_table(&mut self, block: usize, spaced: Option<usize>) {
+        if let Some(laid) = self.entries.get_mut(block).and_then(|entry| entry.laid.take())
+            && !laid.cells.is_empty()
+        {
+            self.old_table = Some(OldTable { doc: self.doc.clone(), block, spaced, laid });
+        }
+    }
+
     fn column(&self) -> f32 {
         (self.width - 2.0 * SIDE).clamp(80.0, MAX_COLUMN * (self.gfx.text_size() / 15.0).max(1.0))
     }
@@ -463,6 +537,7 @@ impl State {
 
     /// Forgets all layouts, for example after the width or theme changed.
     fn relayout(&mut self) {
+        self.old_table = None;
         self.entries = (0..self.doc.blocks.len()).map(|index| self.fresh_entry(index)).collect();
     }
 
@@ -498,6 +573,7 @@ impl State {
 
     /// Drops everything tied to the graphics device.
     fn lose_target(&mut self) {
+        self.old_table = None;
         self.gfx.target = None;
         self.gfx.brushes.borrow_mut().clear();
         for picture in self.pictures.values_mut() {
@@ -528,7 +604,7 @@ impl State {
         let theme = self.gfx.theme;
         let size = self.gfx.text_size();
         let top = gap(previous, block);
-        let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![], clip: None };
+        let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![], clip: None, cells: vec![], widths: vec![] };
         let mut colour = theme.text;
         let mut x = 0.0;
         let mut bars = Vec::new();
@@ -559,12 +635,12 @@ impl State {
         let width = (self.column() - x).max(40.0);
         let mut bottom = match &block.kind {
             Kind::Paragraph(rich) => {
-                top + self.rich(rich, size, false, colour, (x, top, width), Align::Left, &mut out)?
+                top + self.rich(rich, None, size, false, colour, (x, top, width), Align::Left, &mut out)?
             }
             Kind::Heading { level, text, .. } => {
                 let size = size * heading_scale(*level);
                 let colour = if *level == 6 { theme.muted } else { theme.text };
-                let height = self.rich(text, size, true, colour, (x, top, width), Align::Left, &mut out)?;
+                let height = self.rich(text, None, size, true, colour, (x, top, width), Align::Left, &mut out)?;
                 let mut bottom = top + height;
                 if *level <= 2 {
                     bottom += 7.0;
@@ -623,7 +699,11 @@ impl State {
                 bottom
             }
             Kind::Table { align, rows } => {
-                top + self.table(align, rows, size, colour, (x, top, width), &mut out)?
+                top + {
+                    let editing = self.editing.as_ref().filter(|editing| editing.block == index);
+                    let spaces = editing.map_or((0, 0), |editing| (editing.run, editing.spaces));
+                    self.table(align, rows, spaces, size, colour, (x, top, width), &mut out)?
+                }
             }
             Kind::AlertTitle(alert) => {
                 let layout = self.gfx.plain(alert.label(), size, true, false, width)?;
@@ -681,18 +761,26 @@ impl State {
 
     /// Lays out styled text at (x, y) within `width` and returns its height.
     fn rich(
-        &mut self, rich: &Rich, size: f32, bold: bool, colour: u32, (x, y, width): (f32, f32, f32),
-        align: Align, out: &mut Laid,
+        &mut self, rich: &Rich, layout: Option<IDWriteTextLayout>, size: f32, bold: bool, colour: u32,
+        (x, y, width): (f32, f32, f32), align: Align, out: &mut Laid,
     ) -> Result<f32> {
-        let layout = self.rich_layout(rich, size, bold, width)?;
-        if align != Align::Left {
-            let align = if align == Align::Center {
-                DWRITE_TEXT_ALIGNMENT_CENTER
-            } else {
-                DWRITE_TEXT_ALIGNMENT_TRAILING
-            };
-            unsafe { layout.SetTextAlignment(align)? };
-        }
+        let layout = match layout {
+            Some(layout) => {
+                unsafe {
+                    if layout.GetMaxWidth() != width {
+                        layout.SetMaxWidth(width)?;
+                    }
+                }
+                layout
+            }
+            None => self.rich_layout(rich, size, bold, width)?,
+        };
+        let align = match align {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        };
+        unsafe { layout.SetTextAlignment(align)? };
         let mut offsets = Offsets::new(&rich.text);
         // A highlight can consist of several spans, but should look like one.
         let mut marked: Vec<std::ops::Range<usize>> = Vec::new();
@@ -856,22 +944,45 @@ impl State {
     }
 
     fn table(
-        &mut self, align: &[Align], rows: &[Vec<Rich>], size: f32, colour: u32,
+        &mut self, align: &[Align], rows: &[Vec<Cell>], spaces: (usize, usize), size: f32, colour: u32,
         (x, y, width): (f32, f32, f32), out: &mut Laid,
     ) -> Result<f32> {
         let columns = align.len();
         let pad = CELL_PAD.0 * 2.0;
+        // Spaces after the text are left out by markdown, but not while they are being typed.
+        let spaced = rows.iter().flatten().nth(spaces.0).filter(|_| spaces.1 > 0).map(|cell| {
+            let mut rich = cell.rich.clone();
+            rich.text.extend(std::iter::repeat_n('\u{A0}', spaces.1));
+            rich
+        });
+        let rich_of = |row: usize, column: usize| match &spaced {
+            Some(rich) if row * columns + column == spaces.0 => rich,
+            _ => &rows[row][column].rich,
+        };
         let mut natural = vec![0.0f32; columns];
         let mut min = vec![0.0f32; columns];
+        let old = self.old_table.take();
+        let reuse = old.as_ref().and_then(|old| old.cells(rows, columns, spaced.as_ref().map(|_| spaces.0)));
+        let mut layouts = Vec::with_capacity(rows.len() * columns);
         for (index, row) in rows.iter().enumerate() {
-            for (column, cell) in row.iter().enumerate().take(columns) {
-                let layout = self.rich_layout(cell, size, index == 0, 100_000.0)?;
+            for column in 0..row.len().min(columns) {
+                let known = reuse.as_ref().and_then(|cell| cell(index, column));
+                let (layout, (text, word)) = match known {
+                    Some(known) => known,
+                    None => {
+                        let layout = self.rich_layout(rich_of(index, column), size, index == 0, 100_000.0)?;
+                        let widths = (metrics(&layout).width, unsafe { layout.DetermineMinWidth()? });
+                        (layout, widths)
+                    }
+                };
                 // A little slack, so rounding never wraps a cell that fits.
-                natural[column] = natural[column].max(metrics(&layout).width + pad + 1.0);
-                let word = unsafe { layout.DetermineMinWidth()? };
+                natural[column] = natural[column].max(text + pad + 1.0);
                 min[column] = min[column].max(word + pad + 1.0);
+                out.widths.push((text, word));
+                layouts.push(layout);
             }
         }
+        let mut layouts = layouts.into_iter();
         let widths = table::columns(&natural, &min, width);
         let total: f32 = widths.iter().sum();
         let theme = self.gfx.theme;
@@ -880,12 +991,20 @@ impl State {
             let background = out.fills.len();
             let mut left = x;
             let mut height = size * 1.33;
-            for (column, cell) in row.iter().enumerate().take(columns) {
+            for column in 0..row.len().min(columns) {
                 let area = (left + CELL_PAD.0, at + CELL_PAD.1, (widths[column] - pad).max(1.0));
-                height = height.max(self.rich(cell, size, index == 0, colour, area, align[column], out)?);
+                let rich = rich_of(index, column);
+                // The size of a picture depends on the width there is.
+                let layout = layouts.next().filter(|_| rich.images.is_empty());
+                height = height.max(self.rich(rich, layout, size, index == 0, colour, area, align[column], out)?);
                 left += widths[column];
             }
             height += 2.0 * CELL_PAD.1;
+            let mut left = x;
+            for width in &widths[..row.len().min(columns)] {
+                out.cells.push(rect(left, at, *width, height));
+                left += width;
+            }
             if index == 0 {
                 // Goes behind anything the cells added.
                 out.fills.insert(background, line(rect(x, at, total, height), theme.code));
@@ -1003,7 +1122,9 @@ impl State {
                 unsafe { target.FillRoundedRectangle(&bar, &brush) };
             }
         }
+        let drawn = self.draw_editing(&target);
         unsafe { target.EndDraw(None, None)? };
+        drawn?;
         if self.entries.iter().filter(|entry| entry.laid.is_some()).count() > MAX_LAID {
             let keep = self.anchor.saturating_sub(200)..last + 200;
             for (index, entry) in self.entries.iter_mut().enumerate() {
@@ -1161,6 +1282,10 @@ impl State {
             }
             let laid = state.entries[index].laid.as_ref()?;
             let (x, y) = (x - left, y - top);
+            // In a table, a click belongs to the cell it is in, however little text that has.
+            let cell = laid.cells.iter().position(|cell| {
+                x >= cell.left && x < cell.right && y >= cell.top && y < cell.bottom
+            });
             let distance = |run: &Run| {
                 let size = metrics(&run.layout);
                 let outside = |at: f32, start: f32, len: f32| (start - at).max(at - start - len).max(0.0);
@@ -1170,6 +1295,7 @@ impl State {
                 .runs
                 .iter()
                 .enumerate()
+                .filter(|(run, _)| cell.is_none_or(|cell| cell == *run))
                 .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)));
             let Some((run, nearest)) = nearest else {
                 return Some((Pos { block: index, run: 0, offset: 0 }, false));
@@ -1194,7 +1320,7 @@ impl State {
         }
         let rich = match &self.doc.blocks[pos.block].kind {
             Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => rich,
-            Kind::Table { rows, .. } => rows.iter().flatten().nth(pos.run)?,
+            Kind::Table { rows, .. } => &rows.iter().flatten().nth(pos.run)?.rich,
             _ => return None,
         };
         let byte = byte_offset(&rich.text, pos.offset);
@@ -1306,6 +1432,7 @@ impl Viewer {
                 WINDOW_EX_STYLE(0), w!("MarkdownViewer"), w!(""), style, 0, 0, 0, 0,
                 Some(owner), None, Some(instance), None,
             )?;
+            let icon_font = editing::icon_font(&dwrite);
             let state = State {
                 hwnd,
                 gfx: Gfx {
@@ -1319,6 +1446,7 @@ impl Viewer {
                     dpi: 96.0,
                     fonts,
                     code,
+                    icon_font,
                 },
                 doc: Default::default(),
                 entries: Vec::new(),
@@ -1334,12 +1462,15 @@ impl Viewer {
                 pressed_link: None,
                 across: HashMap::new(),
                 dragging: None,
+                pressed_cell: false,
+                editing: None,
+                old_table: None,
             };
             let viewer = Rc::new(Viewer {
                 hwnd,
                 owner,
                 state: RefCell::new(state),
-                painted: Cell::new(false),
+                painted: std::cell::Cell::new(false),
             });
             // The window borrows the viewer; `App` keeps it alive until the program ends.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&viewer) as isize);
@@ -1374,6 +1505,13 @@ impl Viewer {
     pub fn set_document(&self, doc: Arc<Document>, prefix: usize, suffix: usize) {
         self.update(|state| {
             let (old, new) = (state.doc.blocks.len(), doc.blocks.len());
+            let edited = state.editing.as_ref().map(|editing| (editing.block, editing.spaces > 0, editing.run));
+            if let Some((block, spaced, run)) = edited.filter(|(block, ..)| (prefix..old - suffix).contains(block)) {
+                state.keep_table(block, spaced.then_some(run));
+            } else if prefix + suffix + 1 == old {
+                // Typing in the editor changes one block at a time.
+                state.keep_table(prefix, None);
+            }
             state.doc = doc;
             let mut previous = std::mem::take(&mut state.entries);
             let tail = previous.split_off(old - suffix);
@@ -1399,7 +1537,9 @@ impl Viewer {
             if state.anchor > 0 && state.anchor >= old - suffix {
                 state.anchor = state.anchor + new - old;
             }
-            if prefix != old || new != old {
+            if state.editing.is_some() {
+                state.move_editing(old - suffix, new - suffix);
+            } else if prefix != old || new != old {
                 state.selection = Default::default();
             }
         });
@@ -1411,6 +1551,7 @@ impl Viewer {
             state.base = base;
             state.pictures.clear();
             state.across.clear();
+            state.editing = None;
             (state.anchor, state.offset) = (0, 0.0);
             state.selection = Default::default();
             state.relayout();
@@ -1546,6 +1687,32 @@ impl Viewer {
                     }
                 }
             }
+            WM_TIMER if wparam.0 == BLINK => self.blink(),
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                if let Ok(state) = self.state.try_borrow()
+                    && state.editing.is_some()
+                {
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                return None;
+            }
+            WM_IME_STARTCOMPOSITION => {
+                if let Some(place) = self.caret_place() {
+                    unsafe {
+                        let context = ImmGetContext(hwnd);
+                        let form = COMPOSITIONFORM {
+                            dwStyle: CFS_POINT,
+                            ptCurrentPos: POINT { x: place.left, y: place.top },
+                            ..Default::default()
+                        };
+                        let _ = ImmSetCompositionWindow(context, &form);
+                        let _ = ImmReleaseContext(hwnd, context);
+                    }
+                }
+                return None;
+            }
             WM_TIMER => unsafe {
                 let _ = KillTimer(Some(hwnd), wparam.0);
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1632,7 +1799,12 @@ impl Viewer {
             WM_KEYDOWN => {
                 let control = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 let page = self.state.borrow().height * 0.9;
-                match VIRTUAL_KEY(wparam.0 as u16) {
+                let key = VIRTUAL_KEY(wparam.0 as u16);
+                // Other keys belong to the text.
+                if self.state.borrow().editing.is_some() && key != VK_PRIOR && key != VK_NEXT {
+                    return None;
+                }
+                match key {
                     VK_UP => self.scroll_by(-48.0),
                     VK_DOWN => self.scroll_by(48.0),
                     VK_PRIOR => self.scroll_by(-page),
@@ -1650,14 +1822,33 @@ impl Viewer {
                     _ => return None,
                 }
             }
+            // The owner knows whether there is a caret to type at.
+            WM_CHAR => unsafe {
+                SendMessageW(self.owner, WM_VIEWER_TYPED, Some(wparam), None);
+            },
             WM_LBUTTONDOWN => {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
                     SetCapture(hwnd);
                 }
+                self.about_to_press();
                 let (x, y) = self.point(lparam);
                 let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let button = self.state.borrow_mut().button_at(x, y);
+                if let Some((index, area)) = button {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    self.button_pressed(index, area);
+                    return Some(LRESULT(0));
+                }
+                if self.state.borrow_mut().on_bar(x, y) {
+                    return Some(LRESULT(0));
+                }
+                let in_cell = self.state.borrow_mut().cell_at(x, y).is_some();
+                let follow = !in_cell || unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 self.update(|state| {
+                    state.pressed_cell = in_cell;
                     if let Some(strip) = state.strips().into_iter().find(|strip| strip.holds(x, y)) {
                         let bar = strip.bar();
                         let on_bar = x >= bar.left && x < bar.right;
@@ -1667,7 +1858,8 @@ impl Viewer {
                         state.across.insert(strip.listing, strip.for_bar(x - taken));
                         return;
                     }
-                    state.pressed_link = state.link_at(x, y);
+                    // In a table, a click is for typing. Ctrl opens the link.
+                    state.pressed_link = if follow { state.link_at(x, y) } else { None };
                     if let Some((pos, _)) = state.locate(x, y) {
                         state.selection.1 = pos;
                         if !extend {
@@ -1676,16 +1868,68 @@ impl Viewer {
                         state.selecting = true;
                     }
                 });
+                self.pressed(in_cell);
             }
             WM_LBUTTONDBLCLK => {
+                self.about_to_press();
                 let (x, y) = self.point(lparam);
+                let button = self.state.borrow_mut().button_at(x, y);
+                if let Some((index, area)) = button {
+                    self.button_pressed(index, area);
+                    return Some(LRESULT(0));
+                }
+                if self.state.borrow_mut().on_bar(x, y) {
+                    return Some(LRESULT(0));
+                }
                 self.update(|state| {
                     if let Some((pos, _)) = state.locate(x, y) {
                         state.selection = state.word_at(pos);
                     }
                 });
+                let in_cell = self.state.borrow_mut().cell_at(x, y).is_some();
+                self.pressed(in_cell);
             }
+            WM_RBUTTONDOWN => {
+                unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                }
+                self.about_to_press();
+                // The menu is about the cell under the mouse, and about the selection if that is there.
+                let (x, y) = self.point(lparam);
+                if self.state.borrow_mut().on_bar(x, y) {
+                    return Some(LRESULT(0));
+                }
+                let (moved, in_cell) = {
+                    let mut state = self.state.borrow_mut();
+                    let cell = state.cell_at(x, y);
+                    let (a, b) = state.selection;
+                    let selected = a != b && cell == Some((a.block, a.run)) && cell == Some((b.block, b.run));
+                    if cell.is_some() && !selected {
+                        if let Some((pos, _)) = state.locate(x, y) {
+                            state.selection = (pos, pos);
+                        }
+                        (true, true)
+                    } else {
+                        (cell.is_none(), false)
+                    }
+                };
+                if moved {
+                    self.pressed(in_cell);
+                }
+            }
+            WM_MOUSELEAVE => self.hover(-1.0, -1.0),
             WM_MOUSEMOVE => {
+                let (x, y) = self.point(lparam);
+                self.hover(x, y);
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut track);
+                }
                 let dragging = self.state.borrow().dragging;
                 if let Some((listing, taken)) = dragging {
                     let (x, _) = self.point(lparam);
@@ -1709,6 +1953,14 @@ impl Viewer {
             }
             WM_LBUTTONUP => {
                 let (x, y) = self.point(lparam);
+                let selected = {
+                    let state = self.state.borrow();
+                    state.selecting && state.selection.0 != state.selection.1
+                };
+                if selected {
+                    let in_cell = self.state.borrow().pressed_cell;
+                    self.pressed(in_cell);
+                }
                 let link = {
                     let mut state = self.state.borrow_mut();
                     state.selecting = false;
@@ -1737,9 +1989,12 @@ impl Viewer {
                     let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point);
                     let (x, y) = self.point(LPARAM((point.y << 16 | point.x & 0xFFFF) as isize));
                     let mut state = self.state.borrow_mut();
-                    let on_link = state.link_at(x, y).is_some();
+                    let on_bar = state.on_bar(x, y);
+                    let follow = state.cell_at(x, y).is_none() || GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    let on_link = !on_bar && follow && state.link_at(x, y).is_some();
                     let on_strip = state.strips().iter().any(|strip| strip.holds(x, y));
-                    let on_text = !on_strip && state.locate(x, y).is_some_and(|(_, inside)| inside);
+                    let in_cell = !on_bar && state.cell_at(x, y).is_some();
+                    let on_text = in_cell || !on_strip && !on_bar && state.locate(x, y).is_some_and(|(_, inside)| inside);
                     LoadCursorW(None, if on_link { IDC_HAND } else if on_text { IDC_IBEAM } else { IDC_ARROW })
                 };
                 unsafe { SetCursor(cursor.ok()) };
@@ -1757,7 +2012,7 @@ impl Viewer {
                     for (block, entry) in state.doc.blocks.iter().zip(&mut state.entries) {
                         let affected = match &block.kind {
                             Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => shows(rich),
-                            Kind::Table { rows, .. } => rows.iter().flatten().any(shows),
+                            Kind::Table { rows, .. } => rows.iter().flatten().any(|cell| shows(&cell.rich)),
                             _ => false,
                         };
                         if affected {

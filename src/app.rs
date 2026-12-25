@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use mdcore::blocks::{self, List};
+use mdcore::cells;
 use mdcore::edit::{self, Enter};
 use mdcore::emoji;
 use mdcore::insert;
@@ -34,6 +35,8 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
+mod table_editing;
+
 use crate::clipboard::{self, Content};
 use crate::commands as cmd;
 use crate::files::{self, Stamp};
@@ -42,7 +45,9 @@ use crate::menu::{self, Menu};
 use crate::sci::*;
 use crate::settings_window;
 use crate::theme::{self, DARK, LIGHT, Theme, bgr};
-use crate::viewer::{self, Viewer, WM_VIEWER_LINK, WM_VIEWER_SCROLLED, WM_VIEWER_ZOOM};
+use crate::viewer::{
+    self, Viewer, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TABLE, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
+};
 
 const NAME: &str = "Markdown Editor";
 /// `lparam` is a `Box<Parsed>`.
@@ -134,6 +139,7 @@ pub struct App {
     viewer_leads: Cell<bool>,
     /// Where the editor was put to follow the preview; that scroll must not echo back.
     followed_to: Cell<isize>,
+    table: table_editing::TableEditing,
     find: RefCell<Find>,
     /// The message number the find dialog uses.
     find_event: u32,
@@ -222,6 +228,7 @@ pub fn run() -> Result<()> {
             words: Cell::new(0),
             viewer_leads: Cell::new(false),
             followed_to: Cell::new(-1),
+            table: Default::default(),
             find_event: RegisterWindowMessageW(FINDMSGSTRINGW),
             find: RefCell::new(Find {
                 dialog: HWND::default(),
@@ -248,7 +255,11 @@ pub fn run() -> Result<()> {
                 app.dropped(HDROP(message.wParam.0 as _));
                 continue;
             }
-            if TranslateAcceleratorW(hwnd, accelerators, &message) != 0 || app.key_pressed(&message) || app.typed(&message) {
+            if TranslateAcceleratorW(hwnd, accelerators, &message) != 0 
+                || app.key_pressed(&message)
+                || app.table_key(&message)
+                || app.typed(&message)
+            {
                 continue;
             }
             let _ = TranslateMessage(&message);
@@ -370,7 +381,7 @@ impl App {
     }
 
     fn focus_document(&self) {
-        let window = if self.view() == View::Preview { self.viewer.hwnd } else { self.sci.hwnd };
+        let window = if self.view() == View::Preview || self.in_table() { self.viewer.hwnd } else { self.sci.hwnd };
         unsafe {
             let _ = SetFocus(Some(window));
         }
@@ -616,7 +627,7 @@ impl App {
         let total: i32 = right.iter().map(|button| measure(button) + self.scale(2)).sum();
         let start = self.client().right - total - margin;
         place(&mut right, start);
-        if view != View::Preview {
+        if view != View::Preview || self.in_table() {
             // In a narrow window, only what fits is shown.
             left.extend(icons.into_iter().take_while(|button| button.area.right < start));
         }
@@ -713,7 +724,7 @@ impl App {
     // ---- Keeping the preview up to date
 
     fn text_changed(&self) {
-        if self.parsing.get() {
+        if self.parsing.get() || self.is_changing() {
             self.stale.set(true);
             return;
         }
@@ -730,7 +741,9 @@ impl App {
         if !self.viewer_ready.replace(true) {
             self.arrange();
         }
-        if !self.viewer_leads.get() {
+        if self.in_table() {
+            self.show_table_caret();
+        } else if !self.viewer_leads.get() {
             self.sync_viewer();
         }
         self.update_status();
@@ -823,6 +836,7 @@ impl App {
     }
 
     fn show_text(&self, content: &str, encoding: Encoding, path: Option<&Path>) {
+        self.leave_table();
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.sci.load(content);
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
@@ -1282,8 +1296,10 @@ impl App {
     /// Adds a link, or changes the one at the caret.
     fn edit_link(&self) {
         let selection = self.sci.selection();
-        let line = self.sci.line_range(self.sci.line_at(selection.start));
-        let found = if selection.end <= line.end {
+        // In a table, a link is only looked for in the cell with the caret.
+        let line = if self.in_table() { self.cell_source() } else { None };
+        let line = line.unwrap_or_else(|| self.sci.line_range(self.sci.line_at(selection.start)));
+        let found = if line.start <= selection.start && selection.end <= line.end {
             let inside = selection.start - line.start..selection.end - line.start;
             insert::link_at(&self.sci.text_in(line.clone()), inside)
         } else {
@@ -1309,6 +1325,9 @@ impl App {
             Ok(None) => return,
             Err(error) => return self.notify(&format!("Can't show the link box: {error}")),
         };
+        if self.in_table() {
+            return self.replace_in_cell(range, &text);
+        }
         let end = range.start + text.len();
         self.change(range, &text, end..end);
     }
@@ -1365,6 +1384,9 @@ impl App {
     /// Replaces the selection, using the document's own line endings.
     fn insert_text(&self, text: &str) {
         let eol = self.eol();
+        if self.in_table() {
+            return self.insert_in_cell(&cells::clean(text));
+        }
         let text = text.replace('\n', eol);
         let selection = self.sci.selection();
         let end = selection.start + text.len();
@@ -1521,10 +1543,17 @@ impl App {
     // ---- Commands
 
     fn set_view(&self, view: View) {
+        if view == View::Editor {
+            self.leave_table();
+        }
         self.settings.borrow_mut().view = view;
         self.arrange();
-        self.viewer_leads.set(false);
-        self.sync_viewer();
+        if self.in_table() {
+            self.show_table_caret();
+        } else {
+            self.viewer_leads.set(false);
+            self.sync_viewer();
+        }
         self.focus_document();
     }
 
@@ -1544,14 +1573,15 @@ impl App {
 
     /// Undo, the clipboard and selecting, for the pane that has the focus.
     fn add_clipboard(&self, menu: &mut Menu, with_undo: bool) -> Result<()> {
-        let editing = self.view() != View::Preview;
+        let in_table = self.in_table();
+        let editing = self.view() != View::Preview || in_table;
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
         let can = |message| self.sci.send(message, 0, 0) != 0;
         let selected = if in_viewer { self.viewer.has_selection() } else { !self.sci.selection().is_empty() };
-        let can_cut = !self.sci.selection().is_empty() || self.settings.borrow().copy_line;
+        let can_cut = !self.sci.selection().is_empty() || (self.settings.borrow().copy_line && !in_table);
         if with_undo {
-            menu.item(cmd::UNDO, "Undo\tCtrl+Z", editing && can(SCI_CANUNDO), false);
-            menu.item(cmd::REDO, "Redo\tCtrl+Y", editing && can(SCI_CANREDO), false);
+            menu.item(cmd::UNDO, "Undo\tCtrl+Z", can(SCI_CANUNDO), false);
+            menu.item(cmd::REDO, "Redo\tCtrl+Y", can(SCI_CANREDO), false);
             menu.separator();
             menu.item(cmd::CUT, "Cut\tCtrl+X", editing && can_cut, false);
         }
@@ -1599,6 +1629,8 @@ impl App {
                     return Ok(false);
                 }
                 point = clicked;
+            } else if let Some(caret) = self.viewer.caret_place().filter(|_| in_viewer) {
+                point = POINT { x: caret.left, y: caret.bottom };
             } else if !in_viewer {
                 // Opened with the keyboard: show it under the caret.
                 let caret = self.sci.send(SCI_GETCURRENTPOS, 0, 0);
@@ -1614,7 +1646,11 @@ impl App {
             let _ = SetFocus(Some(window));
         }
         let mut menu = Menu::new()?;
-        self.add_clipboard(&mut menu, !in_viewer)?;
+        self.add_clipboard(&mut menu, !in_viewer || self.in_table())?;
+        if in_viewer && self.in_table() {
+            menu.separator();
+            self.add_table_items(&mut menu);
+        }
         if !in_viewer {
             menu.separator();
             self.add_blocks(&mut menu, true)?;
@@ -1633,7 +1669,10 @@ impl App {
 
     fn show_menu(&self, which: u16) -> Result<()> {
         let mut menu = Menu::new()?;
-        let editing = self.view() != View::Preview;
+        let in_table = self.in_table();
+        // Whether whole lines can be changed, and whether text can.
+        let lines = self.view() != View::Preview && !in_table;
+        let editing = lines || in_table;
         match which {
             cmd::FILE_MENU => {
                 menu.item(cmd::NEW, "New\tCtrl+N", true, false);
@@ -1656,14 +1695,14 @@ impl App {
             cmd::EDIT_MENU => {
                 self.add_clipboard(&mut menu, true)?;
                 menu.separator();
-                menu.item(cmd::DUPLICATE, "Duplicate\tCtrl+D", editing, false);
-                menu.item(cmd::MOVE_UP, "Move line up\tAlt+Up", editing, false);
-                menu.item(cmd::MOVE_DOWN, "Move line down\tAlt+Down", editing, false);
+                menu.item(cmd::DUPLICATE, "Duplicate\tCtrl+D", lines, false);
+                menu.item(cmd::MOVE_UP, "Move line up\tAlt+Up", lines, false);
+                menu.item(cmd::MOVE_DOWN, "Move line down\tAlt+Down", lines, false);
                 let mut endings = Menu::new()?;
                 let mode = self.sci.send(SCI_GETEOLMODE, 0, 0) as u32;
                 endings.item(cmd::EOL_CRLF, "Windows (CRLF)", true, mode == SC_EOL_CRLF);
                 endings.item(cmd::EOL_LF, "Linux and macOS (LF)", true, mode == SC_EOL_LF);
-                menu.submenu("Line endings", endings, editing);
+                menu.submenu("Line endings", endings, self.view() != View::Preview);
                 menu.separator();
                 menu.item(cmd::FIND, "Find…\tCtrl+F", true, false);
                 menu.item(cmd::FIND_NEXT, "Find next\tF3", true, false);
@@ -1671,15 +1710,15 @@ impl App {
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
             }
             cmd::INSERT_MENU => {
-                self.add_blocks(&mut menu, editing)?;
+                self.add_blocks(&mut menu, lines)?;
                 menu.separator();
                 add_styles(&mut menu, editing);
                 menu.separator();
                 menu.item(cmd::LINK, "Link…\tCtrl+K", editing, false);
                 menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", editing, false);
                 menu.item(cmd::TABLE, "Table", editing, false);
-                menu.item(cmd::RULE, "Horizontal line", editing, false);
-                menu.item(cmd::FOOTNOTE, "Footnote", editing, false);
+                menu.item(cmd::RULE, "Horizontal line", lines, false);
+                menu.item(cmd::FOOTNOTE, "Footnote", lines, false);
             }
             _ => {
                 let settings = self.settings.borrow().clone();
@@ -1720,6 +1759,9 @@ impl App {
         let send = |message| {
             self.sci.send(message, 0, 0);
         };
+        if self.table_command(command) {
+            return;
+        }
         match command {
             cmd::FILE_MENU | cmd::EDIT_MENU | cmd::INSERT_MENU | cmd::VIEW_MENU | cmd::HEADING_MENU => {
                 let _ = self.show_menu(command);
@@ -1831,8 +1873,9 @@ impl App {
     fn notified(&self, notification: &Notification) {
         match notification.header.code {
             SCN_STYLENEEDED => self.sci.style_to(notification.position as usize),
+            SCN_FOCUSIN => self.leave_table(),
             SCN_MODIFIED => {
-                self.viewer_leads.set(false);
+                self.viewer_leads.set(self.in_table());
                 self.text_changed();
                 if notification.lines_added != 0 {
                     self.size_margins();
@@ -2013,6 +2056,10 @@ impl App {
                 }
             }
             WM_VIEWER_LINK => self.follow_link(&unsafe { Box::from_raw(lparam.0 as *mut String) }),
+            WM_VIEWER_PRESSING => self.prepare_press(),
+            WM_VIEWER_PRESSED => self.preview_pressed(wparam.0 != 0),
+            WM_VIEWER_TABLE => self.table_button(wparam.0, lparam),
+            WM_VIEWER_TYPED => self.typed_in_table(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
             WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard() as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question

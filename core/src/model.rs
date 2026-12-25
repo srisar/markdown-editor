@@ -60,6 +60,40 @@ pub struct Rich {
     pub images: Vec<Image>,
 }
 
+/// Which source a part of a cell's text came from, in bytes from the start of the block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub text: Range<usize>,
+    pub src: Range<usize>,
+    /// The same letters. Otherwise it is something like `&amp;`, which counts as one letter.
+    pub exact: bool,
+}
+
+/// A cell of a table.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cell {
+    pub rich: Rich,
+    /// Everything between the pipes, in bytes from the start of the block.
+    pub src: Range<usize>,
+    /// The row ends before this cell; `src` is then the end of the row.
+    pub missing: bool,
+    /// These cover the text without gaps. In the source, the marks are between them.
+    pub pieces: Vec<Piece>,
+}
+
+impl Cell {
+    /// Some pieces are a single step however many letters they show. Moves a place inside one of
+    /// those to its end, or to its start.
+    pub fn snap(&self, offset: usize, forward: bool) -> usize {
+        let inside = |piece: &&Piece| !piece.exact && piece.text.start < offset && offset < piece.text.end;
+        match self.pieces.iter().find(inside) {
+            Some(piece) if forward => piece.text.end,
+            Some(piece) => piece.text.start,
+            None => offset,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alert {
     Note,
@@ -112,7 +146,7 @@ pub enum Kind {
     /// number of the whole listing has.
     Code { lang: String, text: String, first: bool, last: bool, line: usize, digits: usize },
     /// The first row is the header.
-    Table { align: Vec<Align>, rows: Vec<Vec<Rich>> },
+    Table { align: Vec<Align>, rows: Vec<Vec<Cell>> },
     AlertTitle(Alert),
     Rule,
 }
@@ -202,6 +236,8 @@ struct Leaf {
     tight: bool,
     /// Where `==`, `^` and `~` are in the text.
     marks: Vec<(usize, char)>,
+    /// Only filled for cells.
+    pieces: Vec<Piece>,
 }
 
 #[derive(Default)]
@@ -222,7 +258,13 @@ struct Builder<'a> {
     code: Option<(String, String)>,
     html: Option<String>,
     align: Vec<Align>,
-    rows: Vec<Vec<Rich>>,
+    rows: Vec<Vec<Cell>>,
+    /// The open table, row and cell.
+    table: Option<Range<usize>>,
+    row: Range<usize>,
+    cell: Range<usize>,
+    /// The source of the event being handled.
+    at: Range<usize>,
     slugs: HashMap<String, usize>,
 }
 
@@ -231,6 +273,7 @@ impl Builder<'_> {
         if let Some(leaf) = &mut self.leaf {
             leaf.end = leaf.end.max(range.end);
         }
+        self.at = range.clone();
         match event {
             Event::Start(tag) => self.start(tag, range),
             Event::End(tag) => self.end(tag, range),
@@ -301,7 +344,11 @@ impl Builder<'_> {
             _ => self.close_implicit(),
         }
         match tag {
-            Tag::Paragraph | Tag::Heading { .. } | Tag::TableCell => self.new_leaf(&range, false),
+            Tag::Paragraph | Tag::Heading { .. } => self.new_leaf(&range, false),
+            Tag::TableCell => {
+                self.new_leaf(&range, false);
+                self.cell = range;
+            }
             Tag::BlockQuote(kind) => {
                 let alert = kind.map(|kind| match kind {
                     BlockQuoteKind::Note => Alert::Note,
@@ -342,6 +389,7 @@ impl Builder<'_> {
                 self.containers.push(Container::Item { marker });
             }
             Tag::Table(align) => {
+                self.table = Some(range);
                 self.align = align
                     .iter()
                     .map(|align| match align {
@@ -351,7 +399,10 @@ impl Builder<'_> {
                     })
                     .collect();
             }
-            Tag::TableHead | Tag::TableRow => self.rows.push(Vec::new()),
+            Tag::TableHead | Tag::TableRow => {
+                self.rows.push(Vec::new());
+                self.row = range;
+            }
             _ => {}
         }
     }
@@ -407,12 +458,18 @@ impl Builder<'_> {
             }
             TagEnd::TableCell => {
                 if let (Some(leaf), Some(row)) = (self.take_leaf(), self.rows.last_mut()) {
-                    row.push(leaf.rich);
+                    let start = self.table.as_ref().map_or(0, |table| table.start);
+                    let end = self.row.start + self.source[self.row.clone()].trim_end().len();
+                    let missing = self.cell.start >= end;
+                    let src = if missing { end..end } else { self.cell.clone() };
+                    let src = src.start - start..src.end - start;
+                    row.push(Cell { rich: leaf.rich, src, missing, pieces: leaf.pieces });
                 }
             }
             TagEnd::Table => {
                 let align = std::mem::take(&mut self.align);
                 let rows = std::mem::take(&mut self.rows);
+                self.table = None;
                 self.emit(range, Kind::Table { align, rows }, false);
             }
             _ => {}
@@ -421,7 +478,7 @@ impl Builder<'_> {
 
     fn new_leaf(&mut self, range: &Range<usize>, tight: bool) {
         let rich = Rich::default();
-        self.leaf = Some(Leaf { start: range.start, end: range.end, rich, tight, marks: Vec::new() });
+        self.leaf = Some(Leaf { start: range.start, end: range.end, rich, tight, marks: Vec::new(), pieces: Vec::new() });
     }
 
     /// Text can arrive without a paragraph around it: that is how tight lists look.
@@ -442,7 +499,7 @@ impl Builder<'_> {
         // HTML tags may be left open; they must not leak into the next block.
         self.styles = [0; 7];
         self.links.clear();
-        apply_marks(&mut leaf.rich, &leaf.marks);
+        apply_marks(&mut leaf.rich, &leaf.marks, &mut leaf.pieces);
         if self.syntax.links {
             link_bare_urls(&mut leaf.rich);
         }
@@ -546,10 +603,14 @@ impl Builder<'_> {
             return image.alt.push_str(text);
         }
         let style = (0..7).filter(|&bit| self.styles[bit] > 0).fold(0, |all, bit| all | 1 << bit);
-        let link = self.links.last();
+        let link = self.links.last().cloned();
         let Some(Leaf { rich, .. }) = &mut self.leaf else { return };
         let start = rich.text.len();
         rich.text.push_str(text);
+        if self.table.is_some() {
+            self.record(start, text);
+        }
+        let Some(Leaf { rich, .. }) = &mut self.leaf else { return };
         if text.is_empty() || (style == 0 && link.is_none()) {
             return;
         }
@@ -557,12 +618,61 @@ impl Builder<'_> {
         if let Some(last) = rich.spans.last_mut()
             && last.range.end == start
             && last.style.0 == style
-            && last.link.as_ref() == link
+            && last.link == link
         {
             last.range.end = end;
         } else {
-            rich.spans.push(Span { range: start..end, style: Style(style), link: link.cloned() });
+            rich.spans.push(Span { range: start..end, style: Style(style), link });
         }
+    }
+
+    /// Remembers where the text that starts at `start` came from.
+    fn record(&mut self, start: usize, text: &str) {
+        let (Some(leaf), Some(table)) = (&mut self.leaf, &self.table) else { return };
+        let covered = leaf.pieces.last().map_or(0, |last| last.src.end + table.start);
+        let mut add = |text: Range<usize>, src: Range<usize>, exact: bool| {
+            let (text, src) = (start + text.start..start + text.end, src.start - table.start..src.end - table.start);
+            match leaf.pieces.last_mut() {
+                _ if text.is_empty() || src.is_empty() => {}
+                Some(last) if exact && last.exact && last.src.end == src.start => {
+                    (last.text.end, last.src.end) = (text.end, src.end);
+                }
+                _ => leaf.pieces.push(Piece { text, src, exact }),
+            }
+        };
+        let source = &self.source[self.at.clone()];
+        if source == text {
+            let mut from = 0;
+            let before = self.at.start.wrapping_sub(1);
+            if self.source.as_bytes().get(before) == Some(&b'\\')
+                && text.starts_with(|c: char| c.is_ascii_punctuation())
+                && covered <= before
+            {
+                add(0..1, before..self.at.start + 1, false);
+                from = 1;
+            }
+            return add(from..text.len(), self.at.start + from..self.at.end, true);
+        }
+        // Code and formulas: the same between their marks, except for `\|`.
+        let mark = source.chars().next().filter(|c| matches!(c, '`' | '$'));
+        let len = mark.map_or(0, |mark| source.chars().take_while(|c| *c == mark).count());
+        let inner = source.get(len..source.len() - len.min(source.len())).unwrap_or_default();
+        let spaced = inner.strip_prefix(' ').and_then(|inner| inner.strip_suffix(' '));
+        for (inner, skip) in [(inner, len), (spaced.unwrap_or_default(), len + 1)] {
+            if len > 0 && inner.replace("\\|", "|") == text {
+                let (mut at, mut from) = (0, self.at.start + skip);
+                for (index, part) in inner.split("\\|").enumerate() {
+                    if index > 0 {
+                        add(at..at + 1, from..from + 2, false);
+                        (at, from) = (at + 1, from + 2);
+                    }
+                    add(at..at + part.len(), from..from + part.len(), true);
+                    (at, from) = (at + part.len(), from + part.len());
+                }
+                return;
+            }
+        }
+        add(0..text.len(), self.at.clone(), false);
     }
 
     fn push_image(&mut self, mut image: Image) {
@@ -667,8 +777,17 @@ impl Builder<'_> {
             | "table" | "summary" | "details" | "blockquote" | "pre" | "hr" | "center" => {
                 if let Some(leaf) = &mut self.leaf {
                     trim_end(&mut leaf.rich);
-                    if !leaf.rich.text.is_empty() {
+                    let start = leaf.rich.text.len();
+                    leaf.pieces.retain_mut(|piece| {
+                        if piece.exact {
+                            let cut = piece.text.end.saturating_sub(start).min(piece.text.len());
+                            (piece.text.end, piece.src.end) = (piece.text.end - cut, piece.src.end - cut);
+                        }
+                        piece.text.start < start && !piece.text.is_empty()
+                    });
+                    if start > 0 {
                         leaf.rich.text.push('\n');
+                        self.record(start, "\n");
                     }
                 }
                 return;
@@ -769,7 +888,7 @@ fn in_address(source: &str, part: &Range<usize>) -> bool {
 }
 
 /// Styles what is between two of the same marks, and removes those.
-fn apply_marks(rich: &mut Rich, marks: &[(usize, char)]) {
+fn apply_marks(rich: &mut Rich, marks: &[(usize, char)], pieces: &mut Vec<Piece>) {
     let mut pairs = Vec::new();
     for (mark, len, style) in [('=', 2, Style::MARK), ('^', 1, Style::SUP), ('~', 1, Style::SUB)] {
         let mut open = None;
@@ -814,6 +933,27 @@ fn apply_marks(rich: &mut Rich, marks: &[(usize, char)]) {
     rich.spans.retain(|span| !span.range.is_empty());
     for image in &mut rich.images {
         image.at = moved(image.at);
+    }
+    let mut marks = removed.iter().peekable();
+    for mut piece in std::mem::take(pieces) {
+        while let Some(&(at, len)) = marks.next_if(|(at, _)| *at < piece.text.end) {
+            let before = at.saturating_sub(piece.text.start);
+            if before > 0 {
+                pieces.push(Piece {
+                    text: piece.text.start..at,
+                    src: piece.src.start..piece.src.start + before,
+                    exact: true,
+                });
+            }
+            piece.src.start += before + len;
+            piece.text.start = at + len;
+        }
+        if !piece.text.is_empty() {
+            pieces.push(piece);
+        }
+    }
+    for piece in pieces {
+        piece.text = moved(piece.text.start)..moved(piece.text.end);
     }
     for wanted in [Style::MARK, Style::SUP, Style::SUB] {
         let parts = pairs.iter().filter(|pair| pair.3 == wanted);
@@ -938,7 +1078,7 @@ pub fn runs(block: &Block) -> Vec<&str> {
     match &block.kind {
         Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => vec![&rich.text],
         Kind::Code { text, .. } => vec![text],
-        Kind::Table { rows, .. } => rows.iter().flatten().map(|cell| cell.text.as_str()).collect(),
+        Kind::Table { rows, .. } => rows.iter().flatten().map(|cell| cell.rich.text.as_str()).collect(),
         Kind::AlertTitle(alert) => vec![alert.label()],
         Kind::Rule => vec![],
     }

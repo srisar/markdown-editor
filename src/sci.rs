@@ -94,6 +94,8 @@ impl Sci {
         self.send(SCI_SETMARGINWIDTHN, 1, 0);
         // The program shows its own menu for a right click.
         self.send(SCI_USEPOPUP, 0, 0);
+        // Undo puts the caret back where it was, also in a table that was written anew.
+        self.send(SCI_SETUNDOSELECTIONHISTORY, SC_UNDO_SELECTION_HISTORY_ENABLED as usize, 0);
         self.send(SCI_AUTOCSETSEPARATOR, '\n' as usize, 0);
         self.send(SCI_AUTOCSETMAXHEIGHT, 8, 0);
     }
@@ -183,6 +185,17 @@ impl Sci {
         self.send(SCI_SETTARGETRANGE, range.start, range.end as isize);
         self.send(SCI_REPLACETARGET, text.len(), text.as_ptr() as isize);
         self.send(SCI_ENDUNDOACTION, 0, 0);
+    }
+
+    /// Puts text in or takes it out so that undo treats it as typed: letters go together.
+    pub fn type_over(&self, range: Range<usize>, text: &str) {
+        if range.is_empty() {
+            self.send_str(SCI_INSERTTEXT, range.start, text);
+        } else if text.is_empty() {
+            self.send(SCI_DELETERANGE, range.start, range.len() as isize);
+        } else {
+            self.replace(range, text);
+        }
     }
 
     /// The bytes of a line, without its line break.
