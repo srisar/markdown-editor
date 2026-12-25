@@ -429,7 +429,10 @@ fn range_rects(layout: &IDWriteTextLayout, start: u32, len: u32) -> Vec<DWRITE_H
 }
 
 fn gap(previous: Option<&Block>, block: &Block) -> f32 {
-    let Some(previous) = previous else { return TOP };
+    let Some(previous) = previous else {
+        // The bar of a table goes above it.
+        return if matches!(block.kind, Kind::Table { .. }) { editing::BAR_ROOM } else { TOP };
+    };
     match (&previous.kind, &block.kind) {
         (_, Kind::Code { first: false, .. }) => 0.0,
         (Kind::AlertTitle(_), _) => 6.0,
@@ -763,7 +766,11 @@ impl State {
     ) -> Result<f32> {
         let layout = match layout {
             Some(layout) => {
-                unsafe { layout.SetMaxWidth(width)? };
+                unsafe {
+                    if layout.GetMaxWidth() != width {
+                        layout.SetMaxWidth(width)?;
+                    }
+                }
                 layout
             }
             None => self.rich_layout(rich, size, bold, width)?,
@@ -1503,6 +1510,9 @@ impl Viewer {
             let edited = state.editing.as_ref().map(|editing| (editing.block, editing.spaces > 0, editing.run));
             if let Some((block, spaced, run)) = edited.filter(|(block, ..)| (prefix..old - suffix).contains(block)) {
                 state.keep_table(block, spaced.then_some(run));
+            } else if prefix + suffix + 1 == old {
+                // Typing in the editor changes one block at a time.
+                state.keep_table(prefix, None);
             }
             state.doc = doc;
             let mut previous = std::mem::take(&mut state.entries);

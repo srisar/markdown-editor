@@ -20,6 +20,7 @@ const BUTTONS: [(&str, f32); 5] =
 const BAR_HEIGHT: f32 = 32.0;
 /// Room between the bar and the table.
 const BAR_GAP: f32 = 4.0;
+pub(super) const BAR_ROOM: f32 = BAR_HEIGHT + BAR_GAP;
 pub(super) const BLINK: usize = 2;
 
 pub(super) struct Editing {

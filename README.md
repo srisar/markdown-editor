@@ -3,6 +3,20 @@
 A fast, native markdown editor for Windows, written in Rust. The editor is
 [Scintilla](https://www.scintilla.org); the preview is drawn directly with Direct2D, without a browser.
 
+## Tables
+
+Click in a table of the preview to type in it. The bar above it aligns a column, and has a menu to add, move and
+delete rows and columns, which a right click shows as well.
+
+| Key | Does |
+| --- | --- |
+| Tab, Shift+Tab | Next or previous cell; after the last one, adds a row |
+| Enter | The cell below; in the last row, adds a row |
+| Shift+Enter | A line break in the cell |
+| Ctrl+Enter | Adds a row below |
+| Alt+arrows | Moves the row or column |
+| Esc | Leaves the table |
+
 ## Build
 
 Needs Rust and the Visual Studio C++ build tools.
@@ -41,6 +55,8 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
   `src/settings_window.rs`. `src/font_picker.rs`: the searchable list of fonts.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.
+- Typing in the preview's tables: `core/src/cells.rs` and `core/src/table.rs` have the rules,
+  `src/viewer/editing.rs` the caret and the bar, `src/app/table_editing.rs` the keys and commands.
 - `vendor/`: Scintilla's source code.
 
 Settings are kept in `%APPDATA%\Markdown Editor\settings.txt`; set `MARKDOWN_EDITOR_CONFIG` to use another folder.
