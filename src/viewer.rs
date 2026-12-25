@@ -1304,7 +1304,7 @@ impl Viewer {
                         self.scrolled();
                     }
                     VK_A if control => self.select_all(),
-                    VK_C if control => crate::app::copy_to_clipboard(hwnd, &self.selected_text()),
+                    VK_C if control => crate::clipboard::copy(hwnd, &self.selected_text()),
                     _ => return None,
                 }
             }

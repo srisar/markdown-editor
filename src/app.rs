@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use mdcore::edit::{self, Enter};
+use mdcore::insert;
 use mdcore::links::{Target, classify};
 use mdcore::model::{Document, parse, unchanged};
 use mdcore::settings::{Settings, Theme as ThemeChoice, View};
@@ -15,11 +16,9 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::*;
-use windows::Win32::System::Memory::*;
-use windows::Win32::System::Ole::{CF_UNICODETEXT, OleInitialize, RevokeDragDrop};
-use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows::Win32::System::Ole::{OleInitialize, RevokeDragDrop};
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreciseAsFileTime};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::{
@@ -29,9 +28,11 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCSTR, PWSTR, Result, w};
+use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
+use crate::clipboard::{self, Content};
 use crate::commands as cmd;
+use crate::dialog::{self, Answer};
 use crate::files::{self, Stamp};
 use crate::menu::{self, Menu};
 use crate::sci::*;
@@ -46,6 +47,10 @@ const WM_CHECK_FILE: u32 = WM_APP + 2;
 const BAR: i32 = 40;
 const STATUS: i32 = 26;
 const SPLITTER: i32 = 6;
+/// The folder next to a document that receives its pictures.
+const PICTURES: &str = "images";
+const HEADINGS: [&str; 7] =
+    ["Normal text", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6"];
 const LIST_INDENT: isize = 4;
 
 thread_local! {
@@ -66,6 +71,8 @@ struct Button {
     command: u16,
     label: &'static str,
     icon: bool,
+    /// Has an arrow and a fixed width, because its label changes.
+    list: bool,
     active: bool,
     hint: &'static str,
     area: RECT,
@@ -74,6 +81,7 @@ struct Button {
 struct Fonts {
     text: HFONT,
     icons: HFONT,
+    small_icons: HFONT,
 }
 
 struct Find {
@@ -97,6 +105,8 @@ pub struct App {
     fonts: RefCell<Fonts>,
     buttons: RefCell<Vec<Button>>,
     hot: Cell<Option<u16>>,
+    /// The heading level of the line with the caret, 0 for normal text.
+    heading: Cell<usize>,
     /// A short message shown in the status bar until the next key press.
     notice: RefCell<String>,
     status: RefCell<String>,
@@ -188,6 +198,7 @@ pub fn run() -> Result<()> {
             fonts: RefCell::new(create_fonts(GetDpiForWindow(hwnd) as i32)),
             buttons: RefCell::default(),
             hot: Cell::new(None),
+            heading: Cell::new(0),
             notice: RefCell::default(),
             status: RefCell::default(),
             dragging_splitter: Cell::new(false),
@@ -438,7 +449,14 @@ impl App {
 
     fn update_status(&self) {
         let caret = self.sci.send(SCI_GETCURRENTPOS, 0, 0) as usize;
-        let line = self.sci.line_at(caret) + 1;
+        let line = self.sci.line_at(caret);
+        let start = self.sci.line_range(line);
+        // Only the start of the line matters, and lines can be very long.
+        let heading = insert::heading_level(&self.sci.text_in(start.start..start.end.min(start.start + 7)));
+        if self.heading.replace(heading) != heading {
+            self.redraw();
+        }
+        let line = line + 1;
         let column = self.sci.send(SCI_GETCOLUMN, caret, 0) + 1;
         let encoding = match self.encoding.get() {
             Encoding::Utf8 => "UTF-8",
@@ -462,23 +480,27 @@ impl App {
     fn make_buttons(&self, dc: HDC) -> Vec<Button> {
         let view = self.view();
         let text = |command, label, active, hint| Button {
-            command, label, icon: false, active, hint, area: RECT::default(),
+            command, label, icon: false, list: false, active, hint, area: RECT::default(),
         };
         let icon = |command, label, hint| Button {
-            command, label, icon: true, active: false, hint, area: RECT::default(),
+            command, label, icon: true, list: false, active: false, hint, area: RECT::default(),
         };
         let mut left = vec![
             text(cmd::FILE_MENU, "File", false, "File menu (Alt+F)"),
             text(cmd::EDIT_MENU, "Edit", false, "Edit menu (Alt+E)"),
             text(cmd::VIEW_MENU, "View", false, "View menu (Alt+V)"),
         ];
+        let headings = text(
+            cmd::HEADING_MENU, HEADINGS[self.heading.get()], false, "Heading or normal text (Ctrl+1 to Ctrl+6)",
+        );
         let mut icons = vec![
+            Button { list: true, ..headings },
             icon(cmd::BOLD, "\u{E8DD}", "Bold (Ctrl+B)"),
             icon(cmd::ITALIC, "\u{E8DB}", "Italic (Ctrl+I)"),
             icon(cmd::STRIKE, "\u{EDE0}", "Strikethrough (Ctrl+Shift+X)"),
             icon(cmd::CODE, "\u{E943}", "Inline code (Ctrl+E)"),
             icon(cmd::LINK, "\u{E71B}", "Link (Ctrl+K)"),
-            icon(cmd::HEADING + 2, "\u{E8D2}", "Heading (Ctrl+1 to Ctrl+6)"),
+            icon(cmd::IMAGE, "\u{E8B9}", "Picture (Ctrl+Shift+I)"),
             icon(cmd::BULLETS, "\u{E8FD}", "Bulleted list (Ctrl+Shift+8)"),
             icon(cmd::QUOTE, "\u{E9B2}", "Quote (Ctrl+Shift+9)"),
         ];
@@ -492,6 +514,9 @@ impl App {
         let measure = |button: &Button| {
             if button.icon {
                 return self.scale(34);
+            }
+            if button.list {
+                return self.scale(112);
             }
             let units: Vec<u16> = button.label.encode_utf16().collect();
             let mut size = SIZE::default();
@@ -510,12 +535,13 @@ impl App {
             x
         };
         let after = place(&mut left, margin);
-        let after = place(&mut icons, after + self.scale(12));
+        place(&mut icons, after + self.scale(12));
         let total: i32 = right.iter().map(|button| measure(button) + self.scale(2)).sum();
         let start = self.client().right - total - margin;
         place(&mut right, start);
-        if view != View::Preview && after < start {
-            left.extend(icons);
+        if view != View::Preview {
+            // In a narrow window, only what fits is shown.
+            left.extend(icons.into_iter().take_while(|button| button.area.right < start));
         }
         left.extend(right);
         left
@@ -551,6 +577,7 @@ impl App {
 
             let fonts_text = self.fonts.borrow().text;
             let fonts_icons = self.fonts.borrow().icons;
+            let fonts_small = self.fonts.borrow().small_icons;
             let write = |text: &str, mut area: RECT, colour: u32, font: HFONT, format| {
                 if text.is_empty() {
                     return; // `DrawTextW` crashes on empty text.
@@ -580,7 +607,15 @@ impl App {
                     hint = button.hint.to_string();
                 }
                 let font = if button.icon { fonts_icons } else { fonts_text };
-                write(button.label, button.area, theme.text, font, DT_CENTER);
+                if button.list {
+                    let mut inside = button.area;
+                    inside.left += self.scale(10);
+                    inside.right -= self.scale(8);
+                    write(button.label, inside, theme.text, font, DT_LEFT);
+                    write("\u{E70D}", inside, theme.muted, fonts_small, DT_RIGHT);
+                } else {
+                    write(button.label, button.area, theme.text, font, DT_CENTER);
+                }
             }
             *self.buttons.borrow_mut() = buttons;
 
@@ -817,6 +852,14 @@ impl App {
             }
         }
         let filter = w!("Markdown and text\0*.md;*.markdown;*.mdown;*.mkd;*.txt\0All files\0*.*\0");
+        self.file_dialog(filter, save, &mut buffer)
+    }
+
+    fn choose_open(&self, filter: PCWSTR) -> Option<PathBuf> {
+        self.file_dialog(filter, false, &mut [0u16; 32768])
+    }
+
+    fn file_dialog(&self, filter: PCWSTR, save: bool, buffer: &mut [u16]) -> Option<PathBuf> {
         let flags = if save {
             OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST
         } else {
@@ -828,7 +871,7 @@ impl App {
             lpstrFilter: filter,
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
-            lpstrDefExt: w!("md"),
+            lpstrDefExt: if save { w!("md") } else { PCWSTR::null() },
             Flags: flags | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
             ..Default::default()
         };
@@ -839,16 +882,21 @@ impl App {
         chosen.as_bool().then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..end])))
     }
 
+    /// Pictures dropped on the window are added to the document; other files are opened.
     fn dropped(&self, drop: HDROP) {
-        let mut buffer = [0u16; 32768];
-        let len = unsafe {
-            let len = DragQueryFileW(drop, 0, Some(&mut buffer)) as usize;
-            DragFinish(drop);
-            len
-        };
-        let path = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
-        if path.is_file() && self.may_discard() {
-            self.load(&path);
+        let paths = clipboard::files(drop);
+        unsafe { DragFinish(drop) };
+        let (pictures, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| insert::is_picture(path));
+        if let Some(path) = others.first() {
+            if path.is_file() && self.may_discard() {
+                self.load(path);
+            }
+        } else if self.view() == View::Preview {
+            self.notify("Switch to the editor to add pictures");
+        } else if !pictures.is_empty()
+            && let Some(base) = self.picture_base()
+        {
+            self.insert_pictures(&base, &pictures);
         }
     }
 
@@ -900,6 +948,11 @@ impl App {
             self.notify("");
         }
         let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+        let key = VIRTUAL_KEY(message.wParam.0 as u16);
+        let paste = (down(VK_CONTROL) && key == VK_V) || (down(VK_SHIFT) && key == VK_INSERT);
+        if paste && !down(VK_MENU) {
+            return self.paste_files_or_picture();
+        }
         let selection = self.sci.selection();
         if down(VK_CONTROL) || down(VK_MENU) || !selection.is_empty() || self.sci.send(SCI_GETSELECTIONS, 0, 0) != 1 {
             return false;
@@ -983,17 +1036,123 @@ impl App {
         self.change(range.clone(), &text, if single { end..end } else { range.start..end });
     }
 
-    fn insert_link(&self) {
+    /// Adds a link, or changes the one at the caret.
+    fn edit_link(&self) {
         let selection = self.sci.selection();
-        let label = self.sci.text_in(selection.clone());
-        let text = format!("[{label}](url)");
-        let start = selection.start;
-        let select = if label.is_empty() {
-            start + 1..start + 1
+        let line = self.sci.line_range(self.sci.line_at(selection.start));
+        let found = if selection.end <= line.end {
+            let inside = selection.start - line.start..selection.end - line.start;
+            insert::link_at(&self.sci.text_in(line.clone()), inside)
         } else {
-            start + label.len() + 3..start + label.len() + 6
+            None
         };
-        self.change(selection, &text, select);
+        let editing = found.is_some();
+        let (range, label, address, rest) = match found {
+            Some(link) => {
+                (link.range.start + line.start..link.range.end + line.start, link.label, link.address, link.rest)
+            }
+            None => {
+                let text = insert::unescape(&self.sci.text_in(selection.clone()));
+                let is_address = matches!(classify(None, text.trim()), Target::Web(_));
+                let (label, address) = if is_address { (String::new(), text) } else { (text, String::new()) };
+                (selection, label, address, String::new())
+            }
+        };
+        let answer = dialog::ask_link(self.hwnd, self.menu_look(), &label, &address, editing);
+        self.focus_document();
+        let text = match answer {
+            Ok(Some(Answer::Set { label, address })) => insert::write_link(&label, &address, &rest),
+            Ok(Some(Answer::Remove)) => label,
+            Ok(None) => return,
+            Err(error) => return self.notify(&format!("Can't show the link box: {error}")),
+        };
+        let end = range.start + text.len();
+        self.change(range, &text, end..end);
+    }
+
+    /// The folder of the current document. Pictures are found relative to it, so a new
+    /// document has to be saved first.
+    fn picture_base(&self) -> Option<PathBuf> {
+        if self.path.borrow().is_none() {
+            let question = "Save this document first, so that pictures can be kept next to it.";
+            if self.ask(question, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK || !self.save_as() {
+                return None;
+            }
+        }
+        self.path.borrow().as_deref().and_then(Path::parent).map(Path::to_path_buf)
+    }
+
+    fn choose_picture(&self) {
+        let filter = w!("Pictures\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.tif;*.tiff;*.ico\0All files\0*.*\0");
+        if let Some(base) = self.picture_base()
+            && let Some(path) = self.choose_open(filter)
+        {
+            self.insert_pictures(&base, &[path]);
+        }
+    }
+
+    /// Links to pictures. Those outside the document's folder are copied into it, so that
+    /// the document and its pictures can be moved together.
+    fn insert_pictures(&self, base: &Path, paths: &[PathBuf]) {
+        let mut texts = Vec::new();
+        for path in paths {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let address = match insert::address_within(base, path) {
+                Some(address) => Ok(address),
+                None => std::fs::read(path).and_then(|bytes| files::add_picture(&base.join(PICTURES), &name, &bytes))
+                    .map(|added| insert::address_within(base, &added).unwrap_or_default()),
+            };
+            match address {
+                Ok(address) => texts.push(insert::write_image(&name, &address)),
+                Err(error) => {
+                    self.ask(&format!("Can't add {}.\n\n{error}", path.display()), MB_ICONERROR);
+                }
+            }
+        }
+        if !texts.is_empty() {
+            self.insert_text(&texts.join("\n"));
+        }
+    }
+
+    /// Replaces the selection, using the document's own line endings.
+    fn insert_text(&self, text: &str) {
+        let eol = ["\r\n", "\r", "\n"][self.sci.send(SCI_GETEOLMODE, 0, 0) as usize % 3];
+        let text = text.replace('\n', eol);
+        let selection = self.sci.selection();
+        let end = selection.start + text.len();
+        self.change(selection, &text, end..end);
+    }
+
+    /// Pastes copied picture files or a screenshot. Returns false if there are none, so
+    /// that text is pasted as usual.
+    fn paste_files_or_picture(&self) -> bool {
+        match clipboard::read(self.hwnd) {
+            Some(Content::Files(mut paths)) => {
+                paths.retain(|path| insert::is_picture(path));
+                if paths.is_empty() {
+                    return false;
+                }
+                if let Some(base) = self.picture_base() {
+                    self.insert_pictures(&base, &paths);
+                }
+            }
+            Some(Content::Picture(png)) => {
+                let Some(base) = self.picture_base() else { return true };
+                let now = unsafe { GetLocalTime() };
+                let name = format!(
+                    "pasted-{}-{:02}-{:02}-{:02}{:02}{:02}.png",
+                    now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
+                );
+                match files::add_picture(&base.join(PICTURES), &name, &png) {
+                    Ok(path) => self.insert_pictures(&base, &[path]),
+                    Err(error) => {
+                        self.ask(&format!("Can't save the pasted picture.\n\n{error}"), MB_ICONERROR);
+                    }
+                }
+            }
+            None => return false,
+        }
+        true
     }
 
     // ---- Find and replace
@@ -1127,6 +1286,14 @@ impl App {
         menu::Look { theme: self.theme.get(), text: fonts.text, icons: fonts.icons, dpi }
     }
 
+    fn add_headings(&self, menu: &mut Menu) {
+        for (level, name) in HEADINGS.iter().enumerate() {
+            let shortcut = if level > 0 { format!("\tCtrl+{level}") } else { String::new() };
+            let command = cmd::HEADING + level as u16;
+            menu.heading(command, &format!("{name}{shortcut}"), level, self.heading.get() == level);
+        }
+    }
+
     fn show_menu(&self, which: u16) -> Result<()> {
         let mut menu = Menu::new()?;
         let editing = self.view() != View::Preview;
@@ -1147,6 +1314,7 @@ impl App {
                 menu.separator();
                 menu.item(cmd::EXIT, "Exit\tAlt+F4", true, false);
             }
+            cmd::HEADING_MENU => self.add_headings(&mut menu),
             cmd::EDIT_MENU => {
                 menu.item(cmd::UNDO, "Undo\tCtrl+Z", editing && can(SCI_CANUNDO), false);
                 menu.item(cmd::REDO, "Redo\tCtrl+Y", editing && can(SCI_CANREDO), false);
@@ -1161,15 +1329,14 @@ impl App {
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.separator();
                 let mut headings = Menu::new()?;
-                for level in 1..=6 {
-                    headings.item(cmd::HEADING + level, &format!("Heading {level}\tCtrl+{level}"), true, false);
-                }
+                self.add_headings(&mut headings);
                 menu.submenu("Heading", headings, editing);
                 menu.item(cmd::BOLD, "Bold\tCtrl+B", editing, false);
                 menu.item(cmd::ITALIC, "Italic\tCtrl+I", editing, false);
                 menu.item(cmd::STRIKE, "Strikethrough\tCtrl+Shift+X", editing, false);
                 menu.item(cmd::CODE, "Inline code\tCtrl+E", editing, false);
-                menu.item(cmd::LINK, "Link\tCtrl+K", editing, false);
+                menu.item(cmd::LINK, "Link…\tCtrl+K", editing, false);
+                menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", editing, false);
                 menu.item(cmd::BULLETS, "Bulleted list\tCtrl+Shift+8", editing, false);
                 menu.item(cmd::QUOTE, "Quote\tCtrl+Shift+9", editing, false);
             }
@@ -1213,7 +1380,7 @@ impl App {
             self.sci.send(message, 0, 0);
         };
         match command {
-            cmd::FILE_MENU | cmd::EDIT_MENU | cmd::VIEW_MENU => {
+            cmd::FILE_MENU | cmd::EDIT_MENU | cmd::VIEW_MENU | cmd::HEADING_MENU => {
                 let _ = self.show_menu(command);
             }
             cmd::NEW => {
@@ -1232,7 +1399,7 @@ impl App {
             cmd::EXIT => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
-            cmd::COPY if in_viewer => copy_to_clipboard(self.hwnd, &self.viewer.selected_text()),
+            cmd::COPY if in_viewer => clipboard::copy(self.hwnd, &self.viewer.selected_text()),
             cmd::SELECT_ALL if in_viewer => self.viewer.select_all(),
             cmd::COPY => send(SCI_COPY),
             cmd::SELECT_ALL => send(SCI_SELECTALL),
@@ -1281,15 +1448,20 @@ impl App {
             cmd::UNDO => send(SCI_UNDO),
             cmd::REDO => send(SCI_REDO),
             cmd::CUT => send(SCI_CUT),
-            cmd::PASTE => send(SCI_PASTE),
+            cmd::PASTE => {
+                if !self.paste_files_or_picture() {
+                    send(SCI_PASTE);
+                }
+            }
             cmd::BOLD => self.toggle_mark("**"),
             cmd::ITALIC => self.toggle_mark("*"),
             cmd::STRIKE => self.toggle_mark("~~"),
             cmd::CODE => self.toggle_mark("`"),
-            cmd::LINK => self.insert_link(),
+            cmd::LINK => self.edit_link(),
+            cmd::IMAGE => self.choose_picture(),
             cmd::BULLETS => self.toggle_prefix("- "),
             cmd::QUOTE => self.toggle_prefix("> "),
-            level if (cmd::HEADING + 1..=cmd::HEADING + 6).contains(&level) => {
+            level if (cmd::HEADING..=cmd::HEADING + 6).contains(&level) => {
                 self.set_heading((level - cmd::HEADING) as usize);
             }
             _ => {}
@@ -1384,6 +1556,7 @@ impl App {
                 unsafe {
                     let _ = DeleteObject(old.text.into());
                     let _ = DeleteObject(old.icons.into());
+                    let _ = DeleteObject(old.small_icons.into());
                     let area = *(lparam.0 as *const RECT);
                     let (width, height) = (area.right - area.left, area.bottom - area.top);
                     let _ = SetWindowPos(
@@ -1559,7 +1732,8 @@ fn create_fonts(dpi: i32) -> Fonts {
         }
         unsafe { CreateFontIndirectW(&font) }
     };
-    let mut icons = font("Segoe Fluent Icons", 11);
+    let mut icon_font = "Segoe Fluent Icons";
+    let icons = font(icon_font, 11);
     unsafe {
         // Windows 10 has the same icons under an older name.
         let dc = CreateCompatibleDC(None);
@@ -1568,11 +1742,11 @@ fn create_fonts(dpi: i32) -> Fonts {
         let len = GetTextFaceW(dc, Some(&mut name)) as usize;
         let _ = DeleteDC(dc);
         if !String::from_utf16_lossy(&name[..len.min(32)]).starts_with("Segoe Fluent Icons") {
-            let _ = DeleteObject(icons.into());
-            icons = font("Segoe MDL2 Assets", 11);
+            icon_font = "Segoe MDL2 Assets";
         }
+        let _ = DeleteObject(icons.into());
     }
-    Fonts { text: font("Segoe UI", 9), icons }
+    Fonts { text: font("Segoe UI", 9), icons: font(icon_font, 11), small_icons: font(icon_font, 7) }
 }
 
 /// Makes popup menus dark. Windows has no documented way to ask for this, so the function
@@ -1588,31 +1762,6 @@ fn set_menu_theme(dark: bool) {
             let flush: extern "system" fn() = std::mem::transmute(flush);
             flush();
         }
-    }
-}
-
-pub fn copy_to_clipboard(owner: HWND, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    let units: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain([0]).collect();
-    unsafe {
-        if OpenClipboard(Some(owner)).is_err() {
-            return;
-        }
-        let _ = EmptyClipboard();
-        if let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) {
-            let target = GlobalLock(memory) as *mut u16;
-            if !target.is_null() {
-                target.copy_from_nonoverlapping(units.as_ptr(), units.len());
-                let _ = GlobalUnlock(memory);
-                // On success the clipboard owns the memory.
-                if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0))).is_err() {
-                    let _ = GlobalFree(Some(memory));
-                }
-            }
-        }
-        let _ = CloseClipboard();
     }
 }
 

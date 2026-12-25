@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use mdcore::insert::free_name;
 use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
 use windows::core::{HSTRING, PCWSTR};
 
@@ -36,6 +37,21 @@ pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
     }
     written
+}
+
+/// Puts a picture into `folder` and returns where it went. An existing file is never
+/// overwritten: the same picture is reused, and a different one gets a new name.
+pub fn add_picture(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    let differs = |name: &str| {
+        let path = folder.join(name);
+        path.exists() && std::fs::read(path).ok().as_deref() != Some(bytes)
+    };
+    let path = folder.join(free_name(name, differs));
+    if !path.exists() {
+        save(&path, bytes)?;
+    }
+    Ok(path)
 }
 
 fn temporary_name(target: &Path) -> PathBuf {
@@ -75,6 +91,19 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn added_pictures_never_overwrite_others() {
+        let dir = folder("pictures");
+        let images = dir.join("images");
+        assert_eq!(add_picture(&images, "a.png", b"one").unwrap(), images.join("a.png"));
+        assert_eq!(add_picture(&images, "a.png", b"one").unwrap(), images.join("a.png"));
+        assert_eq!(add_picture(&images, "a.png", b"two").unwrap(), images.join("a-2.png"));
+        assert_eq!(add_picture(&images, "a.png", b"two").unwrap(), images.join("a-2.png"));
+        assert_eq!(std::fs::read(images.join("a.png")).unwrap(), b"one");
+        assert_eq!(names(&images), ["a-2.png", "a.png"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -6,6 +6,7 @@ use windows::core::Result;
 pub const FILE_MENU: u16 = 50;
 pub const EDIT_MENU: u16 = 51;
 pub const VIEW_MENU: u16 = 52;
+pub const HEADING_MENU: u16 = 53;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;
@@ -28,7 +29,8 @@ pub const CODE: u16 = 133;
 pub const LINK: u16 = 134;
 pub const BULLETS: u16 = 135;
 pub const QUOTE: u16 = 136;
-/// `HEADING + level`.
+pub const IMAGE: u16 = 137;
+/// `HEADING + level`, where 0 is normal text.
 pub const HEADING: u16 = 140;
 pub const VIEW_EDITOR: u16 = 150;
 pub const VIEW_SPLIT: u16 = 151;
@@ -49,7 +51,7 @@ pub fn accelerators() -> Result<HACCEL> {
     let mut table = vec![
         (c, VK_N, NEW), (c, VK_O, OPEN), (c, VK_S, SAVE), (c | s, VK_S, SAVE_AS),
         (c, VK_F, FIND), (c, VK_H, REPLACE), (ACCEL_VIRT_FLAGS(0), VK_F3, FIND_NEXT), (s, VK_F3, FIND_PREVIOUS),
-        (c, VK_B, BOLD), (c, VK_I, ITALIC), (c, VK_E, CODE), (c, VK_K, LINK), (c | s, VK_X, STRIKE),
+        (c, VK_B, BOLD), (c, VK_I, ITALIC), (c, VK_E, CODE), (c, VK_K, LINK), (c | s, VK_I, IMAGE), (c | s, VK_X, STRIKE),
         (c | s, VK_8, BULLETS), (c | s, VK_9, QUOTE),
         (c | s, VK_1, VIEW_EDITOR), (c | s, VK_2, VIEW_SPLIT), (c | s, VK_3, VIEW_PREVIEW),
         (a, VK_Z, WRAP), (a, VK_F, FILE_MENU), (a, VK_E, EDIT_MENU), (a, VK_V, VIEW_MENU),
