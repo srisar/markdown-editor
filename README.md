@@ -20,6 +20,9 @@ empty document, starts a new paragraph. The toolbar and the Edit and Insert menu
 Markdown that is typed works: `# `, `- `, `1. `, `> ` and `[ ] ` at the start of a paragraph, and `**bold**`. Anything
 else is kept as the letters that were typed. Code blocks and HTML are changed in the editor.
 
+Text that is copied from the preview keeps its look when it is pasted there, and is plain text for other programs.
+Comments and the addresses of links that are elsewhere in the document stay when the paragraphs around them are joined.
+
 ### Tables
 
 The bar above a table aligns a column, and has a menu to add, move and delete rows and columns, which a right click

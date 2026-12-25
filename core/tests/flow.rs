@@ -101,7 +101,7 @@ fn enter_makes_items() {
     assert_eq!(enter("- a¦\n  - b\n"), "- a\n- ¦\n  - b\n");
     assert_eq!(enter("9. a¦b\n   - c\n"), "9. a\n10. ¦b\n    - c\n");
     assert_eq!(enter("- a¦\r\n"), "- a\r\n- ¦\r\n");
-    assert_eq!(enter("[^1]: a¦\n"), "[^1]: a\n\n      ¦\n");
+    assert_eq!(enter("[^1]: a¦\n"), "[^1]: a\n\n    ¦\n");
 }
 
 #[test]
@@ -348,7 +348,7 @@ fn any_key_leaves_other_blocks_alone() {
             };
             rich.text.is_empty() || !rich.pieces.is_empty()
         };
-        let below = (block + 1..doc.blocks.len()).take(1 + next(4)).filter(is_text).next_back();
+        let below = (block + 1..doc.blocks.len()).take(1 + next(4)).rfind(is_text);
         let until = below.map(|block| {
             let text = runs(&doc.blocks[block]).concat();
             let offset = (0..=next(text.len() + 1)).rev().find(|at| text.is_char_boundary(*at)).unwrap();
@@ -407,4 +407,118 @@ fn any_key_leaves_other_blocks_alone() {
     failed.sort_by_key(String::len);
     assert!(failed.is_empty(), "{} failed\n{}", failed.len(), failed[..failed.len().min(8)].join("\n\n"));
     assert!(done.iter().all(|count| *count > 200), "{done:?}");
+}
+
+#[test]
+fn what_is_not_shown_stays() {
+    assert_eq!(backspace("See [r].\n\n[r]: http://x.y\n\n¦Two.\n"), "See [r].¦Two.\n\n[r]: http://x.y\n");
+    assert_eq!(delete("One.¦\n\n<!-- a\n\n  note -->\n\nTwo.\nx\n"), "One.¦Two.\nx\n\n<!-- a\n\n  note -->\n");
+    assert_eq!(delete("a\n\n¦\n\n<!-- n -->\n\nTwo.\n").replace('¦', "").trim_end(), "a\n\n\n<!-- n -->\n\nTwo.");
+    assert_eq!(delete("> a¦\n>\n> [r]: u\n>\n> b [r]\n>\n> c\n"), "> a¦b [r]\n>\n> [r]: u\n>\n> c\n");
+    assert_eq!(delete("a «b\n\n<!-- n -->\n\nc» d\n"), "a ¦ d\n\n<!-- n -->\n");
+    assert_eq!(backspace("> [!TIP]\n> ¦a\n>\n> <!-- n -->\n>\n> b\n"), "¦a\n\n> [!TIP]\n> <!-- n -->\n>\n> b\n");
+    // Marks of lists are not something hidden.
+    assert_eq!(delete("a «x\n\n-\n  b» c\n"), "a ¦ c\n");
+}
+
+#[test]
+fn footnotes_have_four_spaces() {
+    assert_eq!(enter("a[^note]\n\n[^note]: about it¦\n"), "a[^note]\n\n[^note]: about it\n\n    ¦\n");
+    assert_eq!(enter("a[^1]\n\n[^1]: about ¦it\n"), "a[^1]\n\n[^1]: about\n\n    ¦it\n");
+}
+
+#[test]
+fn enter_near_a_line_break() {
+    assert_eq!(enter("- one¦\\\n  two\n"), "- one\n- ¦two\n");
+    assert_eq!(enter("the¦<br>\nend\n"), "the\n\n¦end\n");
+    assert_eq!(enter("one¦\\\ntwo\n"), "one\n\n¦two\n");
+}
+
+#[test]
+fn enter_keeps_links_next_to_loose_marks() {
+    assert_eq!(enter("5 *¦ 3. [link](u)\n"), "5 *\n\n¦3\\. [link](u)\n");
+}
+
+#[test]
+fn enter_over_an_underlined_heading_leaves_no_line() {
+    assert_eq!(enter("«Title»\n---\n\nb\n"), "¦\n\nb\n");
+    assert_eq!(delete("«Title\n---\n\nb»\n"), "¦\n");
+    assert_eq!(enter("# Tit¦le\t\n"), "# Tit\n\n¦le\n");
+}
+
+#[test]
+fn copied_markdown_keeps_its_marks() {
+    let copy = |marked: &str| {
+        let (source, selection) = read(marked);
+        let doc = parse(&source);
+        let find = |byte| {
+            let at = cells::find(&source, &doc.blocks, byte, Syntax::default()).unwrap();
+            Point { block: at.block, offset: at.offset }
+        };
+        let page = Page { source: &source, blocks: &doc.blocks, syntax: Syntax::default(), eol: "\n" };
+        page.markdown(find(selection.start), find(selection.end)).unwrap()
+    };
+    assert_eq!(copy("«One **bold** and [link](http://x.y) with 2 \\* 3.»\n"), "One **bold** and [link](http://x.y) with 2 \\* 3.");
+    assert_eq!(copy("a **b«ol»d** c\n"), "**ol**");
+    assert_eq!(copy("«a\n\n- b\n- c»d\n"), "a\n\n- b\n- c");
+    assert_eq!(copy("x\n\n- «a\n- b»\n"), "- a\n- b");
+    assert_eq!(copy("- x\n  - «a\n  - b»\n"), "- a\n- b");
+    assert_eq!(copy("x «y\n\n# T»\n"), "y\n\n# T");
+}
+
+#[test]
+fn references_stay_references() {
+    let below = "\n\n[r]: http://x.y\n\n[^n]: about\n";
+    let with = |text: &str| format!("{text}{below}");
+    assert_eq!(enter(&with("See [r] and [t][r] and a[^n], th¦en.")), with("See [r] and [t][r] and a[^n], th\n\n¦en."));
+    assert_eq!(enter(&with("th¦en a[^n] and [r].")), with("th\n\n¦en a[^n] and [r]."));
+    assert_eq!(backspace(&with("a [r]\n\n¦b[^n] c")), with("a [r]¦b[^n] c"));
+    assert_eq!(delete(&with("a [r] «x\n\ny» b[^n] c")), with("a [r] ¦ b[^n] c"));
+}
+
+#[test]
+fn text_does_not_touch_the_mark_of_an_item() {
+    assert_eq!(delete("-«\n- a» b\n"), "- ¦ b\n".replace("¦ ", "¦"));
+    assert_eq!(delete("1.«\n\nx»y\n"), "1. ¦y\n");
+}
+
+#[test]
+fn a_sign_over_paragraphs_is_text() {
+    let put = |marked: &str, new: &str| act(marked, |page, from, to| page.replace(from, to, new));
+    assert_eq!(put("a«b\n\nx [li»nk](u)\n", "!"), "a\\!¦[nk](u)\n");
+    assert_eq!(put("a«b\n\nx» &amp; y\n", "\\"), "a\\¦ &amp; y\n");
+    assert_eq!(put("a«b\n\nx»&amp; y\n", "\\"), "a\\\\¦&amp; y\n");
+    assert_eq!(put("\\«\n\nx»y\n", "#"), "\\\\#¦y\n");
+}
+
+#[test]
+fn a_line_break_alone_is_not_text() {
+    assert_eq!(enter("- a\n- ¦<br>\n"), "- a\n\n¦\n");
+    assert_eq!(enter("<br>¦é\n").replace('¦', ""), "\n\né\n");
+}
+
+#[test]
+fn a_footnote_without_text_does_no_harm() {
+    assert_eq!(delete("a[^1]¦\n\n[^1]: \n").replace('¦', "").trim_end(), "a[^1]");
+}
+
+#[test]
+fn a_backslash_over_lines_is_text() {
+    let put = |marked: &str, new: &str| act(marked, |page, from, to| page.replace(from, to, new));
+    assert_eq!(put("a\n«b\n\nx [li»nk](u)\n", "\\").matches("\\\\").count(), 1);
+}
+
+#[test]
+fn the_caret_stays_below_a_heading() {
+    for source in ["# Title\n two\n", "# T\n \\- 1", "- a\n two\n"] {
+        let doc = parse(source);
+        let at = source.find("\n ").unwrap() + 1;
+        let found = cells::find(source, &doc.blocks, at, Syntax::default());
+        assert!(found.is_some_and(|found| found.block == doc.blocks.len() - 1), "{source:?} {found:?}");
+    }
+}
+
+#[test]
+fn code_joins_code() {
+    assert_eq!(delete("`y«` b\n\na»  \n `y`\n"), "`y¦y`\n");
 }

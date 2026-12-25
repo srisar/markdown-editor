@@ -216,3 +216,116 @@ fn any_edit_shows_what_was_meant() {
     }
     assert!(tried > 2000, "{tried}");
 }
+
+const SMART: Syntax = Syntax { links: true, subscript: false, superscript: false, highlight: false, alerts: true, smart: true };
+
+fn target_of(source: &str, syntax: Syntax, what: impl Fn(&Target) -> Change) -> String {
+    let doc = parse_with(source, syntax);
+    let change = what(&Target::new(source, &doc.blocks[0], 0, 0, syntax).unwrap());
+    let mut out = source.to_string();
+    out.replace_range(change.range, &change.text);
+    out
+}
+
+#[test]
+fn blanks_at_the_end_do_no_harm() {
+    assert_eq!(delete("# Tit«le\t»\n"), "# Tit¦\n");
+    assert_eq!(delete("We have\n10«. »"), "We have\n10¦");
+    assert_eq!(delete("# Title«\t»\n"), "# Title¦\n");
+}
+
+#[test]
+fn an_underlined_heading_can_be_a_mark() {
+    assert_eq!(insert("«Title»\n===\n", "#"), "\\#¦\n===\n");
+    assert_eq!(delete("«\\#»\n===\n"), "¦\n");
+    assert_eq!(delete("«Title»\n---\n\nb\n"), "¦\n\nb\n");
+    assert_eq!(delete("> «Title»\r\n> ---\r\n"), "> ¦\r\n");
+}
+
+#[test]
+fn hidden_marks_are_not_typed_marks() {
+    assert_eq!(insert("*¦Note* this.\n", " "), "*¦Note* this.\n");
+    assert_eq!(insert("*¦\n", " "), "* ¦\n");
+}
+
+#[test]
+fn a_mark_before_a_link_is_text() {
+    assert_eq!(insert("See ¦[docs](u)\n", "!"), "See \\!¦[docs](u)\n");
+    assert_eq!(insert("See¦ it\n", "!"), "See!¦ it\n");
+    assert_eq!(insert("|¦[docs](u)|\n|-|\n", "!"), "|\\!¦[docs](u)|\n|-|\n");
+}
+
+#[test]
+fn a_backslash_stays() {
+    assert_eq!(type_in("¦", "\\\\srv\\docs"), "\\\\\\srv\\docs¦");
+    assert_eq!(type_in("C:¦", "\\.git"), "C:\\\\.git¦");
+    assert_eq!(insert("a¦.b\n", "\\"), "a\\\\¦.b\n");
+    assert_eq!(insert("a¦\nb\n", "\\"), "a\\\\¦\nb\n");
+    assert_eq!(type_in("a ¦", "\\d"), "a \\d¦");
+}
+
+#[test]
+fn code_has_the_letters_and_not_the_marks() {
+    let code = |marked: &str| act(marked, |target, selection| target.toggle_mark(selection, "`"));
+    assert_eq!(code("«see [l](u) y»\n").replace('¦', ""), "`see l y`\n");
+    assert_eq!(code("a «5 \\* 3» b\n").replace('¦', ""), "a `5 * 3` b\n");
+    assert_eq!(code("a «b» c\n").replace('¦', ""), "a `b` c\n");
+}
+
+#[test]
+fn what_is_left_of_an_address_is_text() {
+    let left = delete("«see <https://e.c»om> x\n").replace('¦', "");
+    assert_eq!(copy_text(&parse(&left).blocks, Pos::default(), Pos { offset: 99, ..Pos::default() }), "om x");
+}
+
+#[test]
+fn a_line_break_does_not_become_letters() {
+    assert_eq!(delete("«the»<br>\nend\n"), "¦end\n");
+    assert_eq!(delete("«the»<br>\n"), "¦\n");
+}
+
+#[test]
+fn typographic_letters_are_not_written() {
+    let said = "He said \"hello all\" in [the docs](http://x.y) and **bold** -- so.";
+    let doc = parse_with(said, SMART);
+    let target = Target::new(said, &doc.blocks[0], 0, 0, SMART).unwrap();
+    let Kind::Paragraph(rich) = &doc.blocks[0].kind else { panic!() };
+    let at = rich.text.find(" all").unwrap();
+    assert_eq!(target.halves(at, at), ("He said \"hello".into(), " all\" in [the docs](http://x.y) and **bold** -- so.".into()));
+    let deleted = target_of(said, SMART, |target| target.delete(at..at + 4));
+    assert_eq!(deleted, said.replace(" all", ""));
+}
+
+#[test]
+fn an_address_stays_readable() {
+    assert_eq!(insert("<https://e.¦com>\n", "<"), "https://e.<¦com\n");
+    assert_eq!(insert("<ht¦tps://e.com>\n", ">"), "ht>¦tps://e.com\n");
+    assert_eq!(insert("- ¦<br>\n", "\\"), "- \\\\¦<br>\n");
+}
+
+#[test]
+fn a_sign_over_a_selection_is_text() {
+    assert_eq!(insert("[l«ink](u)é»\n", "\\"), "[l\\\\¦](u)\n");
+    assert_eq!(insert("«a »[l](u)\n", "!"), "\\!¦[l](u)\n");
+    assert_eq!(delete("é<https://e«.»com>\n").replace('¦', ""), "é<https://ecom>\n");
+}
+
+#[test]
+fn loose_marks_stay_letters() {
+    assert_eq!(delete("5 *« »3*it*\n"), "5 \\*¦3*it*\n");
+    assert_eq!(delete("C:\\«dir»*it*\n"), "C:\\\\¦*it*\n");
+    assert_eq!(delete("C:\\«dir» it\n"), "C:\\¦ it\n");
+}
+
+#[test]
+fn spaces_do_not_make_code() {
+    assert_eq!(delete("   «one» two\n"), "   ¦two\n");
+    assert_eq!(delete("a\n\n   «one» two\n"), "a\n\n   ¦two\n");
+}
+
+#[test]
+fn a_colon_does_not_hide_text() {
+    assert_eq!(insert("[ref]¦word\n", ":"), "\\[ref]:¦word\n");
+    assert_eq!(insert("a [ref]¦word\n", ":"), "a [ref]:¦word\n");
+    assert_eq!(insert("<¦https://e.com>\n", "!"), "!¦https://e.com\n");
+}

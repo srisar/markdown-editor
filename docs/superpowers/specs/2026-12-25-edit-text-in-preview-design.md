@@ -35,6 +35,8 @@ can type but not start a new line doesn't feel like a document. Step 3 keeps typ
 - Marks that are typed work: `# `, `- `, `1. `, `> ` and `[ ] ` at the start of a paragraph take effect at the
   space, and `**a**` when it is closed. Undo brings back what was typed.
 - Pasted text keeps its paragraphs, and is read as markdown.
+- Copied text keeps its marks for pasting in the preview; other programs get plain text.
+- What isn't shown between paragraphs, such as comments and link definitions, stays when they are joined.
 
 Not in this step: code blocks, HTML, front matter and the titles of alerts. They can be selected and copied as now.
 Formulas, pictures and footnote numbers are one step for the caret and can be deleted. A selection that starts or

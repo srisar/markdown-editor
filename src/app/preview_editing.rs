@@ -8,7 +8,7 @@ use std::ops::Range;
 use mdcore::cells;
 use mdcore::edit::Change;
 use mdcore::flow::{Page, Point};
-use mdcore::model::{Block, Document, Kind, block_at, open_place};
+use mdcore::model::{Block, Document, Kind, block_at, open_place, parse_with};
 use mdcore::table::Action;
 use mdcore::typing::Target as Text;
 
@@ -130,7 +130,7 @@ impl App {
     /// The mouse was pressed in the preview.
     pub(super) fn preview_pressed(&self, on: usize) {
         self.wait_for_preview();
-        match self.viewer.caret() {
+        match self.viewer.pressed_caret() {
             _ if on == PRESSED_BELOW && !self.viewer.has_selection() => self.go_below(),
             Some(caret) if on == PRESSED_TEXT || !caret.is_empty() => self.go_to(caret, false),
             // Such as code, or a selection that starts in a table and ends below it. That can be
@@ -153,9 +153,30 @@ impl App {
             let breaks = text[end.len()..].matches('\n').count();
             if end.is_empty() { 0 } else { 2usize.saturating_sub(breaks) }
         });
+        let mut text = self.eol().repeat(gap);
+        let syntax = self.settings.borrow().syntax;
+        let is_apart = |text: &str| {
+            let whole = self.sci.with_text(|source| format!("{source}{text}x"));
+            let last = parse_with(&whole, syntax).blocks.pop();
+            last.and_then(|last| text_of(&last).map(|rich| rich.text == "x")).unwrap_or(false)
+        };
+        if !is_apart(&text) {
+            // Code goes on until the end of the document when nothing ends it.
+            let fence = doc.blocks.last().map(|last| {
+                let start = self.sci.text_in(last.src.clone());
+                let start = start.trim_start().to_string();
+                let mark = start.chars().next().filter(|c| matches!(c, '`' | '~')).unwrap_or(' ');
+                start.chars().take_while(|c| *c == mark).collect::<String>()
+            });
+            let ends_line = self.sci.with_text(|text| text.ends_with(['\r', '\n']));
+            let eol = self.eol();
+            text = format!("{}{}{eol}{eol}", if ends_line { "" } else { eol }, fence.unwrap_or_default().trim());
+            if !is_apart(&text) {
+                return self.leave_preview();
+            }
+        }
         self.set_in_preview(true);
         let end = self.sci.len();
-        let text = self.eol().repeat(gap);
         let caret = end + text.len();
         self.edit(Change { range: end..end, text, select: caret..caret });
         self.show_open_line();
@@ -342,6 +363,25 @@ impl App {
         Some(Caret { from, block, row: 0, column: 0, anchor: 0, caret: end })
     }
 
+    /// The markdown of the selection, so that it keeps its look when it is pasted in the preview.
+    fn selected_markdown(&self) -> Option<String> {
+        if self.preview.all.get() {
+            return Some(self.sci.with_text(str::to_string));
+        }
+        let caret = self.viewer.caret()?;
+        let doc = self.viewer.document();
+        let (syntax, eol) = (self.settings.borrow().syntax, self.eol());
+        let (from, to) = points(caret);
+        self.sci.with_text(|source| {
+            if is_table(&doc, caret.block) {
+                let target = Text::new(source, &doc.blocks[caret.block], caret.row, caret.column, syntax)?;
+                // Elsewhere, a pipe is only a letter.
+                return Some(target.part(from.offset..to.offset).replace("\\|", "|"));
+            }
+            Page { source, blocks: &doc.blocks, syntax, eol }.markdown(from, to)
+        })
+    }
+
     /// Whether the selection goes from one block to another.
     fn is_across(&self) -> bool {
         self.viewer.caret().is_some_and(|caret| caret.from != caret.block)
@@ -436,7 +476,9 @@ impl App {
             let line = self.sci.line_range(self.sci.line_at(caret.end)).start;
             // Reading a long line takes longer than it saves.
             let before = self.sci.text_in(line.max(caret.end.saturating_sub(64))..caret.end);
-            if self.in_table() || before.contains(char::is_alphabetic) {
+            // Not where letters could complete an address for a link, which isn't shown.
+            let is_plain = before.contains(char::is_alphabetic) && !before.contains(['[', '<', '&', '\\']);
+            if self.in_table() || is_plain {
                 let end = caret.end + text.len();
                 return self.edit(Change { range: caret, text, select: end..end });
             }
@@ -619,7 +661,8 @@ impl App {
             cmd::COPY | cmd::CUT => {
                 self.wait_for_preview();
                 if self.viewer.has_selection() {
-                    clipboard::copy(self.hwnd, &self.viewer.selected_text());
+                    let markdown = self.selected_markdown();
+                    clipboard::copy_with_markdown(self.hwnd, &self.viewer.selected_text(), markdown.as_deref());
                     if command == cmd::CUT {
                         self.delete_selected();
                     }
@@ -627,7 +670,9 @@ impl App {
             }
             cmd::PASTE => {
                 if !self.paste_files_or_picture()
-                    && let Some(text) = clipboard::text(self.hwnd).filter(|text| !text.is_empty())
+                    && let Some(text) = clipboard::markdown(self.hwnd)
+                        .or_else(|| clipboard::text(self.hwnd))
+                        .filter(|text| !text.is_empty())
                 {
                     self.insert_in_preview(&text);
                 }

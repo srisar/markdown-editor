@@ -16,12 +16,13 @@ pub struct Place {
 pub fn find(source: &str, blocks: &[Block], byte: usize, syntax: Syntax) -> Option<Place> {
     let (mut block, _) = block_at(blocks, byte)?;
     // Marks at the start of a line are before the block that they are for.
-    if byte > blocks[block].src.end || blocks[block].src.start > byte || !is_text(&blocks[block]) {
+    if byte >= blocks[block].src.end || blocks[block].src.start > byte || !is_text(&blocks[block]) {
         let next = blocks.get(block + 1).filter(|next| {
             let between = source.get(byte..next.src.start);
             is_text(next) && between.is_some_and(|marks| !marks.contains(['\n', '\r']))
         });
-        let previous = blocks[block].src.end == byte;
+        // A heading goes on to the start of the next line.
+        let previous = blocks[block].src.end == byte && !source[..byte].ends_with(['\n', '\r']);
         block += (next.is_some() && !(previous && is_text(&blocks[block]))) as usize;
     }
     let found = &blocks[block];

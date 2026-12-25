@@ -7,7 +7,9 @@ use std::ops::Range;
 
 use crate::edit::{Change, list_marker};
 use crate::model::{Block, Container, Kind, Marker, Rich, Style, Syntax, parse_with};
-use crate::typing::{Target, is_marker, is_rule, lines, plain, quotes, settle, settle_closed, tighten};
+use crate::typing::{
+    Target, as_letter, is_marker, is_rule, lines, quotes, settle, settle_closed, settle_start, straight, tighten,
+};
 
 /// A place in the text of a paragraph or heading, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,8 +49,10 @@ fn is_empty_line(line: &str) -> bool {
 
 /// Whether markdown shows two pieces of text next to each other.
 fn shows(target: &Target, raw: &str, before: &str, after: &str) -> bool {
-    let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
-    target.shown(raw).is_some_and(|now| words(&now) == words(&format!("{before}{after}")))
+    let words = |text: &str| straight(text).split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    // What it starts with can still get a backslash.
+    let raw = settle(raw, 0..0, target.place()).0;
+    target.shown(&raw).is_some_and(|now| words(&now) == words(&format!("{before}{after}")))
 }
 
 /// Loose marks in one piece of text can find some in the other one, and some marks can't be next to
@@ -57,7 +61,7 @@ fn meet(target: &Target, left: (&str, &str), right: (&str, &str)) -> (String, St
     let versions = |(raw, text): (&str, &str)| {
         let mut all = vec![raw.to_string(), target.without_loose_marks(raw)];
         if !text.contains('\n') {
-            all.push(plain(text));
+            all.push(target.plain(text));
         }
         all
     };
@@ -200,7 +204,18 @@ impl<'a> Page<'a> {
             Some(levels) => levels.last().filter(|level| !level.is_empty()).map_or(end, |level| level.end),
             None => end,
         };
-        blank_out(&self.source[start..end.max(start)])
+        let mut out = String::new();
+        let mut at = start;
+        // However long the mark of a footnote is, its other lines start with four spaces.
+        for (level, container) in levels.iter().flatten().zip(&self.blocks[block].containers) {
+            let is_note = matches!(container, Container::Item { marker: Some(Marker::Footnote(_)) });
+            if is_note && !level.is_empty() && level.end <= end {
+                out += &blank_out(&self.source[at..level.start]);
+                out += "    ";
+                at = level.end;
+            }
+        }
+        out + &blank_out(&self.source[at..end.max(at)])
     }
 
     fn lead_of(&self, block: usize) -> String {
@@ -347,19 +362,25 @@ impl<'a> Page<'a> {
         }
         let (left, right) = target.halves(from.offset, to.offset);
         let (left, right) = (left.trim_matches(BLANK), right.trim_matches(BLANK));
+        if target.is_underlined() && left.is_empty() && from != to {
+            // The line below it would be left without text.
+            return Some(target.delete(from.offset..to.offset));
+        }
+        let place = target.place().paragraph(quotes(&self.blocks[block]));
         let end = self.end(block);
         let tail = &self.source[all.end..end];
         let at_start = left.is_empty();
         let right = self.relead(right, block, &lead);
-        let (right, _) = settle(&right, 0..0, false, quotes(&self.blocks[block]), self.syntax);
+        let right = settle_start(&right, &place);
+        let written = self.source[all.start..target.to_source(from.offset, true).max(all.start)].trim();
         let typed = self.rich(block).text[..from.offset.min(self.rich(block).text.len())].trim();
-        let left = if is_rule(typed) {
-            // Three of these are a line across the page.
-            typed.to_string()
+        let left = if is_rule(typed) || is_rule(written) {
+            // Three of these are a line across the page. As text, they can look like one dash.
+            (if is_rule(typed) { typed } else { written }).to_string()
         } else if self.is_heading(block) {
             left.to_string()
         } else {
-            settle_closed(left, quotes(&self.blocks[block]), self.syntax)
+            settle_closed(left, &place)
         };
 
         if let Some(depth) = self.item(block) {
@@ -441,8 +462,8 @@ impl<'a> Page<'a> {
     fn to_paragraph(&self, block: usize) -> Option<Change> {
         let target = self.target(block)?;
         let (mark, end, lead) = (self.mark_start(block), self.end(block), self.lead_of(block));
-        let (text, _) =
-            settle(target.raw().trim_end_matches(BLANK), 0..0, false, quotes(&self.blocks[block]), self.syntax);
+        let text =
+            settle_start(target.raw().trim_end_matches(BLANK), &target.place().paragraph(quotes(&self.blocks[block])));
         // The mark of its own item can be on the line above.
         let is_first = matches!(self.blocks[block].containers.last(), Some(Container::Item { marker: Some(_) }));
         let is_split = is_first && self.levels(block)?.last().is_some_and(Range::is_empty);
@@ -491,7 +512,7 @@ impl<'a> Page<'a> {
             self.source[mark..end].to_string()
         } else {
             let raw = self.relead(target.raw(), block, &lead);
-            settle(&raw, 0..0, false, quotes(&self.blocks[block]), self.syntax).0
+            settle_start(&raw, target.place())
         };
         let caret = above.len() + target.all().start - mark;
         let last = if first == block { self.end(self.last_of(block, depth)).max(end) } else { end };
@@ -520,23 +541,67 @@ impl<'a> Page<'a> {
         let title = block.checked_sub(1).filter(|title| matches!(self.blocks[*title].kind, Kind::AlertTitle(_)))?;
         let depth = self.blocks[block].containers.len() - 1;
         let lead = self.lead(block, depth);
-        let raw = self.relead(self.target(block)?.raw(), block, &lead);
-        let (text, _) = settle(&raw, 0..0, false, quotes(&self.blocks[block]) - 1, self.syntax);
+        let target = self.target(block)?;
+        let raw = self.relead(target.raw(), block, &lead);
+        let text = settle_start(&raw, &target.place().paragraph(quotes(&self.blocks[block]) - 1));
         let line = self.line_start(self.blocks[title].src.start);
         // An item can have its mark on this line.
         let start = line + self.source[line..].find("[!")?;
         let start = line + self.source[line..start].rfind('>')?;
         let is_in = |next: &Block| next.containers.get(..=depth) == self.blocks[block].containers.get(..=depth);
-        let Some(next) = self.blocks.get(block + 1).filter(|next| is_in(next) && !matches!(next.kind, Kind::AlertTitle(_)))
+        let Some(next) =
+            self.blocks.get(block + 1).filter(|next| is_in(next) && !matches!(next.kind, Kind::AlertTitle(_)))
         else {
             let end = self.end(block);
-            let below = if self.touches_below(end) { format!("{}{}", self.eol, lead.trim_end()) } else { String::new() };
-            return self.change(start..end, format!("{text}{below}"), 0);
+            let below =
+                if self.touches_below(end) { format!("{}{}", self.eol, lead.trim_end()) } else { String::new() };
+            let hidden = self.hidden(title, block, &lead);
+            return self.change(start..end, format!("{text}{hidden}{below}"), 0);
         };
         let end = self.line_start(next.src.start);
         let kept = &self.source[start..self.line_end(start)];
         let gap = format!("{0}{1}{0}{lead}", self.eol, lead.trim_end());
-        self.change(start..end, format!("{text}{gap}{kept}{}", self.eol), 0)
+        // What isn't shown stays in the alert.
+        let hidden = |from: usize, to: usize| {
+            let lines = &self.source[from..to.max(from)];
+            let empty: usize = lines.split_inclusive('\n').take_while(|line| is_empty_line(line)).map(str::len).sum();
+            &lines[empty..]
+        };
+        let above =
+            hidden(self.next_line(self.end(title)).unwrap_or(end).min(end), self.line_start(self.mark_start(block)));
+        let below = hidden(self.next_line(self.end(block)).unwrap_or(end).min(end), end);
+        self.change(start..end, format!("{text}{gap}{kept}{}{above}{below}", self.eol), 0)
+    }
+
+    /// What isn't shown between some blocks, such as comments and the addresses of links, to be put
+    /// below text with this lead.
+    fn hidden(&self, from: usize, to: usize, lead: &str) -> String {
+        let mut out = String::new();
+        for block in from..to {
+            let (start, end) = (self.end(block), self.line_start(self.mark_start(block + 1)));
+            let lines: Vec<&str> = self.source.get(start..end).unwrap_or("").lines().skip(1).collect();
+            let is_blank = |line: &&str| {
+                // Marks of items that are empty, or whose text is further down, don't count.
+                line.split([' ', '\t', '>', '[', ']', 'x', 'X']).all(|part| {
+                    let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                    matches!((&part[digits..], digits), ("" | "-" | "+" | "*", 0) | ("." | ")", 1..))
+                })
+            };
+            let Some(first) = lines.iter().position(|line| !is_blank(line)) else { continue };
+            let last = lines.iter().rposition(|line| !is_blank(line)).unwrap_or(first);
+            let lines = &lines[first..=last];
+            let spaces = |line: &&str| line.len() - line.trim_start_matches(' ').len();
+            let least = lines.iter().filter(|line| !line.trim().is_empty()).map(spaces).min().unwrap_or(0);
+            // Further to the right than the text above, it would be code.
+            let less = if least > lead.len() + 3 { least - lead.len() } else { 0 };
+            out += self.eol;
+            out += lead.trim_end();
+            for line in lines {
+                out += self.eol;
+                out += line.get(less..).unwrap_or("");
+            }
+        }
+        out
     }
 
     fn leave_quote(&self, block: usize) -> Option<Change> {
@@ -548,7 +613,7 @@ impl<'a> Page<'a> {
         let mark = self.levels(block)?[depth].clone();
         let lead = self.lead(block, depth);
         let raw = self.relead(target.raw(), block, &lead);
-        let (text, _) = settle(&raw, 0..0, false, quotes(&self.blocks[block]) - 1, self.syntax);
+        let text = settle_start(&raw, &target.place().paragraph(quotes(&self.blocks[block]) - 1));
         let (mut from, mut above) = self.apart(mark.start, &lead);
         if text.is_empty()
             && let Some(line) = self.line_start(from).checked_sub(1).map(|end| self.line_start(end))
@@ -604,7 +669,11 @@ impl<'a> Page<'a> {
         let (own, others) = (&self.blocks[block].containers, &self.blocks[below].containers);
         if self.rich(block).text.is_empty() && is_plain && own.len() <= others.len() {
             // An empty paragraph goes away, and the next one stays what it is.
-            let range = self.line_start(caret.start)..self.line_start(self.mark_start(below));
+            let line = self.line_start(caret.start);
+            let has_hidden = !self.hidden(block, below, "").is_empty();
+            let end =
+                if has_hidden { self.next_line(self.line_end(line))? } else { self.line_start(self.mark_start(below)) };
+            let range = line..end;
             let caret = next.all().start - range.len();
             return Some(Change { range, text: String::new(), select: caret..caret });
         }
@@ -614,7 +683,7 @@ impl<'a> Page<'a> {
     /// Puts `new` in place of a selection. What is left of the last block goes after what is left
     /// of the first one.
     pub fn replace(&self, from: Point, to: Point, new: &str) -> Option<Change> {
-        let (first, last) = (self.target(from.block)?, self.target(to.block)?);
+        let (mut first, last) = (self.target(from.block)?, self.target(to.block)?);
         if from.block == to.block {
             if from == to {
                 let at = first.to_source(from.offset, true);
@@ -627,6 +696,7 @@ impl<'a> Page<'a> {
         }
         let left = first.halves(from.offset, from.offset).0;
         let right = last.halves(to.offset, to.offset).1;
+        first.refer_to(&last);
         let lead = self.lead_of(from.block);
         let right = if self.is_one_line(from.block) {
             self.one_line(&right, to.block)
@@ -638,6 +708,8 @@ impl<'a> Page<'a> {
         let (left, right) = if is_start { ("", right.trim_start_matches(BLANK)) } else { (&left[..], &right[..]) };
         let (before, after) = (&self.rich(from.block).text, &self.rich(to.block).text);
         let (before, after) = (&before[..from.offset.min(before.len())], &after[to.offset.min(after.len())..]);
+        // Not with a line break, which went too.
+        let after = after.trim_start_matches('\n');
         let (raw, caret) = self.joined(&first, (left, before), new, (right, after));
         let (mut raw, mut caret) = first.settle(&raw, caret..caret);
         let all = first.all();
@@ -649,6 +721,15 @@ impl<'a> Page<'a> {
             caret = moved(caret.start)..moved(caret.end);
         }
         let tail = &self.source[all.end..self.end(from.block)];
+        let has_mark = matches!(self.blocks[from.block].containers.last(), Some(Container::Item { marker: Some(_) }));
+        if has_mark && self.source[..all.start].ends_with(['-', '+', '*', '.', ')', ':']) && !raw.starts_with(BLANK) {
+            // The mark of an empty item needs no space, but one with text does.
+            raw.insert(0, ' ');
+            caret = caret.start + 1..caret.end + 1;
+        }
+        // The line below a heading would be a line across the page without text.
+        let tail = if raw.trim().is_empty() && self.is_heading(from.block) { "" } else { tail };
+        let hidden = self.hidden(from.block, to.block, &lead);
 
         // What is left of the item of the last block goes to where its text went.
         let end = self.end(to.block);
@@ -659,7 +740,7 @@ impl<'a> Page<'a> {
         let mut moved = String::new();
         if let Some(depth) = level.filter(|_| !rest.is_empty()) {
             let old = self.lead(self.first_of(to.block, depth), depth + 1);
-            moved = self.carry(rest.clone(), quotes(&self.blocks[to.block]), &old, &lead);
+            moved = Self::carry(&self.source[rest.clone()], quotes(&self.blocks[to.block]), &old, &lead);
         }
         // The mark of an item right below, if it is one, and whether the item is empty.
         let mark_of = |next: usize| {
@@ -686,7 +767,7 @@ impl<'a> Page<'a> {
         // What follows a paragraph directly can still follow it, if it is in the same place.
         let same =
             !self.is_heading(to.block) && self.item(to.block).is_none() && self.are_in_the_same(from.block, to.block);
-        let below = if self.touches_below(end) && !same && !stays_in_list(to.block + 1) {
+        let below = if self.touches_below(end) && (!hidden.is_empty() || (!same && !stays_in_list(to.block + 1))) {
             format!("{}{}", self.eol, lead.trim_end())
         } else {
             String::new()
@@ -706,7 +787,7 @@ impl<'a> Page<'a> {
             moved += &text;
             rest.end = end;
         }
-        self.change(all.start..rest.end, format!("{raw}{tail}{below}{moved}"), caret.end)
+        self.change(all.start..rest.end, format!("{raw}{tail}{hidden}{below}{moved}"), caret.end)
     }
 
     /// Whether a block is in an item at a level that another one isn't in.
@@ -716,11 +797,11 @@ impl<'a> Page<'a> {
     }
 
     /// Lines that go to another place: `old` and `new` are what text starts with there.
-    fn carry(&self, lines: Range<usize>, count: usize, old: &str, new: &str) -> String {
+    fn carry(lines: &str, count: usize, old: &str, new: &str) -> String {
         let (old_width, new_quote) = (old.len() - quote_len(old), &new[..quote_len(new)]);
         let by = (new.len() - new_quote.len()) as isize - old_width as isize;
         let mut out = String::new();
-        for (index, line) in self.source[lines].split_inclusive('\n').enumerate() {
+        for (index, line) in lines.split_inclusive('\n').enumerate() {
             if index == 0 {
                 // Only the end of the line that the text was on.
                 out += line;
@@ -766,6 +847,17 @@ impl<'a> Page<'a> {
         let ((left, before), (right, after)) = (left, right);
         let caret = left.len() + new.len();
         if !new.is_empty() {
+            let letters = |text: &str| straight(text).split_whitespace().collect::<String>();
+            let is_right = |new_text: &str| {
+                let now = target.shown(&settle(&format!("{left}{new_text}{right}"), 0..0, target.place()).0);
+                now.is_some_and(|now| letters(&now) == letters(&format!("{before}{new}{after}")))
+            };
+            if let Some(text) = as_letter(left, new, right)
+                && !is_right(new)
+                && is_right(&text)
+            {
+                return (format!("{left}{text}{right}"), left.len() + text.len());
+            }
             return (format!("{left}{new}{right}"), caret);
         }
         for mark in ["***", "**", "~~", "==", "*", "_", "`"] {
@@ -1009,7 +1101,7 @@ impl<'a> Page<'a> {
         };
         let caret = out.len();
         out += &after;
-        out += &if glued { right } else { settle(&right, 0..0, false, quoted, self.syntax).0 };
+        out += &if glued { right } else { settle_start(&right, &target.place().paragraph(quoted)) };
         let is_new = depth.is_none() && (!glued || self.is_heading(block));
         let below = is_new && self.touches_below(end);
         if below {
@@ -1074,6 +1166,47 @@ impl<'a> Page<'a> {
             });
         }
         out
+    }
+
+    /// The markdown of a selection, for pasting it somewhere else.
+    pub fn markdown(&self, from: Point, to: Point) -> Option<String> {
+        let (first, last) = (self.target(from.block)?, self.target(to.block)?);
+        if from.block == to.block {
+            return Some(first.part(from.offset..to.offset));
+        }
+        // What both ends are in is not copied.
+        let (one, other) = (&self.blocks[from.block].containers, &self.blocks[to.block].containers);
+        let is_shared = |depth: &usize| match (one.get(*depth), other.get(*depth)) {
+            (Some(Container::Quote(_)), Some(Container::Quote(_))) => true,
+            (Some(Container::Item { .. }), Some(Container::Item { .. })) => {
+                self.first_of(from.block, *depth) == self.first_of(to.block, *depth)
+            }
+            _ => false,
+        };
+        let depth = (0..one.len()).take_while(is_shared).count();
+        let lead = self.lead(from.block, depth);
+        let end_of = |rich: &Rich| rich.text.len();
+        let head = if from.offset == 0 {
+            let start = match self.levels(from.block) {
+                Some(levels) if depth < levels.len() => levels[depth].start,
+                _ => self.mark_start(from.block),
+            };
+            self.source[start..self.end(from.block)].to_string()
+        } else {
+            let tail = if first.is_underlined() { "" } else { &self.source[first.all().end..self.end(from.block)] };
+            format!("{}{tail}", first.part(from.offset..end_of(self.rich(from.block))))
+        };
+        let line = self.line_start(self.mark_start(to.block)).max(self.end(from.block));
+        let is_whole = to.offset >= end_of(self.rich(to.block));
+        let foot = if is_whole {
+            self.source[line..self.end(to.block)].to_string()
+        } else {
+            let start = last.all().start;
+            format!("{}{}", self.source.get(line..start).unwrap_or(""), last.halves(to.offset, to.offset).0)
+        };
+        let text = format!("{head}{}{foot}", &self.source[self.end(from.block)..line]);
+        let count = one[..depth].iter().filter(|container| matches!(container, Container::Quote(_))).count();
+        Some(Self::carry(&text, count, &lead, "").trim_end().to_string())
     }
 
     /// Puts each of some paragraphs and headings on one line, for what works on whole lines.

@@ -982,8 +982,8 @@ impl App {
             if path.is_file() && self.may_discard() {
                 self.load(path);
             }
-        } else if self.view() == View::Preview {
-            self.notify("Switch to the editor to add pictures");
+        } else if self.view() == View::Preview && !self.in_preview() {
+            self.notify("Click where the picture should go, then drop it again");
         } else if !pictures.is_empty()
             && let Some(base) = self.picture_base()
         {

@@ -18,9 +18,67 @@ pub struct Target<'a> {
     all: Range<usize>,
     rich: &'a Rich,
     frame: Frame,
+    place: Place,
+    syntax: Syntax,
+}
+
+/// What decides what a piece of markdown shows when it is looked at by itself.
+#[derive(Clone)]
+pub(crate) struct Place {
+    in_heading: bool,
     /// How many quotes it is in, which is how many `>` its lines can start with.
     quotes: usize,
+    /// Without typographic letters: which one a quote becomes depends on what is around it.
     syntax: Syntax,
+    /// What the links and footnotes in the text refer to, which is elsewhere in the document.
+    definitions: String,
+}
+
+impl Place {
+    /// The same place, but for a paragraph.
+    pub(crate) fn paragraph(&self, quotes: usize) -> Place {
+        Place { in_heading: false, quotes, ..self.clone() }
+    }
+}
+
+/// Definitions for the references in some text: those brackets are marks, and not shown.
+fn definitions(raw: &str, start: usize, rich: &Rich) -> String {
+    let mut out = String::new();
+    for (at, _) in raw.match_indices('[') {
+        let inside = |piece: &crate::model::Piece| piece.src.start <= start + at && start + at < piece.src.end;
+        if rich.pieces.iter().any(|piece| piece.exact && inside(piece)) {
+            continue;
+        }
+        let Some(end) = raw[at..].find(']').map(|end| at + end + 1) else { break };
+        let is_other = raw[end..].starts_with('(') || (raw[end..].starts_with('[') && !raw[end..].starts_with("[]"));
+        let label = raw[at..end].replace(['\r', '\n', '>'], " ");
+        if !is_other && label.len() > 2 && !label[1..].contains('[') {
+            out += &format!("\n\n{label}: x");
+        }
+    }
+    out
+}
+
+/// Whether two texts are the same, apart from spaces around them and typographic letters.
+fn same(one: &str, other: &str) -> bool {
+    let (one, other) = (one.trim(), other.trim());
+    one == other || straight(one) == straight(other)
+}
+
+/// Text as it is typed, without typographic letters.
+pub(crate) fn straight(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '‘' | '’' => out.push('\''),
+            '“' | '”' => out.push('"'),
+            '–' => out += "--",
+            '—' => out += "---",
+            '…' => out += "...",
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// What is around the text, which decides what can be in it.
@@ -53,8 +111,13 @@ impl<'a> Target<'a> {
             _ => return None,
         };
         source.get(all.clone())?;
-        let quotes = quotes(block);
-        Some(Target { source, start, all, rich, frame, quotes, syntax })
+        let place = Place {
+            in_heading: frame == Frame::Heading,
+            quotes: quotes(block),
+            syntax: Syntax { smart: false, ..syntax },
+            definitions: definitions(&source[all.clone()], all.start - start, rich),
+        };
+        Some(Target { source, start, all, rich, frame, place, syntax })
     }
 
     /// Everything between the pipes, or the whole text without the marks before and after it.
@@ -77,7 +140,33 @@ impl<'a> Target<'a> {
             return start..start;
         }
         let start = all.start + (text.len() - text.trim_start_matches([' ', '\t']).len());
-        start..start + trimmed.len()
+        // A tab at the end of a heading, for one, is part of what is shown.
+        let shown = self.rich.pieces.last().map_or(0, |piece| self.start + piece.src.end);
+        start..(start + trimmed.len()).max(shown.min(all.end))
+    }
+
+    pub(crate) fn place(&self) -> &Place {
+        &self.place
+    }
+
+    /// Takes in what another text refers to, as they are about to be one.
+    pub(crate) fn refer_to(&mut self, other: &Target) {
+        self.place.definitions += &other.place.definitions;
+    }
+
+    /// Whether it is a heading with a line below it.
+    pub(crate) fn is_underlined(&self) -> bool {
+        self.frame == Frame::Underlined
+    }
+
+    /// Where the line below a heading ends.
+    fn underline_end(&self) -> Option<usize> {
+        let below = self.source[self.all.end..].trim_start_matches([' ', '\t']);
+        let below = below.strip_prefix('\r').unwrap_or(below);
+        let below = below.strip_prefix('\n').unwrap_or(below);
+        let line = &below[..below.find(['\r', '\n']).unwrap_or(below.len())];
+        let is_line = line.contains(['=', '-']) && line.trim_matches([' ', '\t', '>', '=', '-']).is_empty();
+        (self.is_underlined() && is_line).then(|| self.source.len() - below.len() + line.len())
     }
 
     /// The place in the source of a place in the text. Between two pieces there can be marks:
@@ -126,7 +215,14 @@ impl<'a> Target<'a> {
 
     /// Deletes part of the text, with the marks that are left without any.
     pub fn delete(&self, text: Range<usize>) -> Change {
-        self.guard(self.remove(text))
+        let change = self.remove(text);
+        let raw = self.after(&change);
+        let breaks = if self.frame == Frame::Cell { 0 } else { leading_breaks(&raw, self.place.quotes) };
+        if breaks == 0 {
+            return self.guard(change);
+        }
+        let caret = self.all.start + (change.select.start - self.all.start).saturating_sub(breaks);
+        self.guard(Change { range: self.all(), text: raw[breaks..].to_string(), select: caret..caret })
     }
 
     /// Puts `new`, which is markdown, in place of a part of the source. It goes next to marks
@@ -134,42 +230,71 @@ impl<'a> Target<'a> {
     pub fn insert(&self, selection: Range<usize>, new: &str) -> Change {
         let (all, content) = (self.all(), self.content());
         let selection = selection.start.clamp(all.start, all.end)..selection.end.clamp(all.start, all.end);
-        if selection.is_empty() && !content.is_empty() && selection.start <= content.start && new.trim().is_empty() {
-            // Spaces before the text would do nothing.
-            return Change { range: content.start..content.start, text: String::new(), select: content.start..content.start };
-        }
+        let shown = &self.rich.text;
+        let (from, to) = (self.to_text(selection.start).min(shown.len()), self.to_text(selection.end).min(shown.len()));
+        let to = to.max(from);
         let before = &self.source[all.start..selection.start];
-        if new == " " && selection.is_empty() && self.frame == Frame::Paragraph && is_mark(before) {
+        // Letters that are marks already, as before italic text, can't start anything.
+        let is_text = shown.get(..before.len()) == Some(before);
+        if new == " " && selection.is_empty() && self.frame == Frame::Paragraph && is_mark(before) && is_text {
             // This is how a heading, a list or a quote is typed.
             let end = selection.end + 1;
             return Change { range: selection, text: new.into(), select: end..end };
         }
+        if selection.is_empty() && !content.is_empty() && from == 0 && new.trim().is_empty() {
+            // Spaces before the text would do nothing.
+            return Change { range: selection.clone(), text: String::new(), select: selection };
+        }
+        let wanted = format!("{}{new}{}", &shown[..from], &shown[to..]);
+        // Spaces at the end are not shown yet, so they don't count.
+        let is_right = |change: &Change| {
+            if change.range.start < all.start || change.range.end > all.end {
+                // More than the text had to change, which was looked at already.
+                return true;
+            }
+            let letters = |text: &str| straight(text).split_whitespace().collect::<String>();
+            self.shown(&self.after(change)).is_some_and(|now| letters(&now) == letters(&wanted))
+        };
         let change = self.guard(self.put(selection.clone(), new));
         if new == ">"
             && let Some(change) = self.without_tag(selection.clone(), &change)
         {
             return change;
         }
-        if new.contains(|c: char| c.is_ascii_punctuation() || c.is_whitespace()) {
+        let is_hidden =
+            |at: usize| !self.rich.pieces.iter().any(|piece| (piece.src.start..piece.src.end).contains(&at));
+        if new.starts_with(|c: char| c.is_ascii_punctuation())
+            && before.rfind('<').is_some_and(|at| is_hidden(all.start - self.start + at) && !before[at..].contains('>'))
+            && !is_right(&change)
+            && let Some(change) = self.without_brackets(&self.put(selection.clone(), new), &wanted, new.len())
+        {
+            return tighten(self.source, change);
+        }
+        if !is_right(&change) {
+            let plain = self.put(selection.clone(), new);
+            let (raw, at) = (self.after(&plain), plain.select.end - all.start);
+            let around = raw.get(..at - new.len()).zip(raw.get(at..));
+            if let Some(text) = around.and_then(|(before, after)| as_letter(before, new, after)) {
+                let safe = self.guard(self.put(selection.clone(), &text));
+                return if is_right(&safe) { safe } else { change };
+            }
+        }
+        if new.contains(|c: char| c.is_whitespace() || (c.is_ascii_punctuation() && !"!#%+,-./:;?@{|}\"'".contains(c))) {
+            // These can complete a mark.
             return change;
         }
         // Letters next to marks that are text can make those do something.
-        let shown = &self.rich.text;
-        let (from, to) = (self.to_text(selection.start).min(shown.len()), self.to_text(selection.end).min(shown.len()));
-        let wanted = format!("{}{new}{}", &shown[..from], &shown[to.max(from)..]);
-        // Spaces at the end are not shown yet, so they don't count.
-        let letters = |text: &str| text.split_whitespace().collect::<String>();
-        let is_right = |change: &Change| {
-            self.shown(&self.after(change)).is_some_and(|now| letters(&now) == letters(&wanted))
-        };
         if is_right(&change) {
             return change;
         }
-        let (left, right) = self.halves(from, to.max(from));
+        let (left, right) = self.halves(from, to);
         let left = self.without_loose_marks(&left);
         let end = all.start + left.len() + new.len();
-        let safe =
-            Change { range: all, text: format!("{left}{new}{}", self.without_loose_marks(&right)), select: end..end };
+        let safe = Change {
+            range: self.all(),
+            text: format!("{left}{new}{}", self.without_loose_marks(&right)),
+            select: end..end,
+        };
         if is_right(&safe) { tighten(self.source, safe) } else { change }
     }
 
@@ -186,14 +311,14 @@ impl<'a> Target<'a> {
         let wanted = format!("{}>{}", shown.get(..from)?, shown.get(to..)?);
         let now = self.shown(&self.after(change));
         // An address in `<` and `>` is shown without those.
-        if now.is_some_and(|now| now.trim() == wanted.trim() || now.contains(&before[start + 1..])) {
+        if now.is_some_and(|now| same(&now, &wanted) || now.contains(&before[start + 1..])) {
             return None;
         }
         let start = all.start + start;
         let text = format!("\\{}>", &self.source[start..selection.start]);
         let end = start + text.len();
         let safe = self.guard(Change { range: start..selection.end, text, select: end..end });
-        (self.shown(&self.after(&safe))?.trim() == wanted.trim()).then_some(safe)
+        self.shows(&self.after(&safe), &wanted).then_some(safe)
     }
 
     /// The markdown of the text before `from` and of the text after `to`, each with its own marks.
@@ -201,21 +326,42 @@ impl<'a> Target<'a> {
         let halves = self.cut(from, to);
         let text = &self.rich.text;
         let (left, right) = (&text[..from.min(text.len())], &text[to.min(text.len())..]);
-        let is =
-            |raw: &str, wanted: &str| self.shown(raw).map_or(raw.trim().is_empty(), |now| now.trim() == wanted.trim());
+        // What a line starts with can still get a backslash.
+        let is = |raw: &str, wanted: &str| {
+            let raw = settle_closed(raw.trim_matches([' ', '\t']), &self.place);
+            self.shown(&raw).map_or(raw.is_empty(), |now| same(&now, wanted))
+        };
         if self.frame == Frame::Cell || (is(&halves.0, left) && is(&halves.1, right)) {
             return halves;
         }
         // Marks that are just letters can mean something once they are apart from the others.
         let (whole, _) = self.whole(&self.without_loose_marks(self.raw()));
         let blocks = parse_with(&whole, self.syntax).blocks;
-        let safe = blocks.first().and_then(|block| Target::new(&whole, block, 0, 0, self.syntax));
-        let halves = safe.filter(|safe| safe.rich.text == *text).map_or(halves, |safe| safe.cut(from, to));
+        let safe = self.own(&whole, &blocks);
+        let halves = safe.filter(|safe| same(&safe.rich.text, text)).map_or(halves, |safe| safe.cut(from, to));
         // The letters matter more than their look.
         let fix = |raw: String, wanted: &str| {
-            if is(&raw, wanted) || wanted.contains('\n') || !is(&plain(wanted), wanted) { raw } else { plain(wanted) }
+            if is(&raw, wanted) || wanted.contains('\n') || !is(&self.plain(wanted), wanted) {
+                raw
+            } else {
+                self.plain(wanted)
+            }
         };
         (fix(halves.0, left), fix(halves.1, right))
+    }
+
+    /// The markdown of a part of the text, with its own marks.
+    pub fn part(&self, text: Range<usize>) -> String {
+        let shown = &self.rich.text;
+        let text = text.start.min(shown.len())..text.end.min(shown.len());
+        let (whole, _) = self.whole(&self.halves(text.end, text.end).0);
+        let blocks = parse_with(&whole, self.syntax).blocks;
+        let left = self.own(&whole, &blocks);
+        let left = left.filter(|left| left.rich.text.get(..text.start) == shown.get(..text.start));
+        let part = left
+            .map(|left| left.halves(text.start, text.start).1)
+            .filter(|part| self.shows(part, &shown[text.clone()]));
+        part.unwrap_or_else(|| self.plain(&shown[text]))
     }
 
     fn cut(&self, from: usize, to: usize) -> (String, String) {
@@ -226,7 +372,7 @@ impl<'a> Target<'a> {
         let left = without(from.min(len)..len);
         let mut left = left.as_str();
         // Not with a line break at its end.
-        while let Some((_, last)) = lines(left, self.quotes).split_last().map(|(last, rest)| (rest, *last))
+        while let Some((_, last)) = lines(left, self.place.quotes).split_last().map(|(last, rest)| (rest, *last))
             && !last.0.is_empty()
             && last.1.trim().is_empty()
         {
@@ -234,7 +380,9 @@ impl<'a> Target<'a> {
             left = left.strip_suffix('\\').unwrap_or(left);
         }
         let right = without(0..to.min(len));
-        let right = lines(&right, self.quotes).into_iter().skip_while(|(_, body)| body.trim().is_empty());
+        let right =
+            if self.frame == Frame::Cell { &right } else { &right[leading_breaks(&right, self.place.quotes)..] };
+        let right = lines(right, self.place.quotes).into_iter().skip_while(|(_, body)| body.trim().is_empty());
         let right: String =
             right.enumerate().flat_map(|(index, (mark, body))| [if index == 0 { "" } else { mark }, body]).collect();
         (left.into(), right)
@@ -259,16 +407,41 @@ impl<'a> Target<'a> {
         if let Some(change) = self.mark_whole(&selection, mark) {
             return change;
         }
+        if mark == "`"
+            && let Some(change) = self.as_code(&selection)
+        {
+            return change;
+        }
         let change = toggle_mark(self.raw(), place(selection.start)..place(selection.end), mark);
         let shift = |range: Range<usize>| range.start + all.start..range.end + all.start;
         self.guard(Change { range: shift(change.range), text: change.text, select: shift(change.select) })
+    }
+
+    /// Marks inside code are letters, so only the text of the selection goes there. Not needed if it
+    /// has no marks.
+    fn as_code(&self, selection: &Range<usize>) -> Option<Change> {
+        let shown = &self.rich.text;
+        let (from, to) = (self.to_text(selection.start), self.to_text(selection.end).min(shown.len()));
+        let text = shown.get(from..to).filter(|text| !text.trim().is_empty())?;
+        if self.source.get(selection.clone())? == text {
+            return None;
+        }
+        let text = straight(text).replace('\n', " ");
+        let text = if self.frame == Frame::Cell { clean(&text) } else { text };
+        let (open, close) = if text.contains('`') { ("`` ", " ``") } else { ("`", "`") };
+        let new = format!("{open}{text}{close}");
+        let change = self.guard(self.put(selection.clone(), &new));
+        let words = |text: &str| straight(text).split_whitespace().collect::<String>();
+        let is_right = self.shown(&self.after(&change)).is_some_and(|now| words(&now) == words(shown));
+        let end = change.select.end.checked_sub(close.len())?;
+        is_right.then(|| Change { select: end - text.len()..end, ..change })
     }
 
     /// The same text, with a backslash before letters that could be marks next to other text.
     pub(crate) fn without_loose_marks(&self, raw: &str) -> String {
         let (whole, before) = self.whole(raw);
         let blocks = parse_with(&whole, self.syntax).blocks;
-        let Some(target) = blocks.first().and_then(|block| Target::new(&whole, block, 0, 0, self.syntax)) else {
+        let Some(target) = self.own(&whole, &blocks) else {
             return raw.to_string();
         };
         let is_code = |piece: &crate::model::Piece| {
@@ -340,7 +513,7 @@ impl<'a> Target<'a> {
         let text = format!("{mark}{kept}{mark}");
         let select = start + mark.len()..start + text.len() - mark.len();
         let change = Change { range: start..end, text, select };
-        (self.shown(&self.after(&change)).as_deref() == Some(&self.rich.text)).then_some(change)
+        self.shows(&self.after(&change), &self.rich.text).then_some(change)
     }
 
     fn guard(&self, change: Change) -> Change {
@@ -351,12 +524,25 @@ impl<'a> Target<'a> {
     fn guard_text(&self, change: Change) -> Change {
         let raw = self.after(&change);
         let shift = |at: usize| at.saturating_sub(self.all.start);
-        let (text, select) = self.settle(&raw, shift(change.select.start)..shift(change.select.end));
-        if text.is_empty()
-            && let Some((line, above)) = item_below_text(self.source, self.all.start)
-        {
-            let at = line + above.len();
-            return tighten(self.source, Change { range: line..self.all.end, text: above, select: at..at });
+        let (mut text, mut select) = self.settle(&raw, shift(change.select.start)..shift(change.select.end));
+        let before = &self.source[..self.all.start];
+        let (indent, blank) =
+            (before.len() - before.trim_end_matches(' ').len(), text.len() - text.trim_start_matches(' ').len());
+        if indent > 0 && blank > 0 && indent + blank > 3 && blank < text.len() {
+            // Together, these would make it code.
+            text.replace_range(..blank, "");
+            select = select.start.saturating_sub(blank)..select.end.saturating_sub(blank);
+        }
+        if text.is_empty() {
+            // The line below a heading would be a line across the page without it.
+            let end = self.underline_end().unwrap_or(self.all.end);
+            if let Some((line, above)) = item_below_text(self.source, self.all.start) {
+                let at = line + above.len();
+                return tighten(self.source, Change { range: line..end, text: above, select: at..at });
+            }
+            if end > self.all.end {
+                return Change { range: self.all.start..end, text, select: self.all.start..self.all.start };
+            }
         }
         if text == raw {
             return change;
@@ -367,7 +553,9 @@ impl<'a> Target<'a> {
 
     /// Makes markdown show as text in this place, without starting anything else.
     pub fn settle(&self, raw: &str, select: Range<usize>) -> (String, Range<usize>) {
-        settle(raw, select, self.frame == Frame::Heading, self.quotes, self.syntax)
+        let (text, select) = settle(raw, select, &self.place);
+        // The line below a heading would not go with the start of a list.
+        if self.is_underlined() { close(text, select) } else { (text, select) }
     }
 
     /// Completes a change so that the row keeps its cells. Pipes around a row can be left out, but
@@ -418,6 +606,7 @@ impl<'a> Target<'a> {
         let extra = text.end.saturating_sub(shown.len());
         let end = text.end - extra;
         let absolute = |at: usize| self.start + at;
+        let between = |from: usize, to: usize| self.source.get(from..to).unwrap_or("");
 
         // Everything from the first letter to the last, with the marks around them.
         let mut range = content.clone();
@@ -440,7 +629,7 @@ impl<'a> Target<'a> {
                 left = (from == 0) as usize;
             }
             if from == 0 {
-                gaps.push(&self.source[last..absolute(piece.src.start)]);
+                gaps.push(between(last, absolute(piece.src.start)));
             }
             last = absolute(piece.src.end);
             if end < piece.text.end {
@@ -452,47 +641,91 @@ impl<'a> Target<'a> {
         match next {
             Some(piece) if piece.text.start >= end => {
                 range.end = absolute(piece.src.start);
-                gaps.push(&self.source[last..range.end]);
+                gaps.push(between(last, range.end));
             }
             Some(_) => {}
             None => {
-                gaps.push(&self.source[last..content.end]);
+                gaps.push(between(last, content.end));
                 range.end = content.end + extra;
             }
         }
+        range.end = range.end.max(range.start);
 
         // Which marks belong together can't be told from the marks alone, so try, and keep what
         // leaves the right text.
-        let wanted = self.shown(&self.source[self.all()]).filter(|now| now.trim() == shown.trim());
-        let wanted = wanted.map(|_| format!("{}{}", &shown[..text.start], &shown[end..]));
+        let is_known = self.shows(self.raw(), shown);
+        let wanted = is_known.then(|| format!("{}{}", &shown[..text.start], &shown[end..]));
         let mut first = None;
         for how in [Cancel::Equal, Cancel::Shorter, Cancel::Nothing] {
             let (text, caret) = join(&gaps, left, how);
             let caret = range.start + caret;
             let change = Change { range: range.clone(), text, select: caret..caret };
-            let is_right = wanted.as_ref().is_none_or(|wanted| {
-                self.shown(&self.after(&change)).is_some_and(|now| now.trim() == wanted.trim())
-            });
+            // A backslash could now be right before a sign.
+            let next = format!("{}{}", change.text, &self.source[range.end..self.all.end]);
+            let change = match as_letter(
+                &self.source[self.all.start..range.start],
+                &next.chars().take(1).collect::<String>(),
+                "",
+            ) {
+                Some(_) if wanted.is_some() && self.shows(&self.after(&change), wanted.as_deref().unwrap_or("")) => {
+                    change
+                }
+                Some(_) => Change { text: format!("\\{}", change.text), select: caret + 1..caret + 1, ..change },
+                None => change,
+            };
+            let is_right = wanted.as_ref().is_none_or(|wanted| self.shows(&self.after(&change), wanted));
             if is_right {
                 return change;
             }
             first = first.or(Some(change));
         }
         let first = first.unwrap_or_default();
-        wanted.and_then(|wanted| self.without_brackets(&first, &wanted)).unwrap_or(first)
+        if let Some(wanted) = &wanted
+            && !self.shows(&self.settle(&self.after(&first), 0..0).0, wanted)
+            && let Some(change) = self.remove_from_letters(text, wanted)
+        {
+            return change;
+        }
+        wanted.and_then(|wanted| self.without_brackets(&first, &wanted, 0)).unwrap_or(first)
+    }
+
+    /// Deletes from the same text, but with a backslash before the marks that are just letters: one
+    /// could find another now that there is less between them.
+    fn remove_from_letters(&self, text: Range<usize>, wanted: &str) -> Option<Change> {
+        let safe = self.without_loose_marks(self.raw());
+        if safe == self.raw() {
+            return None;
+        }
+        let (whole, before) = self.whole(&safe);
+        let blocks = parse_with(&whole, self.syntax).blocks;
+        let target = self.own(&whole, &blocks)?;
+        if self.frame == Frame::Cell || target.rich.text != self.rich.text {
+            return None;
+        }
+        let change = target.remove(text);
+        let mut out = safe.clone();
+        let place = |at: usize| at.checked_sub(before).filter(|at| safe.is_char_boundary(*at));
+        out.replace_range(place(change.range.start)?..place(change.range.end)?, &change.text);
+        let caret = self.all.start + place(change.range.start)? + (change.select.start - change.range.start);
+        self.shows(&out, wanted).then(|| Change { range: self.all(), text: out, select: caret..caret })
     }
 
     /// An address in `<` and `>` can stop being one when it is changed. What is left would then
-    /// show those, or be taken for HTML and vanish.
-    fn without_brackets(&self, change: &Change, wanted: &str) -> Option<Change> {
-        let all = self.all();
-        let raw = self.raw();
-        let start = raw[..change.range.start - all.start].rfind('<')? + all.start;
-        let end = raw[change.range.end - all.start..].find('>')? + change.range.end;
-        let text = format!("{}{}{}", &self.source[start + 1..change.range.start], change.text, &self.source[change.range.end..end]);
-        let select = change.select.start - 1..change.select.end - 1;
-        let change = Change { range: start..end + 1, text, select };
-        (self.shown(&self.after(&change))?.trim() == wanted.trim()).then_some(change)
+    /// show those, or be taken for HTML and vanish. The caret comes after `typed` new bytes.
+    fn without_brackets(&self, change: &Change, wanted: &str, typed: usize) -> Option<Change> {
+        let raw = self.after(change);
+        let caret = change.select.start.checked_sub(self.all.start)?;
+        let (before, after) = (raw.get(..caret)?, raw.get(caret..)?);
+        // One that was just typed doesn't count.
+        let start = before.get(..before.len().checked_sub(typed)?)?.rfind('<').or_else(|| {
+            let marks = after.len() - after.trim_start_matches(['*', '_', '~', '=']).len();
+            after[marks..].starts_with('<').then_some(caret + marks)
+        })?;
+        let from = caret.max(start + 1);
+        let end = from + raw[from..].find('>')?;
+        let text = format!("{}{}{}", &raw[..start], &raw[start + 1..end], &raw[end + 1..]);
+        let caret = self.all.start + caret - (caret > start) as usize;
+        self.shows(&text, wanted).then(|| Change { range: self.all(), text, select: caret..caret })
     }
 
     fn put(&self, selection: Range<usize>, new: &str) -> Change {
@@ -516,14 +749,14 @@ impl<'a> Target<'a> {
         let marks = new.contains(['*', '_', '~', '=', '^', '`', '[', ']', '(', ')', '<', '>', '$', '\\', '&']);
         if !marks && (closers > 0 || openers > 0) {
             let (whole, before) = self.whole(&raw);
-            let block = parse_with(&whole, self.syntax).blocks.into_iter().next();
-            if let Some(target) = block.as_ref().and_then(|block| Target::new(&whole, block, 0, 0, self.syntax)) {
+            let blocks = parse_with(&whole, self.syntax).blocks;
+            if let Some(target) = self.own(&whole, &blocks) {
                 let shown = &target.rich.text;
                 let offset = target.to_text(at + before).min(shown.len());
                 let wanted = format!("{}{new}{}", &shown[..offset], &shown[offset..]);
                 let is_right = |place: &usize| {
                     let raw = format!("{}{new}{}", &raw[..*place], &raw[*place..]);
-                    self.shown(&raw).is_some_and(|now| now.trim() == wanted.trim())
+                    self.shows(&raw, &wanted)
                 };
                 place = [at, at + closers, at - openers].into_iter().find(is_right).unwrap_or(at);
             }
@@ -537,8 +770,9 @@ impl<'a> Target<'a> {
                 let shown = &self.rich.text;
                 let offset = self.to_text(at).min(shown.len());
                 let wanted = format!("{}{new}{}", &shown[..offset], &shown[offset..]);
-                let is_right = self.shown(&self.after(&change)).is_some_and(|now| now.trim() == wanted.trim());
-                if !is_right && let Some(change) = self.without_brackets(&change, &wanted) {
+                if !self.shows(&self.after(&change), &wanted)
+                    && let Some(change) = self.without_brackets(&change, &wanted, new.len())
+                {
                     return change;
                 }
             }
@@ -565,7 +799,7 @@ impl<'a> Target<'a> {
         let shown = &self.rich.text;
         let (from, to) = (self.to_text(selection.start), self.to_text(selection.end).min(shown.len()));
         let wanted = format!("{}{new}{}", &shown[..from], &shown[to..]);
-        (self.shown(&self.after(&change))?.trim() == wanted.trim()).then_some(change)
+        self.shows(&self.after(&change), &wanted).then_some(change)
     }
 
     /// The markdown between the pipes after a change.
@@ -577,22 +811,42 @@ impl<'a> Target<'a> {
 
     /// A document with this markdown in the same kind of place, and where it is in there.
     fn whole(&self, raw: &str) -> (String, usize) {
+        let definitions = &self.place.definitions;
         match self.frame {
-            Frame::Cell => (format!("|{raw}|\n|-|"), 1),
-            Frame::Heading => (format!("# {raw}"), 2),
+            Frame::Cell => (format!("|{raw}|\n|-|{definitions}"), 1),
+            Frame::Heading => (format!("# {raw}{definitions}"), 2),
             _ => {
-                let parts = lines(raw, self.quotes).into_iter().flat_map(|(mark, body)| [mark.replace('>', " "), body.to_string()]);
-                (parts.collect(), 0)
+                let parts = lines(raw, self.place.quotes)
+                    .into_iter()
+                    .flat_map(|(mark, body)| [mark.replace('>', " "), body.to_string()]);
+                (parts.chain([definitions.clone()]).collect(), 0)
             }
         }
+    }
+
+    /// The text in a document from `whole`, which can also have the text of footnotes.
+    fn own<'b>(&self, whole: &'b str, blocks: &'b [Block]) -> Option<Target<'b>> {
+        let end = whole.len() - self.place.definitions.len();
+        let block = blocks.first().filter(|block| block.src.start < end)?;
+        Target::new(whole, block, 0, 0, self.syntax)
+    }
+
+    /// Whether this markdown shows this text here.
+    fn shows(&self, raw: &str, wanted: &str) -> bool {
+        self.shown(raw).is_some_and(|now| same(&now, wanted))
+    }
+
+    /// Markdown that shows exactly this text of the document.
+    pub(crate) fn plain(&self, text: &str) -> String {
+        if self.syntax.smart { plain(&straight(text)) } else { plain(text) }
     }
 
     /// The text that this markdown shows in this place.
     pub fn shown(&self, raw: &str) -> Option<String> {
         if self.frame != Frame::Cell {
-            return text_shown(raw, self.frame == Frame::Heading, self.quotes, self.syntax);
+            return text_shown(raw, &self.place);
         }
-        let block = parse_with(&self.whole(raw).0, self.syntax).blocks.into_iter().next()?;
+        let block = parse_with(&self.whole(raw).0, self.place.syntax).blocks.into_iter().next()?;
         let Kind::Table { mut rows, .. } = block.kind else {
             return None;
         };
@@ -613,7 +867,9 @@ fn text_of(source: &str, block: &Block, rich: &Rich, is_heading: bool) -> Option
     if is_heading {
         let hashes = source[start..].len() - source[start..].trim_start_matches('#').len();
         let text = skip(start + hashes);
-        if (1..=6).contains(&hashes) && (text > start + hashes || text == line_end(start)) {
+        // While something is typed before the line below a heading, that can be a `#`.
+        let is_shown = rich.pieces.first().is_some_and(|piece| block.src.start + piece.src.start < start + hashes);
+        if (1..=6).contains(&hashes) && !is_shown && (text > start + hashes || text == line_end(start)) {
             let end = line_end(text);
             let line = &source[text..end];
             // `#` at the end, after a space, belongs to the heading's marks.
@@ -634,11 +890,16 @@ fn text_of(source: &str, block: &Block, rich: &Rich, is_heading: bool) -> Option
         let mark = match list_marker(line) {
             Some((_, len)) => len,
             None if line.starts_with("[^") => line.find("]:").map_or(0, |end| end + 2),
-            None => line.trim_end_matches(blank).len().min(line.trim_end_matches(blank).find(blank).unwrap_or(usize::MAX)),
+            None => {
+                line.trim_end_matches(blank).len().min(line.trim_end_matches(blank).find(blank).unwrap_or(usize::MAX))
+            }
         };
         let mark = if line.starts_with(blank) || line.is_empty() || !is_marker(line) { 0 } else { mark };
         let at = skip(start + mark);
-        return Some((at..at, Frame::Paragraph));
+        // It can have line breaks, which are not text either.
+        let end = line_end(at);
+        let end = if source[at..end].starts_with("<br") { end } else { at };
+        return Some((at..end, Frame::Paragraph));
     }
     let end = line_end(last);
     let end = if source[last..end].trim_matches(blank).is_empty() { end } else { last };
@@ -663,7 +924,9 @@ pub(crate) fn item_below_text(source: &str, at: usize) -> Option<(usize, String)
 /// Whether a line starts with the mark of an item or a footnote.
 pub(crate) fn is_marker(line: &str) -> bool {
     let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    line.starts_with(['-', '+', '*']) || line.starts_with("[^") || (digits > 0 && line[digits..].starts_with(['.', ')']))
+    line.starts_with(['-', '+', '*'])
+        || line.starts_with("[^")
+        || (digits > 0 && line[digits..].starts_with(['.', ')']))
 }
 
 /// Whether this makes a heading, a list or a quote when a space follows.
@@ -699,14 +962,15 @@ pub(crate) fn lines(raw: &str, quotes: usize) -> Vec<(&str, &str)> {
 }
 
 /// The text that this markdown shows as a paragraph or heading, if it is just that.
-pub(crate) fn text_shown(raw: &str, in_heading: bool, quotes: usize, syntax: Syntax) -> Option<String> {
+pub(crate) fn text_shown(raw: &str, place: &Place) -> Option<String> {
+    let in_heading = place.in_heading;
     if raw.trim().is_empty() {
         return Some(String::new());
     }
-    let whole = if in_heading {
+    let mut whole = if in_heading {
         format!("# {raw}")
     } else {
-        let parts = lines(raw, quotes);
+        let parts = lines(raw, place.quotes);
         if parts.iter().any(|(_, body)| body.trim_start_matches([' ', '\t']).starts_with('>')) {
             // An empty quote shows nothing, but is one.
             return None;
@@ -714,7 +978,11 @@ pub(crate) fn text_shown(raw: &str, in_heading: bool, quotes: usize, syntax: Syn
         let parts = parts.into_iter().enumerate();
         parts.map(|(index, (_, body))| if index == 0 { body.to_string() } else { format!("\n{body}") }).collect()
     };
-    let mut blocks = parse_with(&whole, syntax).blocks;
+    let len = whole.len();
+    whole += &place.definitions;
+    let mut blocks = parse_with(&whole, place.syntax).blocks;
+    // The text of footnotes comes after it.
+    blocks.retain(|block| block.src.start < len);
     let block = blocks.pop().filter(|block| blocks.is_empty() && block.containers.is_empty())?;
     match block.kind {
         Kind::Paragraph(rich) if !in_heading && !rich.pieces.is_empty() => Some(rich.text),
@@ -724,14 +992,13 @@ pub(crate) fn text_shown(raw: &str, in_heading: bool, quotes: usize, syntax: Syn
 }
 
 /// See `Target::settle`.
-pub(crate) fn settle(
-    raw: &str, select: Range<usize>, in_heading: bool, quotes: usize, syntax: Syntax,
-) -> (String, Range<usize>) {
+pub(crate) fn settle(raw: &str, select: Range<usize>, place: &Place) -> (String, Range<usize>) {
+    let quotes = place.quotes;
     if raw.trim_matches([' ', '\t']).is_empty() {
         return (String::new(), 0..0);
     }
     let (text, select) = join_empty_lines(raw, select, quotes);
-    if in_heading {
+    if place.in_heading {
         // These would be taken for the end of the heading.
         let line = text.trim_end_matches([' ', '\t']);
         let open = line.trim_end_matches('#');
@@ -750,13 +1017,14 @@ pub(crate) fn settle(
     // A mark alone on a line further down is close enough to a list to say that it isn't one.
     let is_loose_mark = |(index, body): (usize, &str)| index > 0 && is_mark(body.trim());
     let has_loose = lines(&text, quotes).into_iter().map(|(_, body)| body).enumerate().any(is_loose_mark);
-    if is_half || (!has_loose && text_shown(&text, false, quotes, syntax).is_some()) {
+    if is_half || (!has_loose && text_shown(&text, place).is_some()) {
         return (text, select);
     }
     let (mut text, mut select) = (text, select);
+    let by_itself = place.paragraph(0);
     // First the lines that are something else by themselves, then whatever else there is.
     for all in [false, true] {
-        if all && text_shown(&text, false, quotes, syntax).is_some() {
+        if all && text_shown(&text, place).is_some() {
             break;
         }
         let count = lines(&text, quotes).len();
@@ -765,18 +1033,18 @@ pub(crate) fn settle(
             let (_, body) = parts[index];
             let whole = if index == 0 { body.to_string() } else { format!("x\n{body}") };
             if body.trim().is_empty()
-                || (!all && !is_loose_mark((index, body)) && text_shown(&whole, false, 0, syntax).is_some())
+                || (!all && !is_loose_mark((index, body)) && text_shown(&whole, &by_itself).is_some())
             {
                 continue;
             }
             let start = body.as_ptr() as usize - text.as_ptr() as usize;
-            let place = body.len() - body.trim_start_matches([' ', '\t']).len();
-            let digits = body[place..].len() - body[place..].trim_start_matches(|c: char| c.is_ascii_digit()).len();
-            let place = place + digits;
-            if body[place..].starts_with(|c: char| c.is_ascii_punctuation() && c != '\\') {
-                (text, select) = escape(&text, start + place, select);
+            let mark = body.len() - body.trim_start_matches([' ', '\t']).len();
+            let digits = body[mark..].len() - body[mark..].trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let mark = mark + digits;
+            if body[mark..].starts_with(|c: char| c.is_ascii_punctuation() && c != '\\') {
+                (text, select) = escape(&text, start + mark, select);
             }
-            if all && text_shown(&text, false, quotes, syntax).is_some() {
+            if all && text_shown(&text, place).is_some() {
                 return (text, select);
             }
         }
@@ -785,13 +1053,54 @@ pub(crate) fn settle(
 }
 
 /// As `settle`, for text that the caret leaves: a `-` by itself would become a list.
-pub(crate) fn settle_closed(raw: &str, quotes: usize, syntax: Syntax) -> String {
-    let (text, _) = settle(raw, 0..0, false, quotes, syntax);
+pub(crate) fn settle_closed(raw: &str, place: &Place) -> String {
+    let text = settle_start(raw, place);
+    if place.in_heading { text } else { close(text, 0..0).0 }
+}
+
+/// As `settle`, for text that starts a paragraph: not with a line break.
+pub(crate) fn settle_start(raw: &str, place: &Place) -> String {
+    let breaks = if place.in_heading { 0 } else { leading_breaks(raw, place.quotes) };
+    settle(&raw[breaks..], 0..0, place).0
+}
+
+fn close(text: String, select: Range<usize>) -> (String, Range<usize>) {
     if is_mark(&text) || matches!(text.as_str(), "--" | "**") {
         let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        return escape(&text, digits, 0..0).0;
+        return escape(&text, digits, select);
     }
-    text
+    (text, select)
+}
+
+/// The length of the lines at the start that are only line breaks.
+fn leading_breaks(raw: &str, quotes: usize) -> usize {
+    let parts = lines(raw, quotes);
+    let is_break = |(index, (_, body)): (usize, &(&str, &str))| {
+        let rest = ["<br>", "<br/>", "<br />"].iter().fold(body.to_string(), |rest, tag| rest.replace(tag, ""));
+        let rest = rest.trim();
+        (rest.is_empty() && body.contains('<')) || (index + 1 < parts.len() && matches!(rest, "" | "\\"))
+    };
+    let count = parts.iter().enumerate().take_while(|(index, part)| is_break((*index, *part))).count();
+    if parts[..count].iter().all(|(_, body)| body.trim().is_empty()) {
+        return 0;
+    }
+    parts.get(count).map_or(raw.len(), |(_, body)| body.as_ptr() as usize - raw.as_ptr() as usize)
+}
+
+/// What to write for a sign that would do something together with the one next to it: a backslash
+/// and a sign, or a `!` and a link.
+pub(crate) fn as_letter(before: &str, new: &str, after: &str) -> Option<String> {
+    let mut letters = new.chars();
+    let letter = letters.next().filter(|c| c.is_ascii_punctuation() && letters.next().is_none())?;
+    let after = after.chars().next();
+    let is_odd = (before.len() - before.trim_end_matches('\\').len()) % 2 == 1;
+    let escaped = match letter {
+        '\\' => after.is_some_and(|c| c.is_ascii_punctuation() || matches!(c, '\r' | '\n')),
+        '!' => after == Some('['),
+        _ => false,
+    };
+    let mark = |is: bool| if is { "\\" } else { "" };
+    (is_odd || escaped).then(|| format!("{}{}{letter}", mark(is_odd), mark(escaped)))
 }
 
 /// Whether this is a line across the page.
@@ -845,7 +1154,13 @@ fn join_empty_lines(raw: &str, select: Range<usize>, quotes: usize) -> (String, 
         if index > 0 {
             let before = hard(index - 1);
             if empty {
-                out.push_str(if out.is_empty() { " " } else if before.is_empty() { "" } else { "<br>" });
+                out.push_str(if out.is_empty() {
+                    " "
+                } else if before.is_empty() {
+                    ""
+                } else {
+                    "<br>"
+                });
                 empty = false;
             } else if before.is_empty() && (is_empty(text) || is_empty(parts[index - 1].1)) {
                 out.push(' ');

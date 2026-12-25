@@ -382,8 +382,15 @@ impl Viewer {
         self.state.borrow().doc.clone()
     }
 
-    /// The caret or selection, if all of it can be edited.
+    /// The caret or selection that is being edited.
     pub fn caret(&self) -> Option<Caret> {
+        let state = self.state.borrow();
+        state.editing.as_ref()?;
+        state.caret()
+    }
+
+    /// The place or selection that the mouse has made, if all of it can be edited.
+    pub fn pressed_caret(&self) -> Option<Caret> {
         self.state.borrow().caret()
     }
 

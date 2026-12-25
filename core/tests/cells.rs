@@ -397,6 +397,7 @@ fn replacing_never_reaches_another_cell() {
     let source = "| [a | b](u) |\n|---|---|\n";
     let blocks = parse_with(source, ALL).blocks;
     let target = Target::new(source, &blocks[0], 0, 0, ALL).unwrap();
+    #[allow(clippy::reversed_empty_ranges)]
     for range in [2..12, 0..4, 6..9, 4..3] {
         let change = target.replace_source(range.clone(), "x");
         assert!(change.range.is_empty() && change.text.is_empty(), "{range:?} {change:?}");
