@@ -1,6 +1,6 @@
 # Editing text in the preview
 
-Status: waiting for approval.
+Status: approved on 2026-12-25.
 
 Step 2 of [editing in the preview](2026-12-25-edit-in-preview-design.md). Its goals and its test for failure
 apply here too: an edit in the preview must never change text elsewhere in the file.
