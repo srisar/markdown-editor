@@ -94,6 +94,18 @@ struct Laid {
     clip: Option<D2D_RECT_F>,
     /// The cells of a table, with their padding.
     cells: Vec<D2D_RECT_F>,
+    /// The width of each cell's text on one line, and of its longest word.
+    widths: Vec<(f32, f32)>,
+}
+
+/// A table before the last change. Most of its cells are still the same, and laying out text is
+/// by far the slowest part of showing a long table.
+struct OldTable {
+    doc: Arc<Document>,
+    block: usize,
+    /// The cell that had spaces added.
+    spaced: Option<usize>,
+    laid: Laid,
 }
 
 struct Run {
@@ -160,6 +172,7 @@ struct State {
     /// Whether the mouse was pressed in a table cell.
     pressed_cell: bool,
     editing: Option<Editing>,
+    old_table: Option<OldTable>,
 }
 
 struct Gfx {
@@ -435,7 +448,54 @@ fn indent(block: &Block) -> f32 {
     block.containers.iter().map(width).sum()
 }
 
+impl OldTable {
+    /// Finds the layout of a cell that is the same as before. Rows are compared from both ends,
+    /// so that adding or changing one leaves all others.
+    fn cells(
+        &self, rows: &[Vec<Cell>], columns: usize, spaced: Option<usize>,
+    ) -> Option<impl Fn(usize, usize) -> Option<(IDWriteTextLayout, (f32, f32))>> {
+        let Kind::Table { align, rows: old } = &self.doc.blocks.get(self.block)?.kind else { return None };
+        if align.len() != columns || self.laid.runs.len() != self.laid.widths.len() {
+            return None;
+        }
+        let same = |a: &Vec<Cell>, b: &Vec<Cell>| {
+            a.len() == columns && b.len() == columns && a.iter().zip(b).all(|(a, b)| a.rich == b.rich)
+        };
+        let most = rows.len().min(old.len());
+        let before = rows.iter().zip(old).take_while(|(a, b)| same(a, b)).count();
+        let after = rows.iter().rev().zip(old.iter().rev()).take(most - before).take_while(|(a, b)| same(a, b)).count();
+        let (new_len, old_len) = (rows.len(), old.len());
+        let has_pictures = |row: usize, column: usize| !old[row][column].rich.images.is_empty();
+        Some(move |row: usize, column: usize| {
+            let from = if row < before {
+                row
+            } else if row >= new_len - after {
+                row + old_len - new_len
+            } else {
+                return None;
+            };
+            let run = from * columns + column;
+            // The header is bold.
+            let is_same = (row == 0) == (from == 0)
+                && !has_pictures(from, column)
+                && self.spaced != Some(run)
+                && spaced != Some(row * columns + column);
+            Some((self.laid.runs.get(run).filter(|_| is_same)?.layout.clone(), self.laid.widths[run]))
+        })
+    }
+}
+
 impl State {
+    /// Makes sure that a table is laid out again, with what is still right about it.
+    /// `spaced` is the cell that has spaces added.
+    fn keep_table(&mut self, block: usize, spaced: Option<usize>) {
+        if let Some(laid) = self.entries.get_mut(block).and_then(|entry| entry.laid.take())
+            && !laid.cells.is_empty()
+        {
+            self.old_table = Some(OldTable { doc: self.doc.clone(), block, spaced, laid });
+        }
+    }
+
     fn column(&self) -> f32 {
         (self.width - 2.0 * SIDE).clamp(80.0, MAX_COLUMN * (self.gfx.text_size() / 15.0).max(1.0))
     }
@@ -474,6 +534,7 @@ impl State {
 
     /// Forgets all layouts, for example after the width or theme changed.
     fn relayout(&mut self) {
+        self.old_table = None;
         self.entries = (0..self.doc.blocks.len()).map(|index| self.fresh_entry(index)).collect();
     }
 
@@ -509,6 +570,7 @@ impl State {
 
     /// Drops everything tied to the graphics device.
     fn lose_target(&mut self) {
+        self.old_table = None;
         self.gfx.target = None;
         self.gfx.brushes.borrow_mut().clear();
         for picture in self.pictures.values_mut() {
@@ -539,7 +601,7 @@ impl State {
         let theme = self.gfx.theme;
         let size = self.gfx.text_size();
         let top = gap(previous, block);
-        let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![], clip: None, cells: vec![] };
+        let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![], clip: None, cells: vec![], widths: vec![] };
         let mut colour = theme.text;
         let mut x = 0.0;
         let mut bars = Vec::new();
@@ -570,12 +632,12 @@ impl State {
         let width = (self.column() - x).max(40.0);
         let mut bottom = match &block.kind {
             Kind::Paragraph(rich) => {
-                top + self.rich(rich, size, false, colour, (x, top, width), Align::Left, &mut out)?
+                top + self.rich(rich, None, size, false, colour, (x, top, width), Align::Left, &mut out)?
             }
             Kind::Heading { level, text, .. } => {
                 let size = size * heading_scale(*level);
                 let colour = if *level == 6 { theme.muted } else { theme.text };
-                let height = self.rich(text, size, true, colour, (x, top, width), Align::Left, &mut out)?;
+                let height = self.rich(text, None, size, true, colour, (x, top, width), Align::Left, &mut out)?;
                 let mut bottom = top + height;
                 if *level <= 2 {
                     bottom += 7.0;
@@ -696,10 +758,16 @@ impl State {
 
     /// Lays out styled text at (x, y) within `width` and returns its height.
     fn rich(
-        &mut self, rich: &Rich, size: f32, bold: bool, colour: u32, (x, y, width): (f32, f32, f32),
-        align: Align, out: &mut Laid,
+        &mut self, rich: &Rich, layout: Option<IDWriteTextLayout>, size: f32, bold: bool, colour: u32,
+        (x, y, width): (f32, f32, f32), align: Align, out: &mut Laid,
     ) -> Result<f32> {
-        let layout = self.rich_layout(rich, size, bold, width)?;
+        let layout = match layout {
+            Some(layout) => {
+                unsafe { layout.SetMaxWidth(width)? };
+                layout
+            }
+            None => self.rich_layout(rich, size, bold, width)?,
+        };
         if align != Align::Left {
             let align = if align == Align::Center {
                 DWRITE_TEXT_ALIGNMENT_CENTER
@@ -888,15 +956,28 @@ impl State {
         };
         let mut natural = vec![0.0f32; columns];
         let mut min = vec![0.0f32; columns];
+        let old = self.old_table.take();
+        let reuse = old.as_ref().and_then(|old| old.cells(rows, columns, spaced.as_ref().map(|_| spaces.0)));
+        let mut layouts = Vec::with_capacity(rows.len() * columns);
         for (index, row) in rows.iter().enumerate() {
             for column in 0..row.len().min(columns) {
-                let layout = self.rich_layout(rich_of(index, column), size, index == 0, 100_000.0)?;
+                let known = reuse.as_ref().and_then(|cell| cell(index, column));
+                let (layout, (text, word)) = match known {
+                    Some(known) => known,
+                    None => {
+                        let layout = self.rich_layout(rich_of(index, column), size, index == 0, 100_000.0)?;
+                        let widths = (metrics(&layout).width, unsafe { layout.DetermineMinWidth()? });
+                        (layout, widths)
+                    }
+                };
                 // A little slack, so rounding never wraps a cell that fits.
-                natural[column] = natural[column].max(metrics(&layout).width + pad + 1.0);
-                let word = unsafe { layout.DetermineMinWidth()? };
+                natural[column] = natural[column].max(text + pad + 1.0);
                 min[column] = min[column].max(word + pad + 1.0);
+                out.widths.push((text, word));
+                layouts.push(layout);
             }
         }
+        let mut layouts = layouts.into_iter();
         let widths = table::columns(&natural, &min, width);
         let total: f32 = widths.iter().sum();
         let theme = self.gfx.theme;
@@ -907,7 +988,10 @@ impl State {
             let mut height = size * 1.33;
             for column in 0..row.len().min(columns) {
                 let area = (left + CELL_PAD.0, at + CELL_PAD.1, (widths[column] - pad).max(1.0));
-                height = height.max(self.rich(rich_of(index, column), size, index == 0, colour, area, align[column], out)?);
+                let rich = rich_of(index, column);
+                // The size of a picture depends on the width there is.
+                let layout = layouts.next().filter(|_| rich.images.is_empty());
+                height = height.max(self.rich(rich, layout, size, index == 0, colour, area, align[column], out)?);
                 left += widths[column];
             }
             height += 2.0 * CELL_PAD.1;
@@ -1375,6 +1459,7 @@ impl Viewer {
                 dragging: None,
                 pressed_cell: false,
                 editing: None,
+                old_table: None,
             };
             let viewer = Rc::new(Viewer {
                 hwnd,
@@ -1415,6 +1500,10 @@ impl Viewer {
     pub fn set_document(&self, doc: Arc<Document>, prefix: usize, suffix: usize) {
         self.update(|state| {
             let (old, new) = (state.doc.blocks.len(), doc.blocks.len());
+            let edited = state.editing.as_ref().map(|editing| (editing.block, editing.spaces > 0, editing.run));
+            if let Some((block, spaced, run)) = edited.filter(|(block, ..)| (prefix..old - suffix).contains(block)) {
+                state.keep_table(block, spaced.then_some(run));
+            }
             state.doc = doc;
             let mut previous = std::mem::take(&mut state.entries);
             let tail = previous.split_off(old - suffix);

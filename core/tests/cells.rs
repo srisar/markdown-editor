@@ -168,14 +168,18 @@ fn typing_goes_where_the_caret_is() {
     assert_eq!(insert("[ab](u)", 2..2, " "), "[ab ¦](u)");
     // Typed markdown works.
     assert_eq!(insert("**ab", 4..4, "*"), "**ab*¦");
-    // Replacing all of something bold leaves no marks behind.
-    assert_eq!(insert("a **b** c", 2..3, "x"), "a x¦ c");
+    // What replaces bold text is bold, but not if more was selected.
+    assert_eq!(insert("a **b** c", 2..3, "x"), "a **x¦** c");
+    assert_eq!(insert("a **bcd** e", 3..4, "x"), "a **bx¦d** e");
+    assert_eq!(insert("a **b** c", 1..3, "x"), "ax¦ c");
+    assert_eq!(insert("a **b** c", 2..3, " "), "a  ¦ c");
 }
 
 #[test]
 fn text_from_elsewhere_stays_in_its_cell() {
     assert_eq!(cells::clean("a|b\r\nc\nd\te"), r"a\|b c d e");
     assert_eq!(cells::clean("a\n"), "a");
+    assert_eq!(cells::clean("a\r\n\r\nb\n\nc"), "a b c");
     assert_eq!(cells::clean("\n"), "");
     assert_eq!(cells::clean(r"a\|b"), r"a\|b");
 }

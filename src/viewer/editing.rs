@@ -310,9 +310,8 @@ impl Viewer {
             let has = caret.as_ref().filter(|caret| caret.3 > 0).map(|(_, _, at, spaces)| (at.block, at.run, *spaces));
             if had != has {
                 for (block, ..) in had.into_iter().chain(has) {
-                    if let Some(entry) = state.entries.get_mut(block) {
-                        entry.laid = None;
-                    }
+                    let spaced = had.filter(|(at, ..)| *at == block).map(|(_, run, _)| run);
+                    state.keep_table(block, spaced);
                 }
             }
             if let Some((caret, anchor, at, spaces)) = caret {

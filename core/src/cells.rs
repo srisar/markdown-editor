@@ -40,8 +40,12 @@ pub fn find(source: &str, blocks: &[Block], byte: usize, syntax: Syntax) -> Opti
 /// Makes text from elsewhere fit in a cell, which can't have line breaks or bare pipes.
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let text = text.trim_end_matches(['\r', '\n']).replace("\r\n", " ");
-    for c in text.chars() {
+    let mut breaks = false;
+    for c in text.trim_end_matches(['\r', '\n']).chars() {
+        // However many there are, line breaks become one space.
+        if std::mem::replace(&mut breaks, matches!(c, '\r' | '\n')) && breaks {
+            continue;
+        }
         match c {
             '\r' | '\n' | '\t' => out.push(' '),
             '|' if !out.ends_with('\\') => out.push_str("\\|"),
@@ -242,6 +246,9 @@ impl<'a> Target<'a> {
     }
 
     fn put(&self, selection: Range<usize>, new: &str) -> Change {
+        if let Some(change) = self.replace(&selection, new) {
+            return change;
+        }
         let mut raw = self.source[self.all()].to_string();
         let start = self.all().start;
         let mut range = selection.clone();
@@ -282,6 +289,21 @@ impl<'a> Target<'a> {
         let grown = high + start - (range.start + kept.len());
         let end = start + place + new.len();
         Change { range: low..range.end + grown, text, select: end..end }
+    }
+
+    /// Replaces text that all has the same look, and gives that look to `new`.
+    fn replace(&self, selection: &Range<usize>, new: &str) -> Option<Change> {
+        let inside = selection.start.checked_sub(self.start)?..selection.end - self.start;
+        let is_around = |piece: &&crate::model::Piece| {
+            piece.exact && piece.src.start <= inside.start && inside.end <= piece.src.end
+        };
+        self.cell.pieces.iter().find(is_around).filter(|_| !selection.is_empty())?;
+        let end = selection.start + new.len();
+        let change = Change { range: selection.clone(), text: new.into(), select: end..end };
+        let shown = &self.cell.rich.text;
+        let (from, to) = (self.to_text(selection.start), self.to_text(selection.end).min(shown.len()));
+        let wanted = format!("{}{new}{}", &shown[..from], &shown[to..]);
+        (self.shown(&self.after(&change))?.trim() == wanted.trim()).then_some(change)
     }
 
     /// The markdown between the pipes after a change.
