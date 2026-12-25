@@ -429,7 +429,7 @@ impl Viewer {
             // Among the spaces after the text.
             let spaces = state.editing.as_ref().map_or(0, |editing| editing.spaces);
             let to = if forward { caret.caret + 1 } else { caret.caret - 1 };
-            return (to <= text.len() + spaces).then_some(to).map(|to| cell.snap(to, forward));
+            return (to <= text.len() + spaces).then_some(to).map(|to| cell.rich.snap(to, forward));
         }
         if by_word {
             let is_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -465,7 +465,7 @@ impl Viewer {
             }
             start = end;
         }
-        found.map(|units| cell.snap(bytes_of(text, units), forward))
+        found.map(|units| cell.rich.snap(bytes_of(text, units), forward))
     }
 
     /// The place a line below or above the caret, in the same cell or the next one. The caret

@@ -101,7 +101,7 @@ impl App {
         let Some(Block { kind: Kind::Table { rows, .. }, .. }) = doc.blocks.get(caret.block) else { return };
         let Some(cell) = rows.get(caret.row).and_then(|row| row.get(caret.column)) else { return };
         let forward = caret.caret >= caret.anchor;
-        let caret = Caret { anchor: cell.snap(caret.anchor, !forward), caret: cell.snap(caret.caret, forward), ..caret };
+        let caret = Caret { anchor: cell.rich.snap(caret.anchor, !forward), caret: cell.rich.snap(caret.caret, forward), ..caret };
         self.table.missing.set(cell.missing.then_some(caret));
         // For a missing cell, the closest place is the end of its row.
         let there = rows[caret.row].iter().rposition(|cell| !cell.missing).unwrap_or(0);

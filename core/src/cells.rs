@@ -89,7 +89,7 @@ impl<'a> Target<'a> {
     /// The place in the source of a place in the text. Between two pieces there can be marks:
     /// `after` wants the place after the letter before them, otherwise it is before the next letter.
     pub fn to_source(&self, offset: usize, after: bool) -> usize {
-        let pieces = &self.cell.pieces;
+        let pieces = &self.cell.rich.pieces;
         let len = self.cell.rich.text.len();
         if offset > len {
             return (self.content().end + offset - len).min(self.all().end);
@@ -117,7 +117,7 @@ impl<'a> Target<'a> {
             return len + byte.min(self.all().end) - end;
         }
         let at = byte.saturating_sub(self.start);
-        for piece in &self.cell.pieces {
+        for piece in &self.cell.rich.pieces {
             if at <= piece.src.start {
                 return piece.text.start;
             }
@@ -194,7 +194,7 @@ impl<'a> Target<'a> {
     }
 
     fn remove(&self, text: Range<usize>) -> Change {
-        let text = self.cell.snap(text.start, false)..self.cell.snap(text.end, true);
+        let text = self.cell.rich.snap(text.start, false)..self.cell.rich.snap(text.end, true);
         let shown = &self.cell.rich.text;
         let content = self.content();
         if text.start >= shown.len() || text.is_empty() {
@@ -212,7 +212,7 @@ impl<'a> Target<'a> {
         let mut last = content.start;
         let mut inside = false;
         let mut left = 0;
-        for piece in &self.cell.pieces {
+        for piece in &self.cell.rich.pieces {
             if piece.text.end <= text.start {
                 last = absolute(piece.src.end);
                 continue;
@@ -235,7 +235,7 @@ impl<'a> Target<'a> {
                 last = range.end;
             }
         }
-        let next = self.cell.pieces.iter().find(|piece| piece.text.end > end);
+        let next = self.cell.rich.pieces.iter().find(|piece| piece.text.end > end);
         match next {
             Some(piece) if piece.text.start >= end => {
                 range.end = absolute(piece.src.start);
@@ -346,7 +346,7 @@ impl<'a> Target<'a> {
         let is_around = |piece: &&crate::model::Piece| {
             piece.exact && piece.src.start <= inside.start && inside.end <= piece.src.end
         };
-        self.cell.pieces.iter().find(is_around).filter(|_| !selection.is_empty())?;
+        self.cell.rich.pieces.iter().find(is_around).filter(|_| !selection.is_empty())?;
         let end = selection.start + new.len();
         let change = Change { range: selection.clone(), text: new.into(), select: end..end };
         let shown = &self.cell.rich.text;

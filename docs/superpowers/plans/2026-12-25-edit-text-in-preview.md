@@ -5,7 +5,7 @@
 **Goal:** Type in paragraphs, headings, list items and quotes of the preview, with Enter, Backspace, Tab and selections
 that work across them.
 
-**Architecture:** The model records where the letters of all text came from, as it does for cells. `text.rs` holds the
+**Architecture:** The model records where the letters of all text came from, as it does for cells. `typing.rs` holds the
 rules within one piece of text (cells included), `flow.rs` those between blocks. Both turn text into a `Change` that the
 app sends to Scintilla. The preview shows Scintilla's caret.
 
@@ -39,12 +39,12 @@ app sends to Scintilla. The preview shows Scintilla's caret.
   random documents where exact pieces equal their source. `parse_open` for an empty line, half marks, empty items and code.
 - [ ] Implement: a line break is one piece with the prefix after it; an open line is parsed with U+2060 in it, which is taken out again.
 
-### Task 2: Rules within text (`core/src/text.rs`, from `cells.rs`)
+### Task 2: Rules within text (`core/src/typing.rs`, from `cells.rs`)
 
 **Produces:** `Target::new(source, block, row, column, syntax)` for cells and text (row and column 0), the methods it has now,
 `Target::halves(from, to) -> (String, String)`, `cells::find` for both.
 
-- [ ] Tests in `core/tests/text.rs`: typing, deleting and marks in each kind of text; escapes; `# `, `- `, `1. `, `> ` take effect at the space.
+- [ ] Tests in `core/tests/typing.rs`: typing, deleting and marks in each kind of text; escapes; `# `, `- `, `1. `, `> ` take effect at the space.
 - [ ] Implement. All tests of cells keep passing.
 
 ### Task 3: Rules between blocks (`core/src/flow.rs`)

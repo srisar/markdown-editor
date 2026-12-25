@@ -23,7 +23,7 @@ fn pieces(content: &str) -> Vec<(String, String)> {
         let src = &source[start + piece.src.start..start + piece.src.end];
         (cell.rich.text[piece.text.clone()].to_string(), src.to_string())
     };
-    cell.pieces.iter().map(part).collect()
+    cell.rich.pieces.iter().map(part).collect()
 }
 
 fn is(parts: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -70,7 +70,7 @@ fn empty_and_missing_cells_have_a_place() {
 fn tables_in_quotes_and_lists_know_their_place() {
     let source = "> - | a |\n>   |---|\n>   | b |\n";
     let (start, rows) = table(source, ALL);
-    let at = |cell: &Cell| source[start + cell.pieces[0].src.start..].chars().next();
+    let at = |cell: &Cell| source[start + cell.rich.pieces[0].src.start..].chars().next();
     assert_eq!((at(&rows[0][0]), at(&rows[1][0])), (Some('a'), Some('b')));
 }
 
@@ -99,7 +99,7 @@ fn places_hold_for_any_mix_of_marks() {
         let Kind::Table { rows, .. } = &blocks[0].kind else { continue };
         for cell in rows.iter().flatten() {
             let (mut text, mut src) = (0, cell.src.start);
-            for piece in &cell.pieces {
+            for piece in &cell.rich.pieces {
                 assert_eq!(piece.text.start, text, "{source:?} {cell:?}");
                 assert!(piece.src.start >= src && piece.src.end <= cell.src.end, "{source:?} {cell:?}");
                 assert!(!piece.text.is_empty() && !piece.src.is_empty(), "{source:?} {cell:?}");
@@ -341,8 +341,8 @@ fn steps_of_several_letters_stay_whole() {
     let Kind::Table { rows, .. } = &blocks[0].kind else { panic!() };
     let cell = &rows[0][0];
     let len = cell.rich.text.len();
-    assert!(len > 3 && !cell.pieces[0].exact, "{cell:?}");
-    assert_eq!((cell.snap(3, true), cell.snap(3, false), cell.snap(0, false), cell.snap(len, true)), (len, 0, 0, len));
+    assert!(len > 3 && !cell.rich.pieces[0].exact, "{cell:?}");
+    assert_eq!((cell.rich.snap(3, true), cell.rich.snap(3, false), cell.rich.snap(0, false), cell.rich.snap(len, true)), (len, 0, 0, len));
     for range in [0..3, 3..len, 3..6, 0..len] {
         let (_, grid) = grid_after(source, 0, 0, |target| target.delete(range.clone()));
         assert_eq!(grid, [["", "z"]], "{range:?}");

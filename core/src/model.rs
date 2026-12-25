@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::edit::list_marker;
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd,
 };
@@ -58,9 +59,25 @@ pub struct Rich {
     pub text: String,
     pub spans: Vec<Span>,
     pub images: Vec<Image>,
+    /// These cover the text without gaps. In the source, the marks are between them. Text from
+    /// HTML blocks has none.
+    pub pieces: Vec<Piece>,
 }
 
-/// Which source a part of a cell's text came from, in bytes from the start of the block.
+impl Rich {
+    /// Some pieces are a single step however many letters they show. Moves a place inside one of
+    /// those to its end, or to its start.
+    pub fn snap(&self, offset: usize, forward: bool) -> usize {
+        let inside = |piece: &&Piece| !piece.exact && piece.text.start < offset && offset < piece.text.end;
+        match self.pieces.iter().find(inside) {
+            Some(piece) if forward => piece.text.end,
+            Some(piece) => piece.text.start,
+            None => offset,
+        }
+    }
+}
+
+/// Which source a part of the text came from, in bytes from the start of the block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
     pub text: Range<usize>,
@@ -77,21 +94,6 @@ pub struct Cell {
     pub src: Range<usize>,
     /// The row ends before this cell; `src` is then the end of the row.
     pub missing: bool,
-    /// These cover the text without gaps. In the source, the marks are between them.
-    pub pieces: Vec<Piece>,
-}
-
-impl Cell {
-    /// Some pieces are a single step however many letters they show. Moves a place inside one of
-    /// those to its end, or to its start.
-    pub fn snap(&self, offset: usize, forward: bool) -> usize {
-        let inside = |piece: &&Piece| !piece.exact && piece.text.start < offset && offset < piece.text.end;
-        match self.pieces.iter().find(inside) {
-            Some(piece) if forward => piece.text.end,
-            Some(piece) => piece.text.start,
-            None => offset,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +230,101 @@ pub fn parse_with(source: &str, syntax: Syntax) -> Document {
     Document { blocks: builder.blocks, words }
 }
 
+/// Takes the place of what is about to be typed. It can't be seen, and markdown knows it as a letter.
+const PLACEHOLDER: char = '\u{2060}';
+
+/// Markdown has no empty paragraphs, and takes a `#` or `-` for a heading or a list before anything
+/// follows it. If the line with the caret is one of those, returns where a letter would make it
+/// what it is about to be.
+pub fn open_place(source: &str, caret: usize) -> Option<usize> {
+    let start = source.get(..caret)?.rfind(['\n', '\r']).map_or(0, |at| at + 1);
+    let end = source[caret..].find(['\n', '\r']).map_or(source.len(), |at| at + caret);
+    let line = &source[start..end];
+    let mut at = 0;
+    loop {
+        let rest = &line[at..];
+        let blank = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        let rest = &rest[blank..];
+        if rest == ">" {
+            return Some(start + at + blank);
+        }
+        let note = rest.strip_prefix("[^").and_then(|rest| rest.find("]:")).map(|end| end + 4);
+        let len = match list_marker(rest) {
+            _ if rest.starts_with('>') => 1,
+            Some((_, len)) => len,
+            None => note.unwrap_or(0),
+        };
+        if len == 0 {
+            let hashes = rest.len() - rest.trim_start_matches('#').len();
+            let (first, only) = (rest.chars().next(), rest.trim_end());
+            let digits = only.len() - only.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let is_half = match first {
+                None => return Some(end),
+                Some('#') if hashes <= 6 && only.len() == hashes && rest.len() > hashes => return Some(end),
+                Some('#') => hashes <= 6 && only.len() == hashes,
+                Some('+') => only == "+",
+                Some(mark @ ('-' | '*' | '_')) => only.trim_start_matches(mark).is_empty() && only != "_" && only != "__",
+                _ => (1..=9).contains(&digits) && matches!(&only[digits..], "." | ")"),
+            };
+            return is_half.then_some(start + at + blank);
+        }
+        at += blank + len;
+    }
+}
+
+/// As `parse_with`, but shows the line at `open`, from `open_place`, as what it is about to be.
+pub fn parse_open(source: &str, syntax: Syntax, open: Option<usize>) -> Document {
+    let Some(open) = open.filter(|at| source.is_char_boundary(*at)) else { return parse_with(source, syntax) };
+    let mut changed = String::with_capacity(source.len() + PLACEHOLDER.len_utf8());
+    changed.push_str(&source[..open]);
+    changed.push(PLACEHOLDER);
+    changed.push_str(&source[open..]);
+    let mut doc = parse_with(&changed, syntax);
+    let len = PLACEHOLDER.len_utf8();
+    let moved = |at: usize| if at > open { (at - len).max(open) } else { at };
+    let mut is_shown = false;
+    for block in doc.blocks.iter_mut().rev() {
+        if block.src.end <= open {
+            break;
+        }
+        let src = block.src.clone();
+        block.src = moved(src.start)..moved(src.end);
+        if src.start > open {
+            continue;
+        }
+        let (Kind::Paragraph(rich) | Kind::Heading { text: rich, .. }) = &mut block.kind else { break };
+        is_shown = rich.without(PLACEHOLDER, |at| moved(at + src.start) - block.src.start);
+    }
+    // Inside code, for example, an empty line is just that.
+    if is_shown { doc } else { parse_with(source, syntax) }
+}
+
+impl Rich {
+    /// Takes a letter out. `moved` gives the new places in the source.
+    fn without(&mut self, letter: char, moved: impl Fn(usize) -> usize) -> bool {
+        if self.pieces.is_empty() {
+            return false;
+        }
+        let Some(found) = self.text.find(letter) else { return false };
+        let len = letter.len_utf8();
+        self.text.replace_range(found..found + len, "");
+        let shift = |at: usize| if at > found { (at - len).max(found) } else { at };
+        for span in &mut self.spans {
+            span.range = shift(span.range.start)..shift(span.range.end);
+        }
+        self.spans.retain(|span| !span.range.is_empty());
+        for image in &mut self.images {
+            image.at = shift(image.at);
+        }
+        for piece in &mut self.pieces {
+            piece.text = shift(piece.text.start)..shift(piece.text.end);
+            piece.src = moved(piece.src.start)..moved(piece.src.end);
+        }
+        self.pieces.retain(|piece| !piece.text.is_empty());
+        true
+    }
+}
+
 /// The text block being collected.
 struct Leaf {
     start: usize,
@@ -236,8 +333,8 @@ struct Leaf {
     tight: bool,
     /// Where `==`, `^` and `~` are in the text.
     marks: Vec<(usize, char)>,
-    /// Only filled for cells.
-    pieces: Vec<Piece>,
+    /// Where its block starts, if the places of its text are recorded.
+    base: Option<usize>,
 }
 
 #[derive(Default)]
@@ -307,8 +404,8 @@ impl Builder<'_> {
                 self.links.pop();
                 self.toggle(Style::SUP, false);
             }
-            Event::SoftBreak => self.push(" "),
-            Event::HardBreak => self.push("\n"),
+            Event::SoftBreak => self.line_break(" "),
+            Event::HardBreak => self.line_break("\n"),
             Event::Rule => {
                 self.close_implicit();
                 self.emit(range, Kind::Rule, false);
@@ -323,9 +420,15 @@ impl Builder<'_> {
 
     fn start(&mut self, tag: Tag, range: Range<usize>) {
         match tag {
-            Tag::Emphasis => return self.toggle(Style::ITALIC, true),
-            Tag::Strong => return self.toggle(Style::BOLD, true),
-            Tag::Strikethrough => return self.toggle(self.tilde_style(&range), true),
+            Tag::Emphasis | Tag::Strong | Tag::Strikethrough => {
+                self.open_leaf(&range);
+                let style = match tag {
+                    Tag::Emphasis => Style::ITALIC,
+                    Tag::Strong => Style::BOLD,
+                    _ => self.tilde_style(&range),
+                };
+                return self.toggle(style, true);
+            }
             Tag::Link { dest_url, .. } => {
                 self.open_leaf(&range);
                 return self.links.push(dest_url.as_ref().into());
@@ -347,6 +450,9 @@ impl Builder<'_> {
             Tag::Paragraph | Tag::Heading { .. } => self.new_leaf(&range, false),
             Tag::TableCell => {
                 self.new_leaf(&range, false);
+                if let (Some(leaf), Some(table)) = (&mut self.leaf, &self.table) {
+                    leaf.base = Some(table.start);
+                }
                 self.cell = range;
             }
             Tag::BlockQuote(kind) => {
@@ -463,7 +569,7 @@ impl Builder<'_> {
                     let missing = self.cell.start >= end;
                     let src = if missing { end..end } else { self.cell.clone() };
                     let src = src.start - start..src.end - start;
-                    row.push(Cell { rich: leaf.rich, src, missing, pieces: leaf.pieces });
+                    row.push(Cell { rich: leaf.rich, src, missing });
                 }
             }
             TagEnd::Table => {
@@ -478,13 +584,16 @@ impl Builder<'_> {
 
     fn new_leaf(&mut self, range: &Range<usize>, tight: bool) {
         let rich = Rich::default();
-        self.leaf = Some(Leaf { start: range.start, end: range.end, rich, tight, marks: Vec::new(), pieces: Vec::new() });
+        let base = Some(range.start);
+        self.leaf = Some(Leaf { start: range.start, end: range.end, rich, tight, marks: Vec::new(), base });
     }
 
     /// Text can arrive without a paragraph around it: that is how tight lists look.
     fn open_leaf(&mut self, range: &Range<usize>) {
         if self.leaf.is_none() {
-            self.new_leaf(range, true);
+            // The parser leaves out the backslash of an escaped letter.
+            let escaped = self.source[..range.start].ends_with('\\');
+            self.new_leaf(&(range.start - escaped as usize..range.end), true);
         }
     }
 
@@ -499,7 +608,7 @@ impl Builder<'_> {
         // HTML tags may be left open; they must not leak into the next block.
         self.styles = [0; 7];
         self.links.clear();
-        apply_marks(&mut leaf.rich, &leaf.marks, &mut leaf.pieces);
+        apply_marks(&mut leaf.rich, &leaf.marks);
         if self.syntax.links {
             link_bare_urls(&mut leaf.rich);
         }
@@ -607,9 +716,7 @@ impl Builder<'_> {
         let Some(Leaf { rich, .. }) = &mut self.leaf else { return };
         let start = rich.text.len();
         rich.text.push_str(text);
-        if self.table.is_some() {
-            self.record(start, text);
-        }
+        self.record(start, text);
         let Some(Leaf { rich, .. }) = &mut self.leaf else { return };
         if text.is_empty() || (style == 0 && link.is_none()) {
             return;
@@ -626,18 +733,30 @@ impl Builder<'_> {
         }
     }
 
+    /// The marks of quotes and the spaces at the start of the next line belong to the break.
+    fn line_break(&mut self, text: &str) {
+        let rest = &self.source[self.at.end..];
+        self.at.end += rest.len() - rest.trim_start_matches([' ', '\t', '>']).len();
+        self.push(text);
+    }
+
     /// Remembers where the text that starts at `start` came from.
     fn record(&mut self, start: usize, text: &str) {
-        let (Some(leaf), Some(table)) = (&mut self.leaf, &self.table) else { return };
-        let covered = leaf.pieces.last().map_or(0, |last| last.src.end + table.start);
+        let Some(Leaf { rich: Rich { pieces, .. }, base: Some(base), .. }) = &mut self.leaf else { return };
+        let base = *base;
+        let covered = pieces.last().map_or(0, |last| last.src.end + base);
         let mut add = |text: Range<usize>, src: Range<usize>, exact: bool| {
-            let (text, src) = (start + text.start..start + text.end, src.start - table.start..src.end - table.start);
-            match leaf.pieces.last_mut() {
+            let (text, src) = (start + text.start..start + text.end, src.start - base..src.end - base);
+            // What looked like the mark of a quote after a line break can be text.
+            if let Some(last) = pieces.last_mut() {
+                last.src.end = last.src.end.min(src.start.max(last.src.start + 1));
+            }
+            match pieces.last_mut() {
                 _ if text.is_empty() || src.is_empty() => {}
                 Some(last) if exact && last.exact && last.src.end == src.start => {
                     (last.text.end, last.src.end) = (text.end, src.end);
                 }
-                _ => leaf.pieces.push(Piece { text, src, exact }),
+                _ => pieces.push(Piece { text, src, exact }),
             }
         };
         let source = &self.source[self.at.clone()];
@@ -653,21 +772,20 @@ impl Builder<'_> {
             }
             return add(from..text.len(), self.at.start + from..self.at.end, true);
         }
-        // Code and formulas: the same between their marks, except for `\|`.
+        // Code and formulas: the same between their marks, except for `\|` in cells and for line breaks.
+        let in_cell = self.table.is_some();
         let mark = source.chars().next().filter(|c| matches!(c, '`' | '$'));
         let len = mark.map_or(0, |mark| source.chars().take_while(|c| *c == mark).count());
         let inner = source.get(len..source.len() - len.min(source.len())).unwrap_or_default();
         let spaced = inner.strip_prefix(' ').and_then(|inner| inner.strip_suffix(' '));
         for (inner, skip) in [(inner, len), (spaced.unwrap_or_default(), len + 1)] {
-            if len > 0 && inner.replace("\\|", "|") == text {
-                let (mut at, mut from) = (0, self.at.start + skip);
-                for (index, part) in inner.split("\\|").enumerate() {
-                    if index > 0 {
-                        add(at..at + 1, from..from + 2, false);
-                        (at, from) = (at + 1, from + 2);
-                    }
-                    add(at..at + part.len(), from..from + part.len(), true);
-                    (at, from) = (at + part.len(), from + part.len());
+            let parts = if len > 0 { code_parts(inner, in_cell) } else { Vec::new() };
+            if !parts.is_empty() && parts.iter().map(|(_, shown, _)| *shown).collect::<String>() == text {
+                let mut at = 0;
+                for (src, shown, exact) in parts {
+                    let from = self.at.start + skip;
+                    add(at..at + shown.len(), from + src.start..from + src.end, exact);
+                    at += shown.len();
                 }
                 return;
             }
@@ -700,6 +818,9 @@ impl Builder<'_> {
     /// Shows the readable part of an HTML block: its text, images and links.
     fn html_block(&mut self, html: &str, src: Range<usize>) {
         self.new_leaf(&src, false);
+        if let Some(leaf) = &mut self.leaf {
+            leaf.base = None;
+        }
         let mut rest = html;
         while !rest.is_empty() {
             let Some(open) = rest.find('<') else {
@@ -778,11 +899,10 @@ impl Builder<'_> {
                 if let Some(leaf) = &mut self.leaf {
                     trim_end(&mut leaf.rich);
                     let start = leaf.rich.text.len();
-                    leaf.pieces.retain_mut(|piece| {
-                        if piece.exact {
-                            let cut = piece.text.end.saturating_sub(start).min(piece.text.len());
-                            (piece.text.end, piece.src.end) = (piece.text.end - cut, piece.src.end - cut);
-                        }
+                    leaf.rich.pieces.retain_mut(|piece| {
+                        let cut = piece.text.end.saturating_sub(start).min(piece.text.len());
+                        piece.text.end -= cut;
+                        piece.src.end -= if piece.exact { cut } else { 0 };
                         piece.text.start < start && !piece.text.is_empty()
                     });
                     if start > 0 {
@@ -796,6 +916,35 @@ impl Builder<'_> {
         };
         self.toggle(style, opening);
     }
+}
+
+/// The parts of a piece of code: where they are, what they show, and whether that is the same.
+fn code_parts(code: &str, in_cell: bool) -> Vec<(Range<usize>, &str, bool)> {
+    let mut parts = Vec::new();
+    let mut at = 0;
+    while at < code.len() {
+        let rest = &code[at..];
+        let next = rest.find(|c| matches!(c, '\r' | '\n') || (in_cell && c == '|')).unwrap_or(rest.len());
+        let escaped = rest[..next].ends_with('\\') && rest[next..].starts_with('|');
+        let plain = next - escaped as usize;
+        if plain > 0 {
+            parts.push((at..at + plain, &rest[..plain], true));
+        }
+        at += plain;
+        if next < rest.len() {
+            let from = &code[at..];
+            let (len, shown) = if in_cell {
+                (1 + escaped as usize, "|")
+            } else {
+                let line = from.strip_prefix('\r').unwrap_or(from);
+                let line = line.strip_prefix('\n').unwrap_or(line);
+                (from.len() - line.trim_start_matches([' ', '\t', '>']).len(), " ")
+            };
+            parts.push((at..at + len, shown, false));
+            at += len;
+        }
+    }
+    parts
 }
 
 fn trim_end(rich: &mut Rich) {
@@ -888,7 +1037,7 @@ fn in_address(source: &str, part: &Range<usize>) -> bool {
 }
 
 /// Styles what is between two of the same marks, and removes those.
-fn apply_marks(rich: &mut Rich, marks: &[(usize, char)], pieces: &mut Vec<Piece>) {
+fn apply_marks(rich: &mut Rich, marks: &[(usize, char)]) {
     let mut pairs = Vec::new();
     for (mark, len, style) in [('=', 2, Style::MARK), ('^', 1, Style::SUP), ('~', 1, Style::SUB)] {
         let mut open = None;
@@ -935,6 +1084,7 @@ fn apply_marks(rich: &mut Rich, marks: &[(usize, char)], pieces: &mut Vec<Piece>
         image.at = moved(image.at);
     }
     let mut marks = removed.iter().peekable();
+    let pieces = &mut rich.pieces;
     for mut piece in std::mem::take(pieces) {
         while let Some(&(at, len)) = marks.next_if(|(at, _)| *at < piece.text.end) {
             let before = at.saturating_sub(piece.text.start);
