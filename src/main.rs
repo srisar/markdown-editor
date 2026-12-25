@@ -5,10 +5,13 @@ mod clipboard;
 mod commands;
 mod dialog;
 mod files;
+mod font_picker;
 mod images;
+mod link_box;
 mod menu;
 mod sci;
 mod sci_consts;
+mod settings_window;
 mod theme;
 mod viewer;
 

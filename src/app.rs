@@ -7,10 +7,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use mdcore::edit::{self, Enter};
+use mdcore::emoji;
 use mdcore::insert;
 use mdcore::links::{Target, classify};
 use mdcore::model::{Document, parse, unchanged};
-use mdcore::settings::{Settings, Theme as ThemeChoice, View};
+use mdcore::pairs::{self, Typed};
+use mdcore::settings::{Font, Settings, Theme as ThemeChoice, View};
+use mdcore::style::State;
 use mdcore::text::{self, Encoding, Eol};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -32,10 +35,11 @@ use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
 use crate::clipboard::{self, Content};
 use crate::commands as cmd;
-use crate::dialog::{self, Answer};
 use crate::files::{self, Stamp};
+use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::sci::*;
+use crate::settings_window;
 use crate::theme::{self, DARK, LIGHT, Theme, bgr};
 use crate::viewer::{self, Viewer, WM_VIEWER_LINK, WM_VIEWER_SCROLLED, WM_VIEWER_ZOOM};
 
@@ -51,7 +55,8 @@ const SPLITTER: i32 = 6;
 const PICTURES: &str = "images";
 const HEADINGS: [&str; 7] =
     ["Normal text", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6"];
-const LIST_INDENT: isize = 4;
+/// The preview's font unless another is chosen. The editor's depends on what is installed.
+const SANS: &str = "Segoe UI";
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -188,7 +193,7 @@ pub fn run() -> Result<()> {
         let app = Rc::new(App {
             hwnd,
             sci: Sci::new(hwnd, instance)?,
-            viewer: Viewer::new(hwnd, instance, dwrite, mono)?,
+            viewer: Viewer::new(hwnd, instance, dwrite, viewer_fonts(&settings, mono))?,
             config,
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
@@ -235,7 +240,7 @@ pub fn run() -> Result<()> {
                 app.dropped(HDROP(message.wParam.0 as _));
                 continue;
             }
-            if TranslateAcceleratorW(hwnd, accelerators, &message) != 0 || app.key_pressed(&message) {
+            if TranslateAcceleratorW(hwnd, accelerators, &message) != 0 || app.key_pressed(&message) || app.typed(&message) {
                 continue;
             }
             let _ = TranslateMessage(&message);
@@ -257,7 +262,7 @@ impl App {
                 DragAcceptFiles(window, true);
             }
         }
-        self.sci.send(SCI_SETEOLMODE, SC_EOL_CRLF as usize, 0);
+        self.sci.send(SCI_SETEOLMODE, eol_mode(self.settings.borrow().new_eol) as usize, 0);
         self.apply_look();
         self.apply_editor_options();
         if let Some(file) = file {
@@ -366,21 +371,16 @@ impl App {
     // ---- Appearance
 
     fn apply_look(&self) {
-        let (dark, zoom) = {
-            let settings = self.settings.borrow();
-            let dark = match settings.theme {
-                ThemeChoice::System => theme::system_is_dark(),
-                ThemeChoice::Light => false,
-                ThemeChoice::Dark => true,
-            };
-            (dark, settings.zoom)
+        let dark = match self.settings.borrow().theme {
+            ThemeChoice::System => theme::system_is_dark(),
+            ThemeChoice::Light => false,
+            ThemeChoice::Dark => true,
         };
         let theme = if dark { &DARK } else { &LIGHT };
         self.theme.set(theme);
-        self.sci.set_theme(theme, self.mono);
-        self.sci.send(SCI_SETZOOM, zoom as usize, 0);
-        self.viewer.set_look(theme, (11 + zoom) as f32 / 11.0);
-        self.size_margins();
+        let Font { name, size } = self.settings.borrow().editor_font.clone();
+        self.sci.set_look(theme, if name.is_empty() { self.mono } else { &name }, size);
+        self.apply_zoom();
         unsafe {
             let value = windows::core::BOOL::from(dark);
             let _ = DwmSetWindowAttribute(
@@ -398,14 +398,27 @@ impl App {
     fn apply_editor_options(&self) {
         let wrap = if self.settings.borrow().wrap { SC_WRAP_WORD } else { SC_WRAP_NONE };
         self.sci.send(SCI_SETWRAPMODE, wrap as usize, 0);
+        let (indent, typewriter) = {
+            let settings = self.settings.borrow();
+            (settings.indent, settings.typewriter)
+        };
+        self.sci.send(SCI_SETTABWIDTH, indent as usize, 0);
+        let policy = if typewriter { CARET_STRICT | CARET_EVEN } else { CARET_EVEN };
+        self.sci.send(SCI_SETYCARETPOLICY, policy as usize, 0);
+        // The last line can only be in the middle if there may be nothing below it.
+        self.sci.send(SCI_SETENDATLASTLINE, !typewriter as usize, 0);
         self.size_margins();
     }
 
     fn size_margins(&self) {
         let numbers = self.settings.borrow().line_numbers;
-        let digits = self.sci.send(SCI_GETLINECOUNT, 0, 0).max(100).ilog10() as i32 + 1;
-        let zoom = self.settings.borrow().zoom;
-        let width = if numbers { self.scale((digits * 9 + 10) * (11 + zoom) / 11) } else { 0 };
+        let digits = self.sci.send(SCI_GETLINECOUNT, 0, 0).max(100).ilog10() as usize + 1;
+        let width = if numbers {
+            let text = self.sci.send_str(SCI_TEXTWIDTH, STYLE_LINENUMBER as usize, &"9".repeat(digits));
+            text as i32 + self.scale(10)
+        } else {
+            0
+        };
         self.sci.send(SCI_SETMARGINWIDTHN, 0, width as isize);
         let side = self.scale(if numbers { 8 } else { 18 }) as isize;
         self.sci.send(SCI_SETMARGINLEFT, 0, side);
@@ -417,10 +430,57 @@ impl App {
             let mut settings = self.settings.borrow_mut();
             settings.zoom = change.map_or(0, |change| (settings.zoom + change).clamp(-6, 30));
         }
+        self.apply_zoom();
+        self.sync_viewer();
+        self.update_status();
+    }
+
+    fn apply_zoom(&self) {
         let zoom = self.settings.borrow().zoom;
         self.sci.send(SCI_SETZOOM, zoom as usize, 0);
-        self.viewer.set_look(self.theme.get(), (11 + zoom) as f32 / 11.0);
+        let fonts = viewer_fonts(&self.settings.borrow(), self.mono);
+        self.viewer.set_look(self.theme.get(), fonts, self.zoom_factor());
         self.size_margins();
+    }
+
+    /// Zooming adds points to the editor's text; the preview grows by the same factor.
+    fn zoom_factor(&self) -> f32 {
+        let settings = self.settings.borrow();
+        let size = settings.editor_font.size;
+        (size + settings.zoom).max(2) as f32 / size as f32
+    }
+
+    fn show_settings(&self) {
+        let shown = viewer::font_families().and_then(|families| {
+            let settings = self.settings.borrow().clone();
+            let defaults = [self.mono, SANS, self.mono];
+            settings_window::show(self.hwnd, self.menu_look(), &settings, &families, defaults, &|settings| {
+                self.apply_settings(settings);
+            })
+        });
+        self.focus_document();
+        match shown {
+            Ok(()) => self.save_settings(),
+            Err(error) => self.notify(&format!("Can't show the settings: {error}")),
+        }
+    }
+
+    fn apply_settings(&self, settings: &Settings) {
+        let before = self.settings.replace(settings.clone());
+        let fonts = |settings: &Settings| {
+            [&settings.editor_font, &settings.preview_font, &settings.code_font].map(Font::clone)
+        };
+        if fonts(&before) != fonts(settings) {
+            self.apply_look();
+        }
+        self.apply_editor_options();
+        if before.typewriter != settings.typewriter {
+            self.sci.send(SCI_SCROLLCARET, 0, 0);
+        }
+        // Text without a line break yet has no line endings of its own to keep.
+        if self.sci.send(SCI_GETLINECOUNT, 0, 0) == 1 {
+            self.sci.send(SCI_SETEOLMODE, eol_mode(settings.new_eol) as usize, 0);
+        }
         self.sync_viewer();
         self.update_status();
     }
@@ -468,7 +528,7 @@ impl App {
         let eol = ["CRLF", "CR", "LF"][self.sci.send(SCI_GETEOLMODE, 0, 0) as usize % 3];
         let words = self.words.get();
         let plural = if words == 1 { "" } else { "s" };
-        let zoom = (11 + self.settings.borrow().zoom) * 100 / 11;
+        let zoom = (self.zoom_factor() * 100.0) as i32;
         let status =
             format!("Ln {line}, Col {column}     {words} word{plural}     {zoom}%     {eol}     {encoding}");
         if *self.status.borrow() != status {
@@ -746,11 +806,7 @@ impl App {
     }
 
     fn show_text(&self, content: &str, encoding: Encoding, path: Option<&Path>) {
-        let eol = match text::detect_eol(content).unwrap_or(Eol::CrLf) {
-            Eol::CrLf => SC_EOL_CRLF,
-            Eol::Lf => SC_EOL_LF,
-            Eol::Cr => SC_EOL_CR,
-        };
+        let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.sci.load(content);
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
         self.encoding.set(encoding);
@@ -953,7 +1009,15 @@ impl App {
         if paste && !down(VK_MENU) {
             return self.paste_files_or_picture();
         }
+        if self.sci.send(SCI_AUTOCACTIVE, 0, 0) != 0 {
+            return false;
+        }
         let selection = self.sci.selection();
+        let (copy, cut) = (key == VK_C || key == VK_INSERT, key == VK_X);
+        if (copy || cut) && down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU) && selection.is_empty() {
+            self.copy(cut);
+            return true;
+        }
         if down(VK_CONTROL) || down(VK_MENU) || !selection.is_empty() || self.sci.send(SCI_GETSELECTIONS, 0, 0) != 1 {
             return false;
         }
@@ -962,7 +1026,10 @@ impl App {
         let range = self.sci.line_range(line);
         let before = self.sci.text_in(range.start..caret);
         let after = self.sci.text_in(caret..range.end);
-        match VIRTUAL_KEY(message.wParam.0 as u16) {
+        match key {
+            VK_BACK if pairs::erases_pair(&before, &after, self.pairs(line)) => {
+                self.change(caret - 1..caret + 1, "", caret - 1..caret - 1);
+            }
             VK_RETURN if !down(VK_SHIFT) => match edit::enter(&before, &after) {
                 Enter::Plain => return false,
                 Enter::Continue(prefix) => {
@@ -979,7 +1046,8 @@ impl App {
                 if !is_item {
                     return false;
                 }
-                let step = if down(VK_SHIFT) { -LIST_INDENT } else { LIST_INDENT };
+                let indent = self.settings.borrow().indent as isize;
+                let step = if down(VK_SHIFT) { -indent } else { indent };
                 let indent = (self.sci.send(SCI_GETLINEINDENTATION, line, 0) + step).max(0);
                 let from_end = range.end - caret;
                 self.sci.send(SCI_SETLINEINDENTATION, line, indent);
@@ -989,6 +1057,98 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// Handles characters that close themselves or finish an emoji's name. Returns true if it did.
+    fn typed(&self, message: &MSG) -> bool {
+        if message.message != WM_CHAR || message.hwnd != self.sci.hwnd {
+            return false;
+        }
+        let Some(c) = char::from_u32(message.wParam.0 as u32).filter(char::is_ascii_punctuation) else {
+            return false;
+        };
+        let asks = |question| self.sci.send(question, 0, 0);
+        if asks(SCI_GETSELECTIONS) != 1 || asks(SCI_GETOVERTYPE) != 0 {
+            return false;
+        }
+        let std::ops::Range { start, end } = self.sci.selection();
+        let line = self.sci.line_at(start);
+        let before = self.sci.text_in(self.sci.line_range(line).start..start);
+        if c == ':'
+            && start == end
+            && self.suggests_emoji(line)
+            && let Some(name) = emoji::query(&before)
+            && let Some(found) = emoji::find(name)
+        {
+            self.insert_emoji(start - name.len() - 1, found);
+            return true;
+        }
+        let selected = self.sci.text_in(start..end);
+        let after = self.sci.text_in(end..self.sci.line_range(self.sci.line_at(end)).end);
+        match pairs::typed(c, &before, &selected, &after, self.pairs(line)) {
+            Typed::Plain => return false,
+            Typed::Skip => self.sci.select(start + 1..start + 1),
+            Typed::Pair(close) => self.change(start..end, &format!("{c}{close}"), start + 1..start + 1),
+            Typed::Surround(open, close) => {
+                self.change(start..end, &format!("{open}{selected}{close}"), start + 1..end + 1);
+            }
+        }
+        true
+    }
+
+    /// Whether a line is inside a code block, front matter or a comment.
+    fn is_special(&self, line: usize) -> bool {
+        line > 0 && self.sci.send(SCI_GETLINESTATE, line - 1, 0) as i32 != State::NORMAL.0
+    }
+
+    /// Which characters close themselves on this line.
+    fn pairs(&self, line: usize) -> pairs::On {
+        let settings = self.settings.borrow();
+        pairs::On {
+            brackets: settings.close_brackets,
+            marks: settings.close_marks && !self.is_special(line),
+        }
+    }
+
+    fn suggests_emoji(&self, line: usize) -> bool {
+        self.settings.borrow().emoji && !self.is_special(line)
+    }
+
+    /// Lists the emoji whose names start with what is before the caret.
+    fn suggest_emoji(&self) {
+        let caret = self.sci.selection().end;
+        let line = self.sci.line_at(caret);
+        if self.suggests_emoji(line) && self.sci.send(SCI_GETSELECTIONS, 0, 0) == 1 {
+            // Names are short, so there is no need to read a long line.
+            let start = self.sci.line_range(line).start.max(caret.saturating_sub(64));
+            let before = self.sci.text_in(start..caret);
+            if let Some(name) = emoji::query(&before) {
+                let list: Vec<_> = emoji::suggestions(name).map(|(name, emoji)| format!("{name} {emoji}")).collect();
+                if !list.is_empty() {
+                    self.sci.send_str(SCI_AUTOCSHOW, name.len(), &list.join("\n"));
+                    return;
+                }
+            }
+        }
+        self.sci.send(SCI_AUTOCCANCEL, 0, 0);
+    }
+
+    /// Replaces an emoji's name, which starts at `start` with its colon and ends at the caret.
+    fn insert_emoji(&self, start: usize, emoji: &str) {
+        self.sci.send(SCI_AUTOCCANCEL, 0, 0);
+        let end = start + emoji.len();
+        self.change(start..self.sci.selection().end, emoji, end..end);
+    }
+
+    /// Copies or cuts the selection, or the whole line if that is what the user wants.
+    fn copy(&self, cut: bool) {
+        let message = match (self.settings.borrow().copy_line, cut) {
+            (true, true) => SCI_CUTALLOWLINE,
+            (true, false) => SCI_COPYALLOWLINE,
+            (false, true) => SCI_CUT,
+            (false, false) => SCI_COPY,
+        };
+        self.sci.send(message, 0, 0);
     }
 
     fn change(&self, range: std::ops::Range<usize>, text: &str, select: std::ops::Range<usize>) {
@@ -1058,7 +1218,7 @@ impl App {
                 (selection, label, address, String::new())
             }
         };
-        let answer = dialog::ask_link(self.hwnd, self.menu_look(), &label, &address, editing);
+        let answer = link_box::ask(self.hwnd, self.menu_look(), &label, &address, editing);
         self.focus_document();
         let text = match answer {
             Ok(Some(Answer::Set { label, address })) => insert::write_link(&label, &address, &rest),
@@ -1283,7 +1443,7 @@ impl App {
     fn menu_look(&self) -> menu::Look {
         let fonts = self.fonts.borrow();
         let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
-        menu::Look { theme: self.theme.get(), text: fonts.text, icons: fonts.icons, dpi }
+        menu::Look { theme: self.theme.get(), text: fonts.text, icons: fonts.icons, small_icons: fonts.small_icons, dpi }
     }
 
     fn add_headings(&self, menu: &mut Menu) {
@@ -1311,6 +1471,8 @@ impl App {
                 menu.separator();
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
+                menu.separator();
+                menu.item(cmd::SETTINGS, "Settings…\tCtrl+,", true, false);
                 menu.separator();
                 menu.item(cmd::EXIT, "Exit\tAlt+F4", true, false);
             }
@@ -1396,12 +1558,13 @@ impl App {
             cmd::SAVE_AS => {
                 self.save_as();
             }
+            cmd::SETTINGS => self.show_settings(),
             cmd::EXIT => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
             cmd::COPY if in_viewer => clipboard::copy(self.hwnd, &self.viewer.selected_text()),
             cmd::SELECT_ALL if in_viewer => self.viewer.select_all(),
-            cmd::COPY => send(SCI_COPY),
+            cmd::COPY => self.copy(false),
             cmd::SELECT_ALL => send(SCI_SELECTALL),
             cmd::FIND => self.show_find(false),
             cmd::REPLACE => self.show_find(true),
@@ -1447,7 +1610,7 @@ impl App {
             _ if self.view() == View::Preview => {}
             cmd::UNDO => send(SCI_UNDO),
             cmd::REDO => send(SCI_REDO),
-            cmd::CUT => send(SCI_CUT),
+            cmd::CUT => self.copy(true),
             cmd::PASTE => {
                 if !self.paste_files_or_picture() {
                     send(SCI_PASTE);
@@ -1478,6 +1641,14 @@ impl App {
                 self.text_changed();
                 if notification.lines_added != 0 {
                     self.size_margins();
+                }
+            }
+            SCN_CHARADDED | SCN_AUTOCCHARDELETED => self.suggest_emoji(),
+            SCN_AUTOCSELECTION => {
+                // The text is "name emoji"; `position` is where the name starts.
+                let text = unsafe { std::ffi::CStr::from_ptr(notification.text.cast()) }.to_string_lossy();
+                if let Some((_, found)) = text.split_once(' ') {
+                    self.insert_emoji(notification.position as usize - 1, found);
                 }
             }
             SCN_SAVEPOINTREACHED | SCN_SAVEPOINTLEFT => self.update_title(),
@@ -1678,6 +1849,27 @@ impl App {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
+    }
+}
+
+fn eol_mode(eol: Eol) -> u32 {
+    match eol {
+        Eol::CrLf => SC_EOL_CRLF,
+        Eol::Lf => SC_EOL_LF,
+        Eol::Cr => SC_EOL_CR,
+    }
+}
+
+fn viewer_fonts(settings: &Settings, mono: &str) -> viewer::Fonts {
+    let name = |font: &Font, default: &str| HSTRING::from(if font.name.is_empty() { default } else { &font.name });
+    // Points to pixels, whole ones for sharp text.
+    let pixels = |font: &Font| (font.size as f32 * 96.0 / 72.0).round();
+    let (text, code) = (&settings.preview_font, &settings.code_font);
+    viewer::Fonts {
+        text: name(text, SANS),
+        text_size: pixels(text),
+        code: name(code, mono),
+        code_size: pixels(code),
     }
 }
 

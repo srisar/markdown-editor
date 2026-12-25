@@ -41,12 +41,26 @@ pub struct Look {
     pub theme: &'static Theme,
     pub text: HFONT,
     pub icons: HFONT,
+    pub small_icons: HFONT,
     pub dpi: i32,
 }
 
 impl Look {
     pub fn scale(&self, size: i32) -> i32 {
         size * self.dpi / 96
+    }
+
+    /// The height of a line of text, in pixels.
+    pub fn text_height(&self) -> i32 {
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let before = SelectObject(dc, self.text.into());
+            let mut metrics = TEXTMETRICW::default();
+            let _ = GetTextMetricsW(dc, &mut metrics);
+            SelectObject(dc, before);
+            let _ = DeleteDC(dc);
+            metrics.tmHeight
+        }
     }
 
     /// Calls `body` with the font for a menu label.
@@ -267,7 +281,7 @@ unsafe fn frame(window: HWND, theme: &Theme) {
 }
 
 /// Rounds a window's corners. Returns false on Windows 10, which can't.
-unsafe fn round(window: HWND) -> bool {
+pub unsafe fn round(window: HWND) -> bool {
     let corners = DWMWCP_ROUNDSMALL;
     let size = size_of_val(&corners) as u32;
     unsafe {

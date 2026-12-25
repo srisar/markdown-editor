@@ -37,7 +37,9 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 
 - `core/`: everything that doesn't need a window: parsing, editing rules, encodings, links, settings.
 - `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus.
-  `src/dialog.rs`: the link box. `src/clipboard.rs`: copying and pasting.
+  `src/clipboard.rs`: copying and pasting.
+- `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
+  `src/settings_window.rs`. `src/font_picker.rs`: the searchable list of fonts.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.
 - `vendor/`: Scintilla's source code.
 

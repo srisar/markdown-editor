@@ -1,4 +1,5 @@
 //! User settings, stored as `key=value` lines.
+use crate::text::Eol;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -15,6 +16,20 @@ pub enum Theme {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Font {
+    /// Empty for the program's own choice.
+    pub name: String,
+    /// In points.
+    pub size: i32,
+}
+
+impl Font {
+    fn default(size: i32) -> Font {
+        Font { name: String::new(), size }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub view: View,
     pub theme: Theme,
@@ -27,6 +42,22 @@ pub struct Settings {
     /// Window left, top, width, height.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
+    pub editor_font: Font,
+    pub preview_font: Font,
+    /// For code in the preview.
+    pub code_font: Font,
+    /// Spaces per level.
+    pub indent: i32,
+    /// Line endings for files that have none yet.
+    pub new_eol: Eol,
+    pub close_brackets: bool,
+    pub close_marks: bool,
+    /// Suggest emoji after a colon.
+    pub emoji: bool,
+    /// Copy or cut the whole line when nothing is selected.
+    pub copy_line: bool,
+    /// Keep the line with the caret in the middle.
+    pub typewriter: bool,
     /// Most recent first.
     pub recent: Vec<String>,
 }
@@ -44,6 +75,16 @@ impl Default for Settings {
             split: 0.5,
             window: None,
             maximized: false,
+            editor_font: Font::default(11),
+            preview_font: Font::default(11),
+            code_font: Font::default(10),
+            indent: 4,
+            new_eol: Eol::CrLf,
+            close_brackets: true,
+            close_marks: false,
+            emoji: true,
+            copy_line: false,
+            typewriter: false,
             recent: Vec::new(),
         }
     }
@@ -64,7 +105,21 @@ impl Settings {
                 ("wrap", _) => read_bool(value, &mut s.wrap),
                 ("line_numbers", _) => read_bool(value, &mut s.line_numbers),
                 ("maximized", _) => read_bool(value, &mut s.maximized),
-                ("zoom", _) => s.zoom = value.parse().map_or(s.zoom, |zoom: i32| zoom.clamp(-6, 30)),
+                ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
+                ("preview_font", _) => s.preview_font.name = value.trim().to_string(),
+                ("code_font", _) => s.code_font.name = value.trim().to_string(),
+                ("editor_size", _) => read_number(value, 6, 72, &mut s.editor_font.size),
+                ("preview_size", _) => read_number(value, 6, 72, &mut s.preview_font.size),
+                ("code_size", _) => read_number(value, 6, 72, &mut s.code_font.size),
+                ("indent", _) => read_number(value, 1, 8, &mut s.indent),
+                ("new_eol", "crlf") => s.new_eol = Eol::CrLf,
+                ("new_eol", "lf") => s.new_eol = Eol::Lf,
+                ("close_brackets", _) => read_bool(value, &mut s.close_brackets),
+                ("close_marks", _) => read_bool(value, &mut s.close_marks),
+                ("emoji", _) => read_bool(value, &mut s.emoji),
+                ("copy_line", _) => read_bool(value, &mut s.copy_line),
+                ("typewriter", _) => read_bool(value, &mut s.typewriter),
+                ("zoom", _) => read_number(value, -6, 30, &mut s.zoom),
                 ("split", _) => {
                     if let Some(split) = value.parse().ok().filter(|split: &f32| split.is_finite()) {
                         s.split = split.clamp(0.1, 0.9);
@@ -97,6 +152,21 @@ impl Settings {
             "view={view}\ntheme={theme}\nwrap={}\nline_numbers={}\nzoom={}\nsplit={}\nmaximized={}\n",
             self.wrap as u8, self.line_numbers as u8, self.zoom, self.split, self.maximized as u8,
         );
+        for (key, font) in
+            [("editor", &self.editor_font), ("preview", &self.preview_font), ("code", &self.code_font)]
+        {
+            out += &format!("{key}_font={}\n{key}_size={}\n", font.name, font.size);
+        }
+        out += &format!(
+            "indent={}\nnew_eol={}\nclose_brackets={}\nclose_marks={}\nemoji={}\ncopy_line={}\ntypewriter={}\n",
+            self.indent,
+            if self.new_eol == Eol::Lf { "lf" } else { "crlf" },
+            self.close_brackets as u8,
+            self.close_marks as u8,
+            self.emoji as u8,
+            self.copy_line as u8,
+            self.typewriter as u8,
+        );
         if let Some([left, top, width, height]) = self.window {
             out += &format!("window={left},{top},{width},{height}\n");
         }
@@ -110,6 +180,12 @@ impl Settings {
         self.recent.retain(|other| other.to_lowercase() != path.to_lowercase());
         self.recent.insert(0, path.to_string());
         self.recent.truncate(MAX_RECENT);
+    }
+}
+
+fn read_number(value: &str, least: i32, most: i32, target: &mut i32) {
+    if let Ok(number) = value.parse::<i32>() {
+        *target = number.clamp(least, most);
     }
 }
 

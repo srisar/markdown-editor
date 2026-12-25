@@ -1,9 +1,12 @@
 //! Platform-independent logic: no Windows code lives here.
 pub mod code;
 pub mod edit;
+pub mod emoji;
 pub mod insert;
 pub mod links;
 pub mod model;
+pub mod pairs;
+pub mod search;
 pub mod settings;
 pub mod style;
 pub mod table;
