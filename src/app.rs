@@ -454,7 +454,7 @@ impl App {
         let shown = viewer::font_families().and_then(|families| {
             let settings = self.settings.borrow().clone();
             let defaults = [self.mono, SANS, self.mono];
-            settings_window::show(self.hwnd, self.menu_look(), &settings, families, defaults, &|settings| {
+            settings_window::show(self.hwnd, self.menu_look(), &settings, &families, defaults, &|settings| {
                 self.apply_settings(settings);
             })
         });

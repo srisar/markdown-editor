@@ -27,6 +27,8 @@ pub enum Role {
     Main,
     /// Chooses a page; true for the page that is shown.
     Page(bool),
+    /// Looks like a list, and opens something of its own.
+    Field,
 }
 
 /// What a dialog does.
@@ -160,7 +162,7 @@ impl Dialog {
 
     pub fn text_field(&self, id: i32, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
         let frame = self.area(left, top, width, FIELD);
-        let (pad, line) = (self.look.scale(8), self.text_height());
+        let (pad, line) = (self.look.scale(8), self.look.text_height());
         let top = (frame.top + frame.bottom - line) / 2;
         let inside = RECT { left: frame.left + pad, top, right: frame.right - pad, bottom: top + line };
         let edit = self.child(w!("EDIT"), text, WS_TABSTOP.0 as i32 | ES_AUTOHSCROLL, id, inside)?;
@@ -232,18 +234,6 @@ impl Dialog {
 
     // ---- Drawing
 
-    fn text_height(&self) -> i32 {
-        unsafe {
-            let dc = CreateCompatibleDC(None);
-            let before = SelectObject(dc, self.look.text.into());
-            let mut metrics = TEXTMETRICW::default();
-            let _ = GetTextMetricsW(dc, &mut metrics);
-            SelectObject(dc, before);
-            let _ = DeleteDC(dc);
-            metrics.tmHeight
-        }
-    }
-
     pub fn fill(&self, dc: HDC, area: RECT, colour: u32) {
         unsafe {
             let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
@@ -300,6 +290,9 @@ impl Dialog {
     unsafe fn draw_button(&self, item: &DRAWITEMSTRUCT, role: Role) {
         let theme = self.look.theme;
         let has = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
+        if let Role::Field = role {
+            return self.draw_field(item.hDC, item.rcItem, item.hwndItem, has(ODS_FOCUS));
+        }
         let mut area = item.rcItem;
         let focus = has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT);
         let (behind, fill, border, align) = match role {
@@ -308,7 +301,7 @@ impl Dialog {
                 (theme.bar, fill, fill, DT_LEFT)
             }
             Role::Main => (theme.editor, theme.pressed, theme.border, DT_CENTER),
-            Role::Normal => (theme.editor, theme.bar, theme.border, DT_CENTER),
+            _ => (theme.editor, theme.bar, theme.border, DT_CENTER),
         };
         self.fill(item.hDC, area, behind);
         let fill = if has(ODS_SELECTED) { theme.hover } else { fill };
@@ -363,22 +356,25 @@ impl Dialog {
 
     /// Draws a list's closed field.
     unsafe fn draw_list(&self, list: HWND) {
-        let theme = self.look.theme;
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(list, &mut paint);
             let mut area = RECT::default();
             let _ = GetClientRect(list, &mut area);
-            self.fill(dc, area, theme.editor);
-            let border = if GetFocus() == list { theme.accent } else { theme.border };
-            self.rounded(dc, area, theme.editor, border);
-            area.left += self.look.scale(9);
-            area.right -= self.look.scale(9);
-            self.write(dc, ARROW, area, self.look.small_icons, theme.muted, DT_RIGHT);
-            area.right -= self.look.scale(14);
-            self.write(dc, &Self::text_of(list), area, self.look.text, theme.text, DT_LEFT);
+            self.draw_field(dc, area, list, GetFocus() == list);
             let _ = EndPaint(list, &paint);
         }
+    }
+
+    fn draw_field(&self, dc: HDC, mut area: RECT, control: HWND, focus: bool) {
+        let theme = self.look.theme;
+        self.fill(dc, area, theme.editor);
+        self.rounded(dc, area, theme.editor, if focus { theme.accent } else { theme.border });
+        area.left += self.look.scale(9);
+        area.right -= self.look.scale(9);
+        self.write(dc, ARROW, area, self.look.small_icons, theme.muted, DT_RIGHT);
+        area.right -= self.look.scale(14);
+        self.write(dc, &Self::text_of(control), area, self.look.text, theme.text, DT_LEFT);
     }
 }
 

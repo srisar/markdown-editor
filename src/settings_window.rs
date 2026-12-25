@@ -6,9 +6,10 @@ use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{HDC, InvalidateRect};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::Result;
+use windows::core::{HSTRING, Result};
 
 use crate::dialog::{Content, Dialog, FIELD, Role};
+use crate::font_picker::{self, Fonts};
 use crate::menu::Look;
 
 const WIDTH: i32 = 610;
@@ -49,7 +50,8 @@ const CHECKS: [(&str, Get<bool>); 5] = [
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
     apply: &'a dyn Fn(&Settings),
-    families: Vec<String>,
+    /// The choices for each font: its default first, then the installed fonts.
+    choices: [Fonts; 3],
     sizes: [Vec<i32>; 3],
     page: Cell<usize>,
     controls: [Vec<HWND>; 2],
@@ -58,7 +60,7 @@ struct SettingsWindow<'a> {
 /// Shows the settings until the window is closed. `families` are the installed fonts, and
 /// `defaults` the names of the fonts used for the editor, the preview and code by default.
 pub fn show(
-    owner: HWND, look: Look, settings: &Settings, families: Vec<String>, defaults: [&str; 3],
+    owner: HWND, look: Look, settings: &Settings, families: &[String], defaults: [&str; 3],
     apply: &dyn Fn(&Settings),
 ) -> Result<()> {
     let dialog = Dialog::new(owner, look, "Settings", WIDTH, HEIGHT)?;
@@ -73,19 +75,16 @@ pub fn show(
 
     let mut fonts = Vec::new();
     let mut sizes = [const { Vec::new() }; 3];
+    let choices = defaults.map(|default| {
+        let with = |first: String| std::iter::once(first).chain(families.iter().cloned()).collect();
+        Fonts { names: with(format!("Default ({default})")), families: with(default.to_string()) }
+    });
     for (index, (name, font)) in FONTS.iter().enumerate() {
         let font = font(&mut settings);
         let top = PAD + index as i32 * ROW;
         let id = FONT + 2 * index as i32;
-        let mut names = vec![format!("Default ({})", defaults[index])];
-        names.extend(families.iter().cloned());
-        let family = families.iter().position(|family| family.eq_ignore_ascii_case(&font.name));
-        // A font that isn't installed here is shown by name only.
-        let chosen = match family {
-            Some(index) => index + 1,
-            None if font.name.is_empty() => 0,
-            None => usize::MAX,
-        };
+        // This also shows a font that isn't installed here.
+        let family = if font.name.is_empty() { &choices[index].names[0] } else { &font.name };
         sizes[index] = SIZES.to_vec();
         if let Err(place) = SIZES.binary_search(&font.size) {
             sizes[index].insert(place, font.size);
@@ -94,7 +93,7 @@ pub fn show(
         let points: Vec<_> = sizes[index].iter().map(i32::to_string).collect();
         fonts.push(dialog.label(name, LEFT, top, NAME)?);
         let size_left = WIDTH - PAD - 66;
-        fonts.push(dialog.list(id, &names, chosen, LEFT + NAME, top, size_left - 8 - LEFT - NAME)?);
+        fonts.push(dialog.button(id, family, LEFT + NAME, top, size_left - 8 - LEFT - NAME)?);
         fonts.push(dialog.list(id + 1, &points, size, size_left, top, 66)?);
     }
 
@@ -117,7 +116,7 @@ pub fn show(
     let window = SettingsWindow {
         settings: RefCell::new(settings),
         apply,
-        families,
+        choices,
         sizes,
         page: Cell::new(0),
         controls: [fonts, editor],
@@ -137,6 +136,24 @@ impl SettingsWindow<'_> {
                 }
             }
         }
+    }
+
+    fn choose_font(&self, dialog: &Dialog, index: usize) {
+        let field = dialog.control(FONT + 2 * index as i32);
+        let choices = &self.choices[index];
+        let name = FONTS[index].1(&mut self.settings.borrow_mut()).name.clone();
+        let chosen = match name.as_str() {
+            "" => Some(0),
+            name => choices.names.iter().position(|other| other.eq_ignore_ascii_case(name)),
+        };
+        // If the list can't be shown, the font stays as it is.
+        let Ok(Some(picked)) = font_picker::pick(field, &dialog.look, choices, chosen) else { return };
+        unsafe {
+            let _ = SetWindowTextW(field, &HSTRING::from(&choices.names[picked]));
+            let _ = InvalidateRect(Some(field), None, false);
+        }
+        let name = if picked == 0 { String::new() } else { choices.names[picked].clone() };
+        self.change(|settings| FONTS[index].1(settings).name = name);
     }
 
     fn change(&self, change: impl FnOnce(&mut Settings)) {
@@ -161,6 +178,7 @@ impl Content for SettingsWindow<'_> {
     fn role(&self, id: i32) -> Role {
         match usize::try_from(id - PAGE) {
             Ok(page) if page < PAGES.len() => Role::Page(page == self.page.get()),
+            _ if (0..FONTS.len() as i32).any(|index| id == FONT + 2 * index) => Role::Field,
             _ => Role::Normal,
         }
     }
@@ -184,16 +202,10 @@ impl Content for SettingsWindow<'_> {
             }
         } else if fonts.contains(&id) {
             let index = (id - FONT) as usize / 2;
-            let is_size = (id - FONT) % 2 == 1;
-            if let Some(chosen) = chosen() {
-                self.change(|settings| {
-                    let font = FONTS[index].1(settings);
-                    if is_size {
-                        font.size = self.sizes[index][chosen];
-                    } else {
-                        font.name = if chosen == 0 { String::new() } else { self.families[chosen - 1].clone() };
-                    }
-                });
+            if (id - FONT) % 2 == 0 {
+                self.choose_font(dialog, index);
+            } else if let Some(chosen) = chosen() {
+                self.change(|settings| FONTS[index].1(settings).size = self.sizes[index][chosen]);
             }
         } else if checks.contains(&id) {
             let on = dialog.is_checked(id);

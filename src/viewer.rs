@@ -207,7 +207,7 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: x, top: y, right: x + width, bottom: y + height }
 }
 
-fn colour(rgb: u32) -> D2D1_COLOR_F {
+pub fn colour(rgb: u32) -> D2D1_COLOR_F {
     let part = |shift: u32| (rgb >> shift & 0xFF) as f32 / 255.0;
     D2D1_COLOR_F { r: part(16), g: part(8), b: part(0), a: 1.0 }
 }
