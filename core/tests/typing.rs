@@ -83,6 +83,11 @@ fn deleting_leaves_no_marks_behind() {
     assert_eq!(delete("> a«\n> »b\n"), "> a¦b\n");
     assert_eq!(delete("# «T» #\n"), "# ¦ #\n");
     assert_eq!(delete("a «b\nc» d\n"), "a ¦ d\n");
+    assert_eq!(delete("[l](u)«  »\n"), "[l](u)¦\n");
+    // An empty item right below text would make that a heading.
+    assert_eq!(delete("text\n- «a»\n"), "text\n\n- ¦\n");
+    assert_eq!(delete("> text\r\n> - «a»\r\n"), "> text\r\n>\r\n> - ¦\r\n");
+    assert_eq!(delete("- a\n  b\n- «c»\n"), "- a\n  b\n- ¦\n");
 }
 
 #[test]
@@ -144,10 +149,10 @@ fn text_splits_with_its_look() {
     let is = |left: &str, right: &str| (left.to_string(), right.to_string());
     assert_eq!(halves("ab¦cd\n"), is("ab", "cd"));
     assert_eq!(halves("**bo¦ld** x\n"), is("**bo**", "**ld** x"));
-    assert_eq!(halves("**bold¦** x\n"), is("**bold**", "x"));
+    assert_eq!(halves("**bold¦** x\n"), is("**bold**", " x"));
     assert_eq!(halves("a [li¦nk](u) b\n"), is("a [li](u)", "[nk](u) b"));
     assert_eq!(halves("a¦  \nb\n"), is("a", "b"));
-    assert_eq!(halves("a «b\n**c»d**\n"), is("a", "**d**"));
+    assert_eq!(halves("a «b\n**c»d**\n"), is("a ", "**d**"));
     assert_eq!(halves("# ¦T\n"), is("", "T"));
     assert_eq!(halves("a\\\nb¦\n"), is("a\\\nb", ""));
     assert_eq!(halves("a\\\n¦b\n"), is("a", "b"));

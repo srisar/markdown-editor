@@ -1,0 +1,389 @@
+//! Keys and selections between paragraphs, headings, items and quotes. `¦` is the caret, `«` and
+//! `»` a selection.
+use mdcore::cells;
+use mdcore::edit::Change;
+use mdcore::flow::{Page, Point};
+use mdcore::model::*;
+
+fn read(marked: &str) -> (String, std::ops::Range<usize>) {
+    if let Some(at) = marked.find('¦') {
+        return (marked.replace('¦', ""), at..at);
+    }
+    let start = marked.find('«').unwrap();
+    let end = marked.find('»').unwrap() - '«'.len_utf8();
+    (marked.replace(['«', '»'], ""), start..end)
+}
+
+fn act(marked: &str, what: impl Fn(&Page, Point, Point) -> Option<Change>) -> String {
+    let (source, selection) = read(marked);
+    let doc = parse_open(&source, Syntax::default(), open_place(&source, selection.end));
+    let find = |byte| {
+        let found = cells::find(&source, &doc.blocks, byte, Syntax::default());
+        found.map(|at| Point { block: at.block, offset: at.offset }).unwrap_or_else(|| panic!("no place in {marked:?}"))
+    };
+    let eol = if source.contains("\r\n") { "\r\n" } else { "\n" };
+    let page = Page { source: &source, blocks: &doc.blocks, syntax: Syntax::default(), eol };
+    let Some(change) = what(&page, find(selection.start), find(selection.end)) else {
+        return marked.to_string();
+    };
+    let mut out = source.clone();
+    out.replace_range(change.range, &change.text);
+    out.insert(change.select.end, '¦');
+    out
+}
+
+fn enter(marked: &str) -> String {
+    act(marked, |page, from, to| page.enter(from, to))
+}
+
+fn backspace(marked: &str) -> String {
+    act(marked, |page, from, _| page.backspace(from.block))
+}
+
+fn delete(marked: &str) -> String {
+    act(marked, |page, from, to| if from == to { page.delete_after(from.block) } else { page.replace(from, to, "") })
+}
+
+fn indent(marked: &str, inward: bool) -> String {
+    act(marked, |page, from, to| page.indent(from, to, inward))
+}
+
+fn paste(marked: &str, text: &str) -> String {
+    act(marked, |page, from, to| page.paste(from, to, text))
+}
+
+#[test]
+fn enter_starts_a_paragraph() {
+    assert_eq!(enter("a¦\n"), "a\n\n¦\n");
+    assert_eq!(enter("a¦"), "a\n\n¦");
+    assert_eq!(enter("one ¦two\n\nb\n"), "one\n\n¦two\n\nb\n");
+    assert_eq!(enter("one\ntw¦o\n"), "one\ntw\n\n¦o\n");
+    assert_eq!(enter("**bo¦ld** x\n"), "**bo**\n\n¦**ld** x\n");
+    assert_eq!(enter("a «b» c\n"), "a\n\n¦c\n");
+    assert_eq!(enter("a\r\n\r\nb¦c\r\n"), "a\r\n\r\nb\r\n\r\n¦c\r\n");
+    assert_eq!(enter("> one ¦two\n> three\n"), "> one\n>\n> ¦two\n> three\n");
+    // At the start there is a new paragraph above.
+    assert_eq!(enter("a\n\n¦b\n"), "a\n\n¦\n\nb\n");
+    assert_eq!(enter("> ¦b\n"), "> ¦\n>\n> b\n");
+    // An empty paragraph is enough.
+    assert_eq!(enter("a\n\n¦\n"), "a\n\n¦\n");
+    // What starts the new paragraph stays text.
+    assert_eq!(enter("a¦- b\n"), "a\n\n¦\\- b\n");
+    assert_eq!(enter("a\n¦b\n- c\n"), "a\n\n¦b\n- c\n");
+}
+
+#[test]
+fn enter_after_a_heading_gives_text() {
+    assert_eq!(enter("# T¦\n\nx\n"), "# T\n\n¦\n\nx\n");
+    assert_eq!(enter("# T¦\nx\n"), "# T\n\n¦\n\nx\n");
+    assert_eq!(enter("# One ¦two #\nx\n"), "# One #\n\n¦two\n\nx\n");
+    assert_eq!(enter("One\ntw¦o\n===\n"), "One\ntw\n===\n\n¦o\n");
+    assert_eq!(enter("# ¦T\n"), "¦\n\n# T\n");
+    assert_eq!(enter("a\n\n## ¦\n"), "a\n\n¦\n");
+}
+
+#[test]
+fn enter_makes_items() {
+    assert_eq!(enter("- a¦\n- b\n"), "- a\n- ¦\n- b\n");
+    assert_eq!(enter("- a¦b\n"), "- a\n- ¦b\n");
+    assert_eq!(enter("- ¦a\n"), "- \n- ¦a\n");
+    // Text is not a task because it comes after a mark.
+    assert_eq!(enter("- a ¦[ ] b\n"), "- a\n- ¦\\[ ] b\n");
+    assert_eq!(enter("text\n- ¦a\n"), "text\n\n- \n- ¦a\n");
+    assert_eq!(enter("text\n1.\n1. ¦a\n"), "text\n1.\n\n1. \n2. ¦a\n");
+    assert_eq!(enter("1. a¦\n2. b\n"), "1. a\n2. ¦\n2. b\n");
+    assert_eq!(enter("- [x] a¦\n"), "- [x] a\n- [ ] ¦\n");
+    assert_eq!(enter("* a\n  * b¦\n* c\n"), "* a\n  * b\n  * ¦\n* c\n");
+    assert_eq!(enter("- a\n\n- b¦\n"), "- a\n\n- b\n\n- ¦\n");
+    assert_eq!(enter("> - a¦\n"), "> - a\n> - ¦\n");
+    assert_eq!(enter("- - a¦\n"), "- - a\n  - ¦\n");
+    assert_eq!(enter("-\n  - - [ ] a¦\n"), "-\n  - - [ ] a\n    - [ ] ¦\n");
+    assert_eq!(enter("- a¦\n  - b\n"), "- a\n- ¦\n  - b\n");
+    assert_eq!(enter("9. a¦b\n   - c\n"), "9. a\n10. ¦b\n    - c\n");
+    assert_eq!(enter("- a¦\r\n"), "- a\r\n- ¦\r\n");
+    assert_eq!(enter("[^1]: a¦\n"), "[^1]: a\n\n      ¦\n");
+}
+
+#[test]
+fn enter_in_something_empty_leaves_it() {
+    assert_eq!(enter("- a\n- ¦\n"), "- a\n\n¦\n");
+    assert_eq!(enter("- a\n- ¦\n- b\n"), "- a\n\n¦\n\n- b\n");
+    assert_eq!(enter("- a\n  - ¦\n"), "- a\n- ¦\n");
+    assert_eq!(enter("1. a\n   - b\n   - ¦\n2. c\n"), "1. a\n   - b\n2. ¦\n2. c\n");
+    assert_eq!(enter("- [ ] a\n- [ ] ¦\n"), "- [ ] a\n\n¦\n");
+    assert_eq!(enter("> a\n>\n> ¦\n"), "> a\n>\n¦\n");
+    assert_eq!(enter("> - a\n> - ¦\n"), "> - a\n>\n> ¦\n");
+}
+
+#[test]
+fn backspace_at_the_start_takes_the_look_away() {
+    assert_eq!(backspace("a\n\n## ¦T ##\n"), "a\n\n¦T\n");
+    assert_eq!(backspace("a\n# ¦T\nb\n"), "a\n\n¦T\n\nb\n");
+    assert_eq!(backspace("¦T\n===\n"), "¦T\n");
+    assert_eq!(backspace("- a\n- ¦b\n- c\n"), "- a\n\n¦b\n\n- c\n");
+    assert_eq!(backspace("- a\n- ¦b\n  - c\n    d\n- e\n"), "- a\n\n¦b\n\n- c\n  d\n\n- e\n");
+    assert_eq!(backspace("- a\n  - ¦b\n    - c\n"), "- a\n- ¦b\n  - c\n");
+    assert_eq!(backspace("1986. ¦b\n"), "¦b\n");
+    assert_eq!(backspace("- [ ] ¦b\n"), "¦b\n");
+    assert_eq!(backspace("> a\n>\n> ¦b\n> c\n>\n> d\n"), "> a\n>\n¦b\nc\n>\n> d\n");
+    assert_eq!(backspace("> ¦b\n"), "¦b\n");
+    assert_eq!(backspace("- # ¦T\n"), "- ¦T\n");
+    assert_eq!(backspace("-\n  # ¦T\n"), "-\n  ¦T\n");
+}
+
+#[test]
+fn backspace_and_delete_join_paragraphs() {
+    assert_eq!(backspace("a\n\n¦b\n"), "a¦b\n");
+    assert_eq!(backspace("a\n\n¦\n\nb\n"), "a¦\n\nb\n");
+    assert_eq!(backspace("a\n\n¦\n- b\n"), "a¦\n- b\n");
+    assert_eq!(backspace("# T #\n\n¦b\nc\n"), "# T¦b c #\n");
+    assert_eq!(backspace("T\n===\n\n¦b\n"), "T¦b\n===\n");
+    assert_eq!(backspace("- a\n\n¦b\nc\n"), "- a¦b\n  c\n");
+    assert_eq!(backspace("- a\n\n  ¦b\n- c\n"), "- a¦b\n- c\n");
+    assert_eq!(backspace("**a**\n\n¦**b**\n"), "**a¦b**\n");
+    assert_eq!(backspace("a\n\n---\n\n¦b\n"), "a\n\n\n\n¦b\n");
+    // Nothing to join.
+    // Nor when the text of an item starts below its mark.
+    for text in ["¦a\n", "-\n  ¦b\n", "|a|\n|-|\n\n¦b\n", "```\nx\n```\n¦b\n"] {
+        assert_eq!(backspace(text), text);
+    }
+    assert_eq!(delete("a¦\n\nb\n"), "a¦b\n");
+    assert_eq!(delete("a¦\n\n# b\nc\n"), "a¦b\n\nc\n");
+    assert_eq!(delete("a¦\n\n- b\n  - c\n- d\n"), "a¦b\n\n- c\n- d\n");
+    assert_eq!(delete("- a¦\n- b\n  - c\n- d\n"), "- a¦b\n  - c\n- d\n");
+    assert_eq!(delete("- «a\n\nb» [ ] c\n"), "- ¦\\[ ] c\n");
+    assert_eq!(delete("   «a\n\nb» `c`\n"), "   ¦`c`\n");
+    assert_eq!(delete("  a¦\n\n- b\n  - c\n\n    d\n"), "  a¦b\n\n- c\n\n  d\n");
+    assert_eq!(delete("- a¦\n\nb\n\n  c\n"), "- a¦b\n\nc\n");
+    assert_eq!(delete("¦\n\n# b\n"), "# ¦b\n");
+    assert_eq!(delete("a¦\n\n---\n\nb\n"), "a¦\n\n\n\nb\n");
+    assert_eq!(delete("a¦\n"), "a¦\n");
+}
+
+#[test]
+fn a_selection_can_go_across() {
+    assert_eq!(delete("one «two\n\nthree\n\nfo»ur\n"), "one ¦ur\n");
+    assert_eq!(delete("**a«b**\n\nc *d»e* f\n"), "**a**¦*e* f\n");
+    assert_eq!(delete("a «b\n\n|x|\n|-|\n\n```\ny\n```\n\nc» d\n"), "a ¦ d\n");
+    assert_eq!(delete("> a«b\n\nc»d\ne\n"), "> a¦d\n> e\n");
+    assert_eq!(delete("a«b\n\n> c»d\n> e\n"), "a¦d\ne\n");
+    assert_eq!(delete("# A«b\n\n- c»d\n- e\n"), "# A¦d\n\n- e\n");
+    assert_eq!(delete("«a\n\nb»\n\nc\n"), "¦\n\nc\n");
+    assert_eq!(act("a«b\n\nc»d\n", |page, from, to| page.replace(from, to, "x")), "ax¦d\n");
+}
+
+#[test]
+fn tab_moves_items_in_and_out() {
+    assert_eq!(indent("- a\n- b¦\n- c\n", true), "- a\n  - b¦\n- c\n");
+    assert_eq!(indent("- a\n- b¦\n  - c\n    d\n", true), "- a\n  - b¦\n    - c\n      d\n");
+    assert_eq!(indent("1. a\n2. b¦\n", true), "1. a\n   1. b¦\n");
+    assert_eq!(indent("1. a\n   1. x\n2. b¦\n", true), "1. a\n   1. x\n   2. b¦\n");
+    assert_eq!(indent("> - a\n> - ¦\n", true), "> - a\n>   - ¦\n");
+    assert_eq!(indent("- a\n  - b¦\n    - c\n  - d\n", false), "- a\n- b¦\n  - c\n  - d\n");
+    assert_eq!(indent("1. a\n   - b¦\n     - c\n", false), "1. a\n2. b¦\n   - c\n");
+    assert_eq!(indent("- a\n- «b\n- c»\n", true), "- a\n  - b\n  - c¦\n");
+    assert_eq!(indent("- a\n- - [ ] b¦\n", false), "- a\n- - [ ] b¦\n");
+    // Nowhere to go.
+    // An empty item ends at an empty line, so nothing can go into it.
+    for text in ["- a¦\n", "a¦\n", "# a¦\n", "- \n\n- ¦\n", "- a\n-\n  b¦\n"] {
+        assert_eq!((indent(text, true), indent(text, false)), (text.into(), text.into()));
+    }
+}
+
+#[test]
+fn a_line_break_stays_in_the_paragraph() {
+    let line_break = |marked: &str| act(marked, |page, from, to| page.line_break(from, to));
+    assert_eq!(line_break("a¦\n"), "a  \n¦\n");
+    assert_eq!(line_break("a¦b\n"), "a  \n¦b\n");
+    assert_eq!(line_break("- a¦b\n"), "- a  \n  ¦b\n");
+    assert_eq!(line_break("> a¦\r\n"), "> a  \r\n> ¦\r\n");
+    assert_eq!(line_break("a  \n¦\n"), "a  \n<br>¦\n");
+    assert_eq!(line_break("# a¦\n"), "# a¦\n");
+}
+
+#[test]
+fn pasting_keeps_paragraphs() {
+    assert_eq!(paste("a¦b\n", "x"), "ax¦b\n");
+    assert_eq!(paste("a¦b\n", "x\n\ny\n"), "ax\n\ny¦b\n");
+    // Without empty lines, each line is a paragraph, as when it comes from another program.
+    assert_eq!(paste("¦\n", "x\r\ny\r\n"), "x\n\ny¦\n");
+    assert_eq!(paste("> a¦\n", "x\n\ny"), "> ax\n>\n> y¦\n");
+    assert_eq!(paste("a¦b\n", "- x\n- y"), "a\n\n- x\n- y¦\n\nb\n");
+    assert_eq!(paste("- a¦\n- b\n", "- x\n- y"), "- a\n- x\n- y¦\n- b\n");
+    assert_eq!(paste("- a¦b\n  - c\n", "- x\n- y"), "- a\n- x\n- y¦\n- b\n  - c\n");
+    assert_eq!(paste("1. ¦a\n", "- x\n- y"), "- x\n- y¦\n1. a\n");
+    assert_eq!(paste("**w*¦***w**\n", "q"), "**w**\\*q¦\\*\\*\\***w**\n");
+    assert_eq!(paste("¦\n", "# T"), "# T¦\n");
+    assert_eq!(paste("# ¦\n", "- x\n- y"), "- x\n- y¦\n");
+    assert_eq!(paste("# ¦a\n", "# x\n\ny"), "# x\n\ny¦a\n");
+    assert_eq!(paste("- [ ] ¦\n", "# x\n\ny"), "- # x\n\n  y¦\n");
+    assert_eq!(paste("¦\n\n  b\n", "- x\n- y"), "- x\n- y¦\n\nb\n");
+    assert_eq!(paste("a¦\n\nb\n", "```\ncode"), "a\n\n```\ncode\n```¦\n\nb\n");
+    assert_eq!(paste("a\r\n\r\n¦\r\n", "x\n\ny"), "a\r\n\r\nx\r\n\r\ny¦\r\n");
+}
+
+#[test]
+fn marks_go_across_paragraphs() {
+    let bold = |marked: &str| act(marked, |page, from, to| page.toggle_mark(from, to, "**"));
+    assert_eq!(bold("a «b\n\n- c\n\nd» e\n"), "a **b**\n\n- **c**\n\n**d¦** e\n");
+    assert_eq!(bold("a «**b**\n\n**c**»\n"), "a b\n\nc¦\n");
+    assert_eq!(bold("«a **b**\n\nc»\n").replace('¦', ""), "**a b**\n\n**c**\n");
+}
+
+#[test]
+fn a_wrapped_paragraph_can_become_one_line() {
+    let unwrap = |marked: &str| act(marked, |page, from, to| page.unwrap(from.block, to.block));
+    assert_eq!(unwrap("> a\n> b  \n> c¦\n"), "> a b c¦\n");
+    assert_eq!(unwrap("T\nx¦\n---\n"), "## T x¦\n");
+    assert_eq!(unwrap("a¦\n"), "a¦\n");
+}
+
+/// Everything that is shown, block by block.
+fn shown(blocks: &[Block]) -> Vec<String> {
+    let of = |block: &Block| format!("{:?} {}", block.containers.len(), runs(block).join("|"));
+    blocks.iter().map(of).collect()
+}
+
+#[test]
+fn any_key_leaves_other_blocks_alone() {
+    let parts = [
+        "a",
+        "bc ",
+        " d",
+        "\n",
+        "\n\n",
+        "\n\n",
+        "\n- ",
+        "\n  - ",
+        "\n1. ",
+        "\n> ",
+        "\n\n# ",
+        "**w**",
+        "*x*",
+        " `y` ",
+        "  \n",
+        "é",
+        "\n---\n",
+        "\n\n|t|\n|-|\n\n",
+        "\n\n```\nz\n```\n",
+        "- [ ] ",
+        "\n   ",
+        "[l](u)",
+        "\n>\n> ",
+        "\n  ",
+        "\n- k\n  - m",
+        "\n1. k\n   - m\n   - n",
+        "\n- k\n\n  m",
+    ];
+    let mut seed = std::env::var("SEED").ok().and_then(|seed| seed.parse().ok()).unwrap_or(21u32);
+    let mut next = |below: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as usize % below
+    };
+    let mut done = [0; 8];
+    let mut failed: Vec<String> = Vec::new();
+    for round in 0..60_000 {
+        let source: String = (0..12)
+            .map(|_| parts[next(parts.len())])
+            .collect::<String>()
+            .replace('\n', if round % 5 == 0 { "\r\n" } else { "\n" });
+        let doc = parse(&source);
+        if doc.blocks.is_empty() {
+            continue;
+        }
+        let block = next(doc.blocks.len());
+        let (Kind::Paragraph(rich) | Kind::Heading { text: rich, .. }) = &doc.blocks[block].kind else {
+            continue;
+        };
+        if !rich.text.is_empty() && rich.pieces.is_empty() {
+            continue;
+        }
+        // The parser itself reads a few kinds of loose marks differently at the end of the text.
+        let target = mdcore::typing::Target::new(&source, &doc.blocks[block], 0, 0, Syntax::default()).unwrap();
+        if target.shown(target.raw()).is_none_or(|shown| shown.trim() != rich.text.trim()) {
+            continue;
+        }
+        // Nor does it always agree with itself on whether a mark alone below text is an empty item.
+        let is_alone = |line: &str| ["1.", "-", "- [ ]"].iter().any(|mark| line.trim_end().ends_with(mark));
+        let texts: Vec<_> = doc.blocks.iter().flat_map(runs).collect();
+        let is_indented = |block: &Block| {
+            matches!(block.kind, Kind::Code { .. }) && !source[block.src.clone()].trim_start().starts_with("```")
+        };
+        if doc.blocks.iter().any(is_indented) {
+            continue;
+        }
+        if texts.iter().any(|text| text.split(' ').any(|word| word == "1." || word == "-") || is_alone(text)) {
+            continue;
+        }
+        let eol = if round % 5 == 0 { "\r\n" } else { "\n" };
+        let page = Page { source: &source, blocks: &doc.blocks, syntax: Syntax::default(), eol };
+        let offset = (0..=next(rich.text.len() + 1)).rev().find(|at| rich.text.is_char_boundary(*at)).unwrap();
+        let at = Point { block, offset };
+        let key = next(8);
+        // The end of a selection, in a block further down.
+        let is_text = |block: &usize| {
+            let (Kind::Paragraph(rich) | Kind::Heading { text: rich, .. }) = &doc.blocks[*block].kind else {
+                return false;
+            };
+            rich.text.is_empty() || !rich.pieces.is_empty()
+        };
+        let below = (block + 1..doc.blocks.len()).take(1 + next(4)).filter(is_text).next_back();
+        let until = below.map(|block| {
+            let text = runs(&doc.blocks[block]).concat();
+            let offset = (0..=next(text.len() + 1)).rev().find(|at| text.is_char_boundary(*at)).unwrap();
+            Point { block, offset }
+        });
+        let change = match key {
+            0 => page.enter(at, at),
+            1 => page.backspace(block),
+            2 => page.delete_after(block),
+            3 => page.indent(at, at, true),
+            4 => page.indent(at, at, false),
+            5 => page.line_break(at, at),
+            6 => until.and_then(|until| page.replace(at, until, "")),
+            _ => page.paste(at, at, ["q", "q\n\nr", "- q\n- r", "q\nr", "# q\n\nr"][next(5)]),
+        };
+        let Some(change) = change else { continue };
+        done[key] += 1;
+        let mut out = source.clone();
+        out.replace_range(change.range.clone(), &change.text);
+        assert!(change.select.end <= out.len() && out.is_char_boundary(change.select.end), "{source:?} {change:?}");
+        let after = parse_open(&out, Syntax::default(), open_place(&out, change.select.end)).blocks;
+        let letters = |blocks: &[Block]| {
+            let all: String = blocks.iter().flat_map(runs).collect();
+            all.chars().filter(|c| !c.is_whitespace()).collect::<String>()
+        };
+        let why = || format!("{key} at {at:?}\n{source:?}\n{out:?}\n{:#?}\n{:#?}", shown(&doc.blocks), shown(&after));
+        let (mut wanted, mut shown_now) = (letters(&doc.blocks), letters(&after));
+        if key == 6 {
+            let until = until.unwrap();
+            let mut kept = doc.blocks[..block].to_vec();
+            let start = letters(&kept).len();
+            kept.push(doc.blocks[block].clone());
+            let old = runs(&doc.blocks[block]).concat();
+            let last = runs(&doc.blocks[until.block]).concat();
+            let strip = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+            wanted.truncate(start);
+            wanted += &strip(&old[..at.offset]);
+            wanted += &strip(&last[until.offset..]);
+            wanted += &letters(&doc.blocks[until.block + 1..]);
+        } else if key == 7 {
+            shown_now.retain(|c| !matches!(c, 'q' | 'r'));
+        }
+        let mut is_right = wanted == shown_now;
+        // Blocks further away look the same, except that items can be at another level.
+        let texts = |blocks: &[Block]| blocks.iter().map(|block| runs(block).join("|")).collect::<Vec<_>>();
+        let (old, new) = (texts(&doc.blocks), texts(&after));
+        let before = block.saturating_sub(1).min(new.len());
+        is_right &= old[..before] == new[..before];
+        let last = if key == 6 { until.unwrap().block } else { block };
+        let rest = (old.len() - last).saturating_sub(2).min(new.len());
+        is_right &= old[old.len() - rest..] == new[new.len() - rest..];
+        if !is_right {
+            failed.push(why());
+        }
+    }
+    failed.sort_by_key(String::len);
+    assert!(failed.is_empty(), "{} failed\n{}", failed.len(), failed[..failed.len().min(8)].join("\n\n"));
+    assert!(done.iter().all(|count| *count > 200), "{done:?}");
+}

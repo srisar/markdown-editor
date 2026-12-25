@@ -4,6 +4,7 @@ pub mod cells;
 pub mod code;
 pub mod edit;
 pub mod emoji;
+pub mod flow;
 pub mod insert;
 pub mod links;
 pub mod model;

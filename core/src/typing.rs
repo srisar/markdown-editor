@@ -92,7 +92,9 @@ impl<'a> Target<'a> {
             if after { offset <= piece.text.end } else { offset < piece.text.end }
         };
         let piece = pieces.iter().find(holds).or(pieces.last());
-        let Some(piece) = piece else { return self.content().start };
+        let Some(piece) = piece else {
+            return self.content().start;
+        };
         self.start
             + if offset <= piece.text.start {
                 piece.src.start
@@ -142,11 +144,53 @@ impl<'a> Target<'a> {
             let end = selection.end + 1;
             return Change { range: selection, text: new.into(), select: end..end };
         }
-        self.guard(self.put(selection, new))
+        let change = self.guard(self.put(selection.clone(), new));
+        if new.contains(|c: char| c.is_ascii_punctuation() || c.is_whitespace()) {
+            return change;
+        }
+        // Letters next to marks that are text can make those do something.
+        let shown = &self.rich.text;
+        let (from, to) = (self.to_text(selection.start).min(shown.len()), self.to_text(selection.end).min(shown.len()));
+        let wanted = format!("{}{new}{}", &shown[..from], &shown[to.max(from)..]);
+        // Spaces at the end are not shown yet, so they don't count.
+        let letters = |text: &str| text.split_whitespace().collect::<String>();
+        let is_right = |change: &Change| {
+            self.shown(&self.after(change)).is_some_and(|now| letters(&now) == letters(&wanted))
+        };
+        if is_right(&change) {
+            return change;
+        }
+        let (left, right) = self.halves(from, to.max(from));
+        let left = self.without_loose_marks(&left);
+        let end = all.start + left.len() + new.len();
+        let safe =
+            Change { range: all, text: format!("{left}{new}{}", self.without_loose_marks(&right)), select: end..end };
+        if is_right(&safe) { tighten(self.source, safe) } else { change }
     }
 
     /// The markdown of the text before `from` and of the text after `to`, each with its own marks.
     pub fn halves(&self, from: usize, to: usize) -> (String, String) {
+        let halves = self.cut(from, to);
+        let text = &self.rich.text;
+        let (left, right) = (&text[..from.min(text.len())], &text[to.min(text.len())..]);
+        let is =
+            |raw: &str, wanted: &str| self.shown(raw).map_or(raw.trim().is_empty(), |now| now.trim() == wanted.trim());
+        if self.frame == Frame::Cell || (is(&halves.0, left) && is(&halves.1, right)) {
+            return halves;
+        }
+        // Marks that are just letters can mean something once they are apart from the others.
+        let (whole, _) = self.whole(&self.without_loose_marks(self.raw()));
+        let blocks = parse_with(&whole, self.syntax).blocks;
+        let safe = blocks.first().and_then(|block| Target::new(&whole, block, 0, 0, self.syntax));
+        let halves = safe.filter(|safe| safe.rich.text == *text).map_or(halves, |safe| safe.cut(from, to));
+        // The letters matter more than their look.
+        let fix = |raw: String, wanted: &str| {
+            if is(&raw, wanted) || wanted.contains('\n') || !is(&plain(wanted), wanted) { raw } else { plain(wanted) }
+        };
+        (fix(halves.0, left), fix(halves.1, right))
+    }
+
+    fn cut(&self, from: usize, to: usize) -> (String, String) {
         let len = self.to_text(self.all.end).max(self.rich.text.len());
         let without = |text: Range<usize>| {
             if text.is_empty() { self.raw().to_string() } else { self.after(&self.remove(text)) }
@@ -163,8 +207,9 @@ impl<'a> Target<'a> {
         }
         let right = without(0..to.min(len));
         let right = lines(&right, self.quotes).into_iter().skip_while(|(_, body)| body.trim().is_empty());
-        let right: String = right.enumerate().flat_map(|(index, (mark, body))| [if index == 0 { "" } else { mark }, body]).collect();
-        (left.trim_matches([' ', '\t']).into(), right.trim_matches([' ', '\t']).into())
+        let right: String =
+            right.enumerate().flat_map(|(index, (mark, body))| [if index == 0 { "" } else { mark }, body]).collect();
+        (left.into(), right)
     }
 
     /// Replaces a part of the source, such as a link. Does nothing if that is not all in this cell.
@@ -183,9 +228,91 @@ impl<'a> Target<'a> {
     pub fn toggle_mark(&self, selection: Range<usize>, mark: &str) -> Change {
         let all = self.all();
         let place = |at: usize| at.clamp(all.start, all.end) - all.start;
+        if let Some(change) = self.mark_whole(&selection, mark) {
+            return change;
+        }
         let change = toggle_mark(self.raw(), place(selection.start)..place(selection.end), mark);
         let shift = |range: Range<usize>| range.start + all.start..range.end + all.start;
         self.guard(Change { range: shift(change.range), text: change.text, select: shift(change.select) })
+    }
+
+    /// The same text, with a backslash before letters that could be marks next to other text.
+    pub(crate) fn without_loose_marks(&self, raw: &str) -> String {
+        let (whole, before) = self.whole(raw);
+        let blocks = parse_with(&whole, self.syntax).blocks;
+        let Some(target) = blocks.first().and_then(|block| Target::new(&whole, block, 0, 0, self.syntax)) else {
+            return raw.to_string();
+        };
+        let is_code = |piece: &crate::model::Piece| {
+            let is_around =
+                |span: &&crate::model::Span| span.range.start <= piece.text.start && piece.text.end <= span.range.end;
+            target.rich.spans.iter().any(|span| is_around(&span) && span.style.has(crate::model::Style::CODE))
+        };
+        let mut out = String::with_capacity(raw.len() + 8);
+        let mut at = 0;
+        for piece in target.rich.pieces.iter().filter(|piece| piece.exact && !is_code(piece)) {
+            let (from, to) = (target.start + piece.src.start - before, target.start + piece.src.end - before);
+            for (index, _) in raw[from..to].match_indices(['*', '_', '~', '`', '[', ']', '=', '^', '$', '<']) {
+                out += &raw[at..from + index];
+                out.push('\\');
+                at = from + index;
+            }
+        }
+        out + &raw[at..]
+    }
+
+    /// Marks a selection of which some parts have these marks already: those go, or they would end
+    /// the new ones.
+    fn mark_whole(&self, selection: &Range<usize>, mark: &str) -> Option<Change> {
+        let (from, to) = (self.to_text(selection.start), self.to_text(selection.end).min(self.rich.text.len()));
+        let inside = |piece: &&crate::model::Piece| piece.text.start < to && piece.text.end > from;
+        let pieces: Vec<_> = self.rich.pieces.iter().filter(inside).collect();
+        let (first, last) = (pieces.first()?, pieces.last()?);
+        let at = |piece: &crate::model::Piece, offset: usize| {
+            self.start
+                + if piece.exact {
+                    piece.src.start + offset - piece.text.start
+                } else if offset > piece.text.start {
+                    piece.src.end
+                } else {
+                    piece.src.start
+                }
+        };
+        let (mut start, mut end) = (at(first, from.max(first.text.start)), at(last, to.min(last.text.end)));
+        let is_one = |marks: &str, end: bool| {
+            let rest = if end { marks.strip_suffix(mark) } else { marks.strip_prefix(mark) };
+            rest.is_some_and(|rest| if end { !rest.ends_with(&mark[..1]) } else { !rest.starts_with(&mark[..1]) })
+        };
+        let mut kept = String::new();
+        let mut found = 0;
+        let mut previous = start;
+        for piece in &pieces {
+            let (low, high) = (at(piece, from.max(piece.text.start)), at(piece, to.min(piece.text.end)));
+            let gap = &self.source[previous..low];
+            if gap.contains(mark) && !gap.contains(&mark.repeat(2)) {
+                found += 1;
+                kept += &gap.replacen(mark, "", 1);
+            } else {
+                kept += gap;
+            }
+            kept += &self.source[low..high];
+            previous = high;
+        }
+        // All of the outermost marks go when only one of a pair is in the selection.
+        if found % 2 == 1 {
+            if is_one(&self.source[end..self.all.end], false) {
+                end += mark.len();
+            } else if is_one(&self.source[self.all.start..start], true) {
+                start -= mark.len();
+            }
+        }
+        if found == 0 {
+            return None;
+        }
+        let text = format!("{mark}{kept}{mark}");
+        let select = start + mark.len()..start + text.len() - mark.len();
+        let change = Change { range: start..end, text, select };
+        (self.shown(&self.after(&change)).as_deref() == Some(&self.rich.text)).then_some(change)
     }
 
     fn guard(&self, change: Change) -> Change {
@@ -197,6 +324,12 @@ impl<'a> Target<'a> {
         let raw = self.after(&change);
         let shift = |at: usize| at.saturating_sub(self.all.start);
         let (text, select) = self.settle(&raw, shift(change.select.start)..shift(change.select.end));
+        if text.is_empty()
+            && let Some((line, above)) = item_below_text(self.source, self.all.start)
+        {
+            let at = line + above.len();
+            return tighten(self.source, Change { range: line..self.all.end, text: above, select: at..at });
+        }
         if text == raw {
             return change;
         }
@@ -241,7 +374,16 @@ impl<'a> Target<'a> {
         let shown = &self.rich.text;
         let content = self.content();
         if text.start >= shown.len() || text.is_empty() {
-            let range = self.to_source(text.start, true)..self.to_source(text.end, true);
+            // Marks that end with the text stay: only the spaces after it are deleted.
+            let end = content.end;
+            let place = |at: usize| {
+                if at > shown.len() { self.to_source(at, true) } else { end }
+            };
+            let range = if text.is_empty() {
+                self.to_source(text.start, true)..self.to_source(text.start, true)
+            } else {
+                place(text.start)..place(text.end)
+            };
             return Change { select: range.start..range.start, text: String::new(), range };
         }
         // The spaces after the text, if any of those are deleted too.
@@ -423,7 +565,9 @@ impl<'a> Target<'a> {
             return text_shown(raw, self.frame == Frame::Heading, self.quotes, self.syntax);
         }
         let block = parse_with(&self.whole(raw).0, self.syntax).blocks.into_iter().next()?;
-        let Kind::Table { mut rows, .. } = block.kind else { return None };
+        let Kind::Table { mut rows, .. } = block.kind else {
+            return None;
+        };
         (rows.first()?.len() == 1).then(|| rows.swap_remove(0).swap_remove(0).rich.text)
     }
 }
@@ -473,8 +617,23 @@ fn text_of(source: &str, block: &Block, rich: &Rich, is_heading: bool) -> Option
     Some((start.min(end)..end.max(pieces_end), Frame::Paragraph))
 }
 
+/// The mark of an empty item right below text would make that text a heading. If `at` is after the
+/// mark of an item in such a place, returns where its line starts, and what to put there so that
+/// there is an empty line between them.
+pub(crate) fn item_below_text(source: &str, at: usize) -> Option<(usize, String)> {
+    let line = source[..at].rfind('\n')? + 1;
+    let above = source[..line].strip_suffix('\n')?;
+    let eol = if above.ends_with('\r') { "\r\n" } else { "\n" };
+    let above = above.trim_end_matches('\r');
+    let above = &above[above.rfind('\n').map_or(0, |start| start + 1)..];
+    let start = |line: &str| line.len() - line.trim_start_matches([' ', '\t', '>']).len();
+    let (lead, column) = (&source[line..at], start(&source[line..at]));
+    let is_text = !above[start(above)..].is_empty() && !is_marker(&above[start(above)..]) && start(above) <= column;
+    (is_text && is_marker(&lead[column..])).then(|| (line, format!("{}{eol}{lead}", lead[..column].trim_end())))
+}
+
 /// Whether a line starts with the mark of an item or a footnote.
-fn is_marker(line: &str) -> bool {
+pub(crate) fn is_marker(line: &str) -> bool {
     let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     line.starts_with(['-', '+', '*']) || line.starts_with("[^") || (digits > 0 && line[digits..].starts_with(['.', ')']))
 }
@@ -560,18 +719,26 @@ pub(crate) fn settle(
         (text, select)
     };
     let is_half = !text.contains([' ', '\n']) && !text.is_empty() && open_place(&text, 0) == Some(0);
-    if is_half || text_shown(&text, false, quotes, syntax).is_some() {
+    // A mark alone on a line further down is close enough to a list to say that it isn't one.
+    let is_loose_mark = |(index, body): (usize, &str)| index > 0 && is_mark(body.trim());
+    let has_loose = lines(&text, quotes).into_iter().map(|(_, body)| body).enumerate().any(is_loose_mark);
+    if is_half || (!has_loose && text_shown(&text, false, quotes, syntax).is_some()) {
         return (text, select);
     }
     let (mut text, mut select) = (text, select);
     // First the lines that are something else by themselves, then whatever else there is.
     for all in [false, true] {
+        if all && text_shown(&text, false, quotes, syntax).is_some() {
+            break;
+        }
         let count = lines(&text, quotes).len();
         for index in 0..count {
             let parts = lines(&text, quotes);
             let (_, body) = parts[index];
             let whole = if index == 0 { body.to_string() } else { format!("x\n{body}") };
-            if body.trim().is_empty() || (!all && text_shown(&whole, false, 0, syntax).is_some()) {
+            if body.trim().is_empty()
+                || (!all && !is_loose_mark((index, body)) && text_shown(&whole, false, 0, syntax).is_some())
+            {
                 continue;
             }
             let start = body.as_ptr() as usize - text.as_ptr() as usize;
@@ -581,12 +748,39 @@ pub(crate) fn settle(
             if body[place..].starts_with(|c: char| c.is_ascii_punctuation() && c != '\\') {
                 (text, select) = escape(&text, start + place, select);
             }
-            if text_shown(&text, false, quotes, syntax).is_some() {
+            if all && text_shown(&text, false, quotes, syntax).is_some() {
                 return (text, select);
             }
         }
     }
     (text, select)
+}
+
+/// As `settle`, for text that the caret leaves: a `-` by itself would become a list.
+pub(crate) fn settle_closed(raw: &str, quotes: usize, syntax: Syntax) -> String {
+    let (text, _) = settle(raw, 0..0, false, quotes, syntax);
+    if is_mark(&text) || matches!(text.as_str(), "--" | "**") {
+        let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        return escape(&text, digits, 0..0).0;
+    }
+    text
+}
+
+/// Whether this is a line across the page.
+pub(crate) fn is_rule(text: &str) -> bool {
+    text.len() >= 3 && ['-', '*', '_'].iter().any(|mark| text.trim_start_matches(*mark).is_empty())
+}
+
+/// Markdown that shows exactly this text.
+pub(crate) fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Puts a backslash at `at`. The caret stays before it.

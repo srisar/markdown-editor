@@ -260,7 +260,9 @@ pub fn open_place(source: &str, caret: usize) -> Option<usize> {
             let digits = only.len() - only.trim_start_matches(|c: char| c.is_ascii_digit()).len();
             let is_half = match first {
                 None => return Some(end),
-                Some('#') if hashes <= 6 && only.len() == hashes && rest.len() > hashes => return Some(end),
+                Some('#') if hashes <= 6 && only.len() == hashes && rest.len() > hashes => {
+                    return Some(end);
+                }
                 Some('#') => hashes <= 6 && only.len() == hashes,
                 Some('+') => only == "+",
                 Some(mark @ ('-' | '*' | '_')) => only.trim_start_matches(mark).is_empty() && only != "_" && only != "__",
@@ -275,7 +277,9 @@ pub fn open_place(source: &str, caret: usize) -> Option<usize> {
 
 /// As `parse_with`, but shows the line at `open`, from `open_place`, as what it is about to be.
 pub fn parse_open(source: &str, syntax: Syntax, open: Option<usize>) -> Document {
-    let Some(open) = open.filter(|at| source.is_char_boundary(*at)) else { return parse_with(source, syntax) };
+    let Some(open) = open.filter(|at| source.is_char_boundary(*at)) else {
+        return parse_with(source, syntax);
+    };
     let mut changed = String::with_capacity(source.len() + PLACEHOLDER.len_utf8());
     changed.push_str(&source[..open]);
     changed.push(PLACEHOLDER);
@@ -293,7 +297,9 @@ pub fn parse_open(source: &str, syntax: Syntax, open: Option<usize>) -> Document
         if src.start > open {
             continue;
         }
-        let (Kind::Paragraph(rich) | Kind::Heading { text: rich, .. }) = &mut block.kind else { break };
+        let (Kind::Paragraph(rich) | Kind::Heading { text: rich, .. }) = &mut block.kind else {
+            break;
+        };
         is_shown = rich.without(PLACEHOLDER, |at| moved(at + src.start) - block.src.start);
     }
     // Inside code, for example, an empty line is just that.
@@ -306,10 +312,14 @@ impl Rich {
         if self.pieces.is_empty() {
             return false;
         }
-        let Some(found) = self.text.find(letter) else { return false };
+        let Some(found) = self.text.find(letter) else {
+            return false;
+        };
         let len = letter.len_utf8();
         self.text.replace_range(found..found + len, "");
-        let shift = |at: usize| if at > found { (at - len).max(found) } else { at };
+        let shift = |at: usize| {
+            if at > found { (at - len).max(found) } else { at }
+        };
         for span in &mut self.spans {
             span.range = shift(span.range.start)..shift(span.range.end);
         }
@@ -368,7 +378,16 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn event(&mut self, event: Event, range: Range<usize>) {
-        if let Some(leaf) = &mut self.leaf {
+        // A list inside an item, for example, is not part of the item's text.
+        let is_inline = match &event {
+            Event::Start(tag) => is_inline(tag.to_end()),
+            Event::End(tag) => is_inline(*tag),
+            Event::Rule | Event::Html(_) => false,
+            _ => true,
+        };
+        if let Some(leaf) = &mut self.leaf
+            && is_inline
+        {
             leaf.end = leaf.end.max(range.end);
         }
         self.at = range.clone();
@@ -714,11 +733,15 @@ impl Builder<'_> {
         }
         let style = (0..7).filter(|&bit| self.styles[bit] > 0).fold(0, |all, bit| all | 1 << bit);
         let link = self.links.last().cloned();
-        let Some(Leaf { rich, .. }) = &mut self.leaf else { return };
+        let Some(Leaf { rich, .. }) = &mut self.leaf else {
+            return;
+        };
         let start = rich.text.len();
         rich.text.push_str(text);
         self.record(start, text);
-        let Some(Leaf { rich, .. }) = &mut self.leaf else { return };
+        let Some(Leaf { rich, .. }) = &mut self.leaf else {
+            return;
+        };
         if text.is_empty() || (style == 0 && link.is_none()) {
             return;
         }
@@ -743,7 +766,9 @@ impl Builder<'_> {
 
     /// Remembers where the text that starts at `start` came from.
     fn record(&mut self, start: usize, text: &str) {
-        let Some(Leaf { rich: Rich { pieces, .. }, base: Some(base), .. }) = &mut self.leaf else { return };
+        let Some(Leaf { rich: Rich { pieces, .. }, base: Some(base), .. }) = &mut self.leaf else {
+            return;
+        };
         let base = *base;
         let covered = pieces.last().map_or(0, |last| last.src.end + base);
         let mut add = |text: Range<usize>, src: Range<usize>, exact: bool| {
@@ -917,6 +942,10 @@ impl Builder<'_> {
         };
         self.toggle(style, opening);
     }
+}
+
+fn is_inline(tag: TagEnd) -> bool {
+    matches!(tag, TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image)
 }
 
 /// The parts of a piece of code: where they are, what they show, and whether that is the same.
