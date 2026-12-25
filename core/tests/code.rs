@@ -45,3 +45,11 @@ fn unknown_or_missing_language_is_plain() {
     assert_eq!(show("", "if x"), vec![]);
     assert_eq!(show("mermaid", "if x"), vec![]);
 }
+
+#[test]
+fn every_language_offered_is_known() {
+    for (name, tag) in LANGUAGES {
+        assert!(is_known(tag), "{name}");
+    }
+    assert!(!is_known("nonsense"));
+}

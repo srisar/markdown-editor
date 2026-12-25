@@ -46,6 +46,12 @@ const BOTTOM: f32 = 48.0;
 const QUOTE_INDENT: f32 = 20.0;
 const ITEM_INDENT: f32 = 28.0;
 const CODE_PAD: f32 = 14.0;
+/// The bar for scrolling long lines of code: its thickness, and its distance from the edge.
+const STRIP: (f32, f32) = (6.0, 4.0);
+/// Stands for no colour at all.
+const CLEAR: u32 = u32::MAX;
+/// Size of superscript and subscript, compared to the text around it.
+const RAISED: f32 = 0.75;
 const CELL_PAD: (f32, f32) = (12.0, 7.0);
 const LINE_SPACING: f32 = 1.22;
 /// Laid-out blocks to keep before dropping the ones far from view.
@@ -79,6 +85,8 @@ struct Laid {
     /// List markers and the like: drawn but not selectable.
     labels: Vec<Run>,
     pictures: Vec<Placed>,
+    /// Where code that doesn't wrap is visible.
+    clip: Option<D2D_RECT_F>,
 }
 
 struct Run {
@@ -86,6 +94,28 @@ struct Run {
     x: f32,
     y: f32,
     colour: u32,
+}
+
+/// A line of text on the screen.
+struct Row {
+    /// In UTF-16 units.
+    start: u32,
+    /// Measured from the top of the layout.
+    baseline: f32,
+    /// Not the rest of a line that was wrapped.
+    is_new: bool,
+}
+
+/// A listing whose lines are too long to be seen whole.
+struct Strip {
+    /// Its first block.
+    listing: usize,
+    /// Where the bar can move.
+    track: D2D_RECT_F,
+    /// How much is visible, and how much there is.
+    view: f32,
+    content: f32,
+    across: f32,
 }
 
 struct Fill {
@@ -116,6 +146,10 @@ struct State {
     selection: (Pos, Pos),
     selecting: bool,
     pressed_link: Option<Arc<str>>,
+    /// How far listings are scrolled to the right, by their first block.
+    across: HashMap<usize, f32>,
+    /// The listing whose bar is being dragged, and where in the bar it was taken.
+    dragging: Option<(usize, f32)>,
 }
 
 struct Gfx {
@@ -128,6 +162,7 @@ struct Gfx {
     zoom: f32,
     dpi: f32,
     fonts: Fonts,
+    code: CodeLook,
 }
 
 /// The preview's fonts, with their sizes in pixels at 96 dots per inch.
@@ -137,6 +172,15 @@ pub struct Fonts {
     pub text_size: f32,
     pub code: HSTRING,
     pub code_size: f32,
+}
+
+/// How code blocks are shown.
+#[derive(Clone, Copy, PartialEq)]
+pub struct CodeLook {
+    pub numbers: bool,
+    pub wrap: bool,
+    /// Width of a tab, in characters.
+    pub indent: i32,
 }
 
 /// Reserves room for a picture inside a line of text. The picture itself is drawn separately.
@@ -258,7 +302,11 @@ impl Gfx {
         if let Some(brush) = self.brushes.borrow().get(&rgb) {
             return Some(brush.clone());
         }
-        let brush = unsafe { self.target.as_ref()?.CreateSolidColorBrush(&colour(rgb), None).ok()? };
+        let mut shade = colour(rgb);
+        if rgb == CLEAR {
+            shade.a = 0.0;
+        }
+        let brush = unsafe { self.target.as_ref()?.CreateSolidColorBrush(&shade, None).ok()? };
         self.brushes.borrow_mut().insert(rgb, brush.clone());
         Some(brush)
     }
@@ -319,6 +367,25 @@ fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
         let _ = layout.GetMetrics(&mut metrics);
     }
     metrics
+}
+
+fn rows(layout: &IDWriteTextLayout) -> Vec<Row> {
+    let mut count = 0;
+    let mut lines = vec![DWRITE_LINE_METRICS::default(); metrics(layout).lineCount as usize];
+    unsafe {
+        let _ = layout.GetLineMetrics(Some(&mut lines), &mut count);
+    }
+    let (mut start, mut top, mut is_new) = (0, 0.0, true);
+    lines
+        .iter()
+        .map(|line| {
+            let row = Row { start, baseline: top + line.baseline, is_new };
+            start += line.length;
+            top += line.height;
+            is_new = line.newlineLength > 0;
+            row
+        })
+        .collect()
 }
 
 /// The rectangles covering a range of text, relative to the layout.
@@ -461,7 +528,7 @@ impl State {
         let theme = self.gfx.theme;
         let size = self.gfx.text_size();
         let top = gap(previous, block);
-        let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![] };
+        let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![], clip: None };
         let mut colour = theme.text;
         let mut x = 0.0;
         let mut bars = Vec::new();
@@ -505,10 +572,21 @@ impl State {
                 }
                 bottom
             }
-            Kind::Code { lang, text, first, last } => {
+            Kind::Code { lang, text, first, last, line, digits } => {
                 let above = if *first { top + CODE_PAD } else { 0.0 };
-                let inner = width - 2.0 * CODE_PAD;
-                let layout = self.gfx.plain(text, self.gfx.fonts.code_size * self.gfx.zoom, false, true, inner)?;
+                let size = self.gfx.fonts.code_size * self.gfx.zoom;
+                let look = self.gfx.code;
+                let digit = metrics(&self.gfx.plain("0", size, false, true, 100.0)?).width;
+                let numbers = digit * *digits as f32;
+                let gutter = if look.numbers { (numbers + CODE_PAD).ceil() } else { 0.0 };
+                let inner = (width - 2.0 * CODE_PAD - gutter).max(20.0);
+                let layout = self.gfx.plain(text, size, false, true, inner)?;
+                unsafe {
+                    layout.SetIncrementalTabStop((digit * look.indent as f32).max(1.0))?;
+                    if !look.wrap {
+                        layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    }
+                }
                 self.gfx.space_lines(&layout);
                 let mut offsets = Offsets::new(text);
                 for (range, tok) in code::highlight(lang, text) {
@@ -528,7 +606,20 @@ impl State {
                     radius: if *first && *last { 6.0 } else { 0.0 },
                     outline: false,
                 });
-                out.runs.push(Run { layout, x: x + CODE_PAD, y: above, colour: theme.text });
+                if look.numbers {
+                    for (row, number) in rows(&layout).iter().filter(|row| row.is_new).zip(*line..) {
+                        let label = self.gfx.plain(&number.to_string(), size, false, true, numbers + 1.0)?;
+                        unsafe { label.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)? };
+                        let baseline = rows(&label).first().map_or(0.0, |row| row.baseline);
+                        let y = above + row.baseline - baseline;
+                        out.labels.push(Run { layout: label, x: x + CODE_PAD, y, colour: theme.faint });
+                    }
+                }
+                let left = x + CODE_PAD + gutter;
+                if !look.wrap {
+                    out.clip = Some(rect(left, start, inner, bottom - start));
+                }
+                out.runs.push(Run { layout, x: left, y: above, colour: theme.text });
                 bottom
             }
             Kind::Table { align, rows } => {
@@ -603,6 +694,26 @@ impl State {
             unsafe { layout.SetTextAlignment(align)? };
         }
         let mut offsets = Offsets::new(&rich.text);
+        // A highlight can consist of several spans, but should look like one.
+        let mut marked: Vec<std::ops::Range<usize>> = Vec::new();
+        for span in rich.spans.iter().filter(|span| span.style.has(Style::MARK)) {
+            match marked.last_mut() {
+                Some(last) if last.end == span.range.start => last.end = span.range.end,
+                _ => marked.push(span.range.clone()),
+            }
+        }
+        for range in marked {
+            let range = offsets.range(&range);
+            for hit in range_rects(&layout, range.startPosition, range.length) {
+                out.fills.push(Fill {
+                    rect: rect(x + hit.left - 1.0, y + hit.top + 1.0, hit.width + 2.0, hit.height - 2.0),
+                    colour: self.gfx.theme.mark,
+                    radius: 3.0,
+                    outline: false,
+                });
+            }
+        }
+        let mut offsets = Offsets::new(&rich.text);
         for span in rich.spans.iter().filter(|span| span.style.has(Style::CODE)) {
             let range = offsets.range(&span.range);
             for hit in range_rects(&layout, range.startPosition, range.length) {
@@ -634,9 +745,51 @@ impl State {
                 }
             }
         }
+        self.raised(rich, &layout, size, bold, colour, (x, y), out)?;
         let height = metrics(&layout).height;
         out.runs.push(Run { layout, x, y, colour });
         Ok(height)
+    }
+
+    /// Draws superscript and subscript above and below the line. DirectWrite can't move text up
+    /// or down, so in the text itself, where it can be selected, it is invisible.
+    fn raised(
+        &self, rich: &Rich, layout: &IDWriteTextLayout, size: f32, bold: bool, colour: u32, (x, y): (f32, f32),
+        out: &mut Laid,
+    ) -> Result<()> {
+        let is_raised = |span: &&Span| span.style.has(Style::SUP) || span.style.has(Style::SUB);
+        if !rich.spans.iter().any(|span| is_raised(&span)) {
+            return Ok(());
+        }
+        let units: Vec<u16> = rich.text.encode_utf16().collect();
+        let lines = rows(layout);
+        let mut offsets = Offsets::new(&rich.text);
+        for span in rich.spans.iter().filter(is_raised) {
+            let range = offsets.range(&span.range);
+            for hit in range_rects(layout, range.startPosition, range.length) {
+                let from = hit.textPosition as usize;
+                let Some(part) = units.get(from..from + hit.length as usize) else { continue };
+                let text = String::from_utf16_lossy(part).replace(IMAGE_CHAR, "");
+                let Some(row) = lines.iter().rfind(|row| row.start <= hit.textPosition) else { continue };
+                let (bold, mono) = (bold || span.style.has(Style::BOLD), span.style.has(Style::CODE));
+                let label = self.gfx.plain(&text, size * RAISED, bold, mono, f32::MAX)?;
+                let all = DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX };
+                unsafe {
+                    label.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    if span.style.has(Style::ITALIC) {
+                        label.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, all)?;
+                    }
+                    label.SetStrikethrough(span.style.has(Style::STRIKE), all)?;
+                    label.SetUnderline(span.link.is_some(), all)?;
+                }
+                let by = if span.style.has(Style::SUP) { -0.36 } else { 0.14 };
+                let baseline = rows(&label).first().map_or(0.0, |row| row.baseline);
+                let colour = if span.link.is_some() { self.gfx.theme.accent } else { colour };
+                let y = y + row.baseline + by * size - baseline;
+                out.labels.push(Run { layout: label, x: x + hit.left, y, colour });
+            }
+        }
+        Ok(())
     }
 
     fn rich_layout(&mut self, rich: &Rich, size: f32, bold: bool, width: f32) -> Result<IDWriteTextLayout> {
@@ -660,7 +813,7 @@ impl State {
                     layout.SetFontSize(size * self.gfx.fonts.code_size / self.gfx.fonts.text_size, range)?;
                 }
                 if span.style.has(Style::SUP) || span.style.has(Style::SUB) {
-                    layout.SetFontSize(size * 0.75, range)?;
+                    layout.SetFontSize(size * RAISED, range)?;
                 }
                 if span.link.is_some() {
                     layout.SetUnderline(true, range)?;
@@ -668,6 +821,9 @@ impl State {
             }
             if span.link.is_some() {
                 self.gfx.paint_range(&layout, self.gfx.theme.accent, range);
+            }
+            if span.style.has(Style::SUP) || span.style.has(Style::SUB) {
+                self.gfx.paint_range(&layout, CLEAR, range);
             }
         }
         for image in &rich.images {
@@ -840,6 +996,13 @@ impl State {
             last = index;
             None::<()>
         });
+        for strip in self.strips() {
+            if let Some(brush) = self.gfx.brush(self.gfx.theme.faint) {
+                let radius = STRIP.0 / 2.0;
+                let bar = D2D1_ROUNDED_RECT { rect: strip.bar(), radiusX: radius, radiusY: radius };
+                unsafe { target.FillRoundedRectangle(&bar, &brush) };
+            }
+        }
         unsafe { target.EndDraw(None, None)? };
         if self.entries.iter().filter(|entry| entry.laid.is_some()).count() > MAX_LAID {
             let keep = self.anchor.saturating_sub(200)..last + 200;
@@ -853,6 +1016,7 @@ impl State {
     }
 
     fn draw_block(&mut self, target: &ID2D1HwndRenderTarget, index: usize, left: f32, top: f32) {
+        let across = self.across_of(index);
         let State { gfx, entries, pictures, selection, .. } = self;
         let Some(laid) = &entries[index].laid else { return };
         let shift = |r: &D2D_RECT_F| D2D_RECT_F {
@@ -879,6 +1043,9 @@ impl State {
                     (false, false) => target.FillRectangle(&area, &brush),
                 }
             }
+            if let Some(clip) = &laid.clip {
+                target.PushAxisAlignedClip(&shift(clip), D2D1_ANTIALIAS_MODE_ALIASED);
+            }
             let (from, to) = ordered(*selection);
             for (number, run) in laid.runs.iter().enumerate() {
                 let here = (index, number);
@@ -887,19 +1054,24 @@ impl State {
                     let end = if here == (to.block, to.run) { to.offset as u32 } else { u32::MAX / 2 };
                     if let (true, Some(brush)) = (end > start, gfx.brush(gfx.theme.selection)) {
                         for hit in range_rects(&run.layout, start, end - start) {
-                            let area = rect(run.x + hit.left, run.y + hit.top, hit.width.max(4.0), hit.height);
+                            let area = rect(run.x + hit.left - across, run.y + hit.top, hit.width.max(4.0), hit.height);
                             target.FillRectangle(&shift(&area), &brush);
                         }
                     }
                 }
             }
-            for run in laid.runs.iter().chain(&laid.labels) {
+            let write = |run: &Run, across: f32| {
                 if let Some(brush) = gfx.brush(run.colour) {
-                    let origin = Vector2 { x: left + run.x, y: top + run.y };
+                    let origin = Vector2 { x: left + run.x - across, y: top + run.y };
                     let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
                     target.DrawTextLayout(origin, &run.layout, &brush, options);
                 }
+            };
+            laid.runs.iter().for_each(|run| write(run, across));
+            if laid.clip.is_some() {
+                target.PopAxisAlignedClip();
             }
+            laid.labels.iter().for_each(|run| write(run, 0.0));
             for placed in &laid.pictures {
                 if let Some(Picture::Ready { pixels, bitmap }) = pictures.get_mut(&placed.key) {
                     if bitmap.is_none() {
@@ -913,6 +1085,68 @@ impl State {
                 }
             }
         }
+    }
+
+    /// The first block of the listing that a code block is part of.
+    fn listing(&self, index: usize) -> usize {
+        let continues = |index: &usize| matches!(self.doc.blocks[*index].kind, Kind::Code { first: false, .. });
+        (1..=index).rev().take_while(continues).last().map_or(index, |index| index - 1)
+    }
+
+    /// How far a block is scrolled to the right.
+    fn across_of(&self, index: usize) -> f32 {
+        let Some(Laid { clip: Some(clip), runs, .. }) = &self.entries[index].laid else { return 0.0 };
+        let across = self.across.get(&self.listing(index)).copied().unwrap_or(0.0);
+        match (&self.doc.blocks[index].kind, runs.first()) {
+            // Its lines may have become shorter.
+            (Kind::Code { first: true, last: true, .. }, Some(run)) => {
+                across.min(code_width(run) - (clip.right - clip.left)).max(0.0)
+            }
+            _ => across,
+        }
+    }
+
+    /// The visible listings with lines that are too long.
+    fn strips(&mut self) -> Vec<Strip> {
+        let mut strips: Vec<Strip> = Vec::new();
+        let left = self.column_x();
+        let view_bottom = self.height;
+        self.walk(|state, index, top, height| {
+            let laid = state.entries[index].laid.as_ref()?;
+            let (clip, run) = (laid.clip.as_ref()?, laid.runs.first()?);
+            let (listing, across, view) = (state.listing(index), state.across_of(index), clip.right - clip.left);
+            let content = code_width(run).max(across + view);
+            // At the bottom of the listing, or of the window if that comes first.
+            let bottom = (top + height).min(view_bottom) - STRIP.1;
+            match strips.last_mut() {
+                Some(strip) if strip.listing == listing => {
+                    strip.content = strip.content.max(content);
+                    (strip.track.top, strip.track.bottom) = (bottom - STRIP.0, bottom);
+                }
+                _ => {
+                    let track = rect(left + clip.left, bottom - STRIP.0, view, STRIP.0);
+                    strips.push(Strip { listing, track, view, content, across });
+                }
+            }
+            None::<()>
+        });
+        strips.retain(|strip| strip.content > strip.view + 0.5);
+        strips
+    }
+
+    /// The listing at a point that can be scrolled, for the mouse wheel.
+    fn strip_at(&mut self, x: f32, y: f32) -> Option<Strip> {
+        let strips = self.strips();
+        let left = self.column_x();
+        let listing = self.walk(|state, index, top, height| {
+            if y >= top + height {
+                return None;
+            }
+            let clip = state.entries[index].laid.as_ref().and_then(|laid| laid.clip.as_ref());
+            let inside = clip.is_some_and(|clip| y >= top + clip.top && x >= left && x < left + clip.right + CODE_PAD);
+            Some(inside.then(|| state.listing(index)))
+        })??;
+        strips.into_iter().find(|strip| strip.listing == listing)
     }
 
     /// The text position nearest to a point, and whether the point is on the text.
@@ -943,7 +1177,7 @@ impl State {
             let (mut trailing, mut inside) = Default::default();
             let mut hit = DWRITE_HIT_TEST_METRICS::default();
             unsafe {
-                let (x, y) = (x - nearest.x, y - nearest.y);
+                let (x, y) = (x - nearest.x + state.across_of(index), y - nearest.y);
                 nearest.layout.HitTestPoint(x, y, &mut trailing, &mut inside, &mut hit).ok()?;
             }
             // On the text itself, report the character under the pointer, so links are exact.
@@ -993,6 +1227,37 @@ impl State {
     }
 }
 
+impl Strip {
+    fn bar(&self) -> D2D_RECT_F {
+        let room = self.track.right - self.track.left;
+        let width = (room * self.view / self.content).max(24.0).min(room);
+        let left = self.track.left + (room - width) * self.across / (self.content - self.view);
+        rect(left, self.track.top, width, self.track.bottom - self.track.top)
+    }
+
+    /// Whether a point is on the bar or beside it.
+    fn holds(&self, x: f32, y: f32) -> bool {
+        let track = &self.track;
+        x >= track.left && x < track.right && y >= track.top - STRIP.1 && y < track.bottom + STRIP.1
+    }
+
+    fn limit(&self, across: f32) -> f32 {
+        across.clamp(0.0, self.content - self.view)
+    }
+
+    /// How far to scroll so that the bar starts at `left`.
+    fn for_bar(&self, left: f32) -> f32 {
+        let bar = self.bar();
+        let room = (self.track.right - self.track.left) - (bar.right - bar.left);
+        self.limit((left - self.track.left) / room.max(1.0) * (self.content - self.view))
+    }
+}
+
+/// The width of the longest line, with a little room after it.
+fn code_width(run: &Run) -> f32 {
+    metrics(&run.layout).widthIncludingTrailingWhitespace + 2.0
+}
+
 fn ordered((a, b): (Pos, Pos)) -> (Pos, Pos) {
     (a.min(b), a.max(b))
 }
@@ -1026,7 +1291,7 @@ fn upload(target: &ID2D1HwndRenderTarget, pixels: &Pixels) -> Result<ID2D1Bitmap
 }
 
 impl Viewer {
-    pub fn new(owner: HWND, instance: HINSTANCE, dwrite: IDWriteFactory, fonts: Fonts) -> Result<Rc<Viewer>> {
+    pub fn new(owner: HWND, instance: HINSTANCE, dwrite: IDWriteFactory, fonts: Fonts, code: CodeLook) -> Result<Rc<Viewer>> {
         unsafe {
             let class = WNDCLASSW {
                 style: CS_DBLCLKS,
@@ -1053,6 +1318,7 @@ impl Viewer {
                     zoom: 1.0,
                     dpi: 96.0,
                     fonts,
+                    code,
                 },
                 doc: Default::default(),
                 entries: Vec::new(),
@@ -1066,6 +1332,8 @@ impl Viewer {
                 selection: Default::default(),
                 selecting: false,
                 pressed_link: None,
+                across: HashMap::new(),
+                dragging: None,
             };
             let viewer = Rc::new(Viewer {
                 hwnd,
@@ -1119,6 +1387,14 @@ impl Viewer {
                 entry.laid = None;
             }
             state.entries = previous;
+            let is_listing = |index: usize| {
+                matches!(state.doc.blocks.get(index), Some(Block { kind: Kind::Code { first: true, .. }, .. }))
+            };
+            state.across = std::mem::take(&mut state.across)
+                .into_iter()
+                .map(|(index, across)| (if index >= old - suffix { index + new - old } else { index }, across))
+                .filter(|(index, _)| is_listing(*index))
+                .collect();
             // At the very top, stay at the top.
             if state.anchor > 0 && state.anchor >= old - suffix {
                 state.anchor = state.anchor + new - old;
@@ -1134,19 +1410,21 @@ impl Viewer {
         self.update(|state| {
             state.base = base;
             state.pictures.clear();
+            state.across.clear();
             (state.anchor, state.offset) = (0, 0.0);
             state.selection = Default::default();
             state.relayout();
         });
     }
 
-    pub fn set_look(&self, theme: &'static Theme, fonts: Fonts, zoom: f32) {
+    pub fn set_look(&self, theme: &'static Theme, fonts: Fonts, code: CodeLook, zoom: f32) {
         self.update(|state| {
             if state.gfx.fonts != fonts {
                 state.gfx.fonts = fonts;
                 state.gfx.formats.borrow_mut().clear();
             }
             state.gfx.theme = theme;
+            state.gfx.code = code;
             state.gfx.zoom = zoom;
             state.relayout();
         });
@@ -1224,6 +1502,20 @@ impl Viewer {
             state.settle();
         });
         self.scrolled();
+    }
+
+    /// Scrolls the listing under the mouse sideways. Returns false if there is nothing to scroll.
+    fn scroll_across(&self, lparam: LPARAM, distance: f32) -> bool {
+        let mut point = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut point);
+        }
+        let scale = 96.0 / self.state.borrow().gfx.dpi;
+        self.update(|state| {
+            let Some(strip) = state.strip_at(point.x as f32 * scale, point.y as f32 * scale) else { return false };
+            state.across.insert(strip.listing, strip.limit(strip.across + distance));
+            true
+        })
     }
 
     fn point(&self, lparam: LPARAM) -> (f32, f32) {
@@ -1318,6 +1610,8 @@ impl Viewer {
                     unsafe {
                         let _ = PostMessageW(Some(self.owner), WM_VIEWER_ZOOM, direction, LPARAM(0));
                     }
+                } else if wparam.0 as u32 & MK_SHIFT_BIT != 0 && self.scroll_across(lparam, -notches * 96.0) {
+                    // Done.
                 } else {
                     let mut lines = 3u32;
                     unsafe {
@@ -1330,6 +1624,10 @@ impl Viewer {
                     let step = if lines > 100 { self.state.borrow().height * 0.9 } else { lines as f32 * 32.0 };
                     self.scroll_by(-notches * step);
                 }
+            }
+            WM_MOUSEHWHEEL => {
+                let notches = (wparam.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32;
+                self.scroll_across(lparam, notches * 96.0);
             }
             WM_KEYDOWN => {
                 let control = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
@@ -1360,6 +1658,15 @@ impl Viewer {
                 let (x, y) = self.point(lparam);
                 let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 self.update(|state| {
+                    if let Some(strip) = state.strips().into_iter().find(|strip| strip.holds(x, y)) {
+                        let bar = strip.bar();
+                        let on_bar = x >= bar.left && x < bar.right;
+                        // A click beside the bar brings its middle there.
+                        let taken = if on_bar { x - bar.left } else { (bar.right - bar.left) / 2.0 };
+                        state.dragging = Some((strip.listing, taken));
+                        state.across.insert(strip.listing, strip.for_bar(x - taken));
+                        return;
+                    }
                     state.pressed_link = state.link_at(x, y);
                     if let Some((pos, _)) = state.locate(x, y) {
                         state.selection.1 = pos;
@@ -1379,7 +1686,15 @@ impl Viewer {
                 });
             }
             WM_MOUSEMOVE => {
-                if self.state.borrow().selecting {
+                let dragging = self.state.borrow().dragging;
+                if let Some((listing, taken)) = dragging {
+                    let (x, _) = self.point(lparam);
+                    self.update(|state| {
+                        if let Some(strip) = state.strips().into_iter().find(|strip| strip.listing == listing) {
+                            state.across.insert(listing, strip.for_bar(x - taken));
+                        }
+                    });
+                } else if self.state.borrow().selecting {
                     let (x, y) = self.point(lparam);
                     let height = self.state.borrow().height;
                     if y < 0.0 || y > height {
@@ -1397,8 +1712,9 @@ impl Viewer {
                 let link = {
                     let mut state = self.state.borrow_mut();
                     state.selecting = false;
+                    let dragged = state.dragging.take().is_some();
                     let pressed = state.pressed_link.take();
-                    let clicked = state.selection.0 == state.selection.1;
+                    let clicked = !dragged && state.selection.0 == state.selection.1;
                     pressed.filter(|link| clicked && state.link_at(x, y).as_ref() == Some(link))
                 };
                 unsafe {
@@ -1409,7 +1725,11 @@ impl Viewer {
                     }
                 }
             }
-            WM_CAPTURECHANGED => self.state.borrow_mut().selecting = false,
+            WM_CAPTURECHANGED => {
+                let mut state = self.state.borrow_mut();
+                state.selecting = false;
+                state.dragging = None;
+            }
             WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT => {
                 let mut point = POINT::default();
                 let cursor = unsafe {
@@ -1418,7 +1738,8 @@ impl Viewer {
                     let (x, y) = self.point(LPARAM((point.y << 16 | point.x & 0xFFFF) as isize));
                     let mut state = self.state.borrow_mut();
                     let on_link = state.link_at(x, y).is_some();
-                    let on_text = state.locate(x, y).is_some_and(|(_, inside)| inside);
+                    let on_strip = state.strips().iter().any(|strip| strip.holds(x, y));
+                    let on_text = !on_strip && state.locate(x, y).is_some_and(|(_, inside)| inside);
                     LoadCursorW(None, if on_link { IDC_HAND } else if on_text { IDC_IBEAM } else { IDC_ARROW })
                 };
                 unsafe { SetCursor(cursor.ok()) };
@@ -1458,6 +1779,7 @@ impl Viewer {
 }
 
 const MK_CONTROL_BIT: u32 = 8;
+const MK_SHIFT_BIT: u32 = 4;
 
 fn start_loader(hwnd: HWND) -> Sender<(String, PathBuf)> {
     let (sender, receiver) = channel::<(String, PathBuf)>();

@@ -1,3 +1,5 @@
+use mdcore::blocks::ListStyle;
+use mdcore::model::Syntax;
 use mdcore::settings::*;
 use mdcore::text::Eol;
 
@@ -22,6 +24,12 @@ fn settings_round_trip() {
         emoji: false,
         copy_line: true,
         typewriter: true,
+        syntax: Syntax { links: false, subscript: true, superscript: true, highlight: true, alerts: false, smart: true },
+        lists: ListStyle { bullet: '+', number: ')' },
+        code_numbers: true,
+        code_wrap: false,
+        code_indent: 2,
+        code_language: "c++".into(),
         recent: vec![r"C:\a=b\é.md".into(), "D:/x.md".into()],
     };
     assert_eq!(Settings::parse(&s.serialize()), s);
@@ -40,6 +48,8 @@ fn out_of_range_values_are_limited() {
     let s = Settings::parse("editor_size=1\npreview_size=900\nindent=0\ncode_size=x\nnew_eol=cr");
     assert_eq!((s.editor_font.size, s.preview_font.size, s.indent), (6, 72, 1));
     assert_eq!((s.code_font.size, s.new_eol), (10, Eol::CrLf));
+    let s = Settings::parse("bullet=x\nnumber=\ncode_indent=99\ncode_language=a `b`");
+    assert_eq!((s.lists, s.code_indent, s.code_language.as_str()), (ListStyle::default(), 8, ""));
 }
 
 #[test]

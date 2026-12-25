@@ -38,6 +38,11 @@ impl State {
         State(16 | (tilde as i32) << 5 | (len.min(1 << 20) as i32) << 8)
     }
 
+    /// Whether the next line is inside a code block.
+    pub fn in_code(self) -> bool {
+        self.as_fence().is_some()
+    }
+
     fn as_fence(self) -> Option<(u8, usize)> {
         let c = if self.0 & 32 != 0 { b'~' } else { b'`' };
         (self.0 & 16 != 0).then_some((c, (self.0 >> 8) as usize))

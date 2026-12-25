@@ -9,6 +9,22 @@ pub enum Tok {
     Number,
 }
 
+/// Languages to choose from: what they are called, and what is written in the markdown.
+pub const LANGUAGES: [(&str, &str); 31] = [
+    ("Bash", "bash"), ("C", "c"), ("C++", "cpp"), ("C#", "csharp"), ("CSS", "css"), ("Dart", "dart"),
+    ("Dockerfile", "dockerfile"), ("Go", "go"), ("HTML", "html"), ("INI", "ini"), ("Java", "java"),
+    ("JavaScript", "javascript"), ("JSON", "json"), ("Kotlin", "kotlin"), ("Lua", "lua"),
+    ("Makefile", "makefile"), ("PHP", "php"), ("PowerShell", "powershell"), ("Python", "python"),
+    ("R", "r"), ("Ruby", "ruby"), ("Rust", "rust"), ("Scala", "scala"), ("SCSS", "scss"), ("SQL", "sql"),
+    ("Swift", "swift"), ("TOML", "toml"), ("TypeScript", "typescript"), ("Vue", "vue"), ("XML", "xml"),
+    ("YAML", "yaml"),
+];
+
+/// Whether code in this language gets colours.
+pub fn is_known(tag: &str) -> bool {
+    language(tag).is_some()
+}
+
 /// Finds coloured ranges. Unknown languages get none.
 pub fn highlight(lang: &str, text: &str) -> Vec<(Range<usize>, Tok)> {
     let Some(lang) = language(&lang.to_ascii_lowercase()) else { return Vec::new() };

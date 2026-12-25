@@ -1,6 +1,8 @@
 //! The settings window. Every change is applied at once, so there is nothing to confirm.
 use std::cell::{Cell, RefCell};
 
+use mdcore::blocks::ListStyle;
+use mdcore::code::LANGUAGES;
 use mdcore::settings::{Font, Settings};
 use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -13,24 +15,30 @@ use crate::font_picker::{self, Fonts};
 use crate::menu::Look;
 
 const WIDTH: i32 = 610;
-const HEIGHT: i32 = 330;
+const HEIGHT: i32 = 360;
 const SIDE: i32 = 140;
 const PAD: i32 = 20;
 const ROW: i32 = 40;
 const LEFT: i32 = SIDE + PAD;
 const NAME: i32 = 130;
 
-const PAGES: [&str; 2] = ["Fonts", "Editor"];
+const PAGES: [&str; 4] = ["Fonts", "Editor", "Markdown", "Code blocks"];
 /// Control numbers. `PAGE + index` for pages; `FONT + 2 * index` for fonts, plus 1 for their sizes.
 const PAGE: i32 = 20;
 const FONT: i32 = 30;
 const INDENT: i32 = 40;
 const NEW_EOL: i32 = 41;
+const BULLET: i32 = 42;
+const NUMBER: i32 = 43;
+const CODE_INDENT: i32 = 44;
+const LANGUAGE: i32 = 45;
 /// `CHECK + index` into `CHECKS`.
 const CHECK: i32 = 50;
 
 const SIZES: [i32; 14] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28];
 const INDENTS: std::ops::RangeInclusive<i32> = 1..=8;
+const BULLETS: [(&str, char); 3] = [("-  Dash", '-'), ("*  Star", '*'), ("+  Plus", '+')];
+const NUMBERS: [(&str, char); 2] = [("1.  Dot", '.'), ("1)  Bracket", ')')];
 
 type Get<T> = fn(&mut Settings) -> &mut T;
 
@@ -39,13 +47,25 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 5] = [
+const CHECKS: [(&str, Get<bool>); 13] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
     ("Copy or cut the whole line when nothing is selected", |settings| &mut settings.copy_line),
     ("Keep the line I'm writing in the middle", |settings| &mut settings.typewriter),
+    ("Turn web addresses into links", |settings| &mut settings.syntax.links),
+    ("Subscript, such as H~2~O", |settings| &mut settings.syntax.subscript),
+    ("Superscript, such as x^2^", |settings| &mut settings.syntax.superscript),
+    ("Highlight, such as ==important==", |settings| &mut settings.syntax.highlight),
+    ("Alerts, such as > [!NOTE]", |settings| &mut settings.syntax.alerts),
+    ("Show straight quotes and -- as “ ” and –", |settings| &mut settings.syntax.smart),
+    ("Number the lines in the preview", |settings| &mut settings.code_numbers),
+    ("Wrap long lines in the preview", |settings| &mut settings.code_wrap),
 ];
+/// Which of them are on the pages for the editor, markdown and code.
+const EDITOR: std::ops::Range<usize> = 0..5;
+const MARKDOWN: std::ops::Range<usize> = 5..11;
+const CODE: std::ops::Range<usize> = 11..13;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -54,7 +74,9 @@ struct SettingsWindow<'a> {
     choices: [Fonts; 3],
     sizes: [Vec<i32>; 3],
     page: Cell<usize>,
-    controls: [Vec<HWND>; 2],
+    /// What is written for each choice of a language.
+    languages: Vec<String>,
+    controls: [Vec<HWND>; PAGES.len()],
 }
 
 /// Shows the settings until the window is closed. `families` are the installed fonts, and
@@ -98,7 +120,8 @@ pub fn show(
     }
 
     let mut editor = Vec::new();
-    let widths: Vec<_> = INDENTS.map(|width| format!("{width} space{}", if width == 1 { "" } else { "s" })).collect();
+    let widths = INDENTS.map(|width| format!("{width} space{}", if width == 1 { "" } else { "s" }));
+    let mut widths: Vec<_> = widths.collect();
     let chosen = (settings.indent - INDENTS.start()) as usize;
     editor.push(dialog.label("Indent", LEFT, PAD, NAME)?);
     editor.push(dialog.list(INDENT, &widths, chosen, LEFT + NAME, PAD, 220)?);
@@ -106,11 +129,46 @@ pub fn show(
     let chosen = (settings.new_eol == Eol::Lf) as usize;
     editor.push(dialog.label("New file line endings", LEFT, PAD + ROW, NAME)?);
     editor.push(dialog.list(NEW_EOL, &endings, chosen, LEFT + NAME, PAD + ROW, 220)?);
-    for (index, (name, value)) in CHECKS.iter().enumerate() {
-        let top = PAD + 2 * ROW + 4 + index as i32 * 32;
-        let on = *value(&mut settings);
-        editor.push(dialog.check_box(CHECK + index as i32, name, on, LEFT - 6, top, WIDTH - PAD - LEFT)?);
+    let (mut markdown, mut code) = (Vec::new(), Vec::new());
+    let ListStyle { bullet, number } = settings.lists;
+    let place = |choices: &[(&str, char)], mark| choices.iter().position(|choice| choice.1 == mark).unwrap_or(0);
+    markdown.push(dialog.label("New bulleted lists", LEFT, PAD, NAME)?);
+    markdown.push(dialog.list(BULLET, &BULLETS.map(|choice| choice.0), place(&BULLETS, bullet), LEFT + NAME, PAD, 220)?);
+    markdown.push(dialog.label("New numbered lists", LEFT, PAD + ROW, NAME)?);
+    let chosen = place(&NUMBERS, number);
+    markdown.push(dialog.list(NUMBER, &NUMBERS.map(|choice| choice.0), chosen, LEFT + NAME, PAD + ROW, 220)?);
+
+    widths.insert(0, "Same as the editor".into());
+    code.push(dialog.label("Indent", LEFT, PAD, NAME)?);
+    code.push(dialog.list(CODE_INDENT, &widths, settings.code_indent as usize, LEFT + NAME, PAD, 220)?);
+    let mut names = vec!["None"];
+    let mut languages = vec![String::new()];
+    for (name, tag) in LANGUAGES {
+        names.push(name);
+        languages.push(tag.to_string());
     }
+    let language = settings.code_language.clone();
+    let chosen = languages.iter().position(|tag| *tag == language).unwrap_or_else(|| {
+        // Written into the settings file by hand.
+        names.push(&language);
+        languages.push(language.clone());
+        languages.len() - 1
+    });
+    code.push(dialog.label("New code blocks", LEFT, PAD + ROW, NAME)?);
+    code.push(dialog.list(LANGUAGE, &names, chosen, LEFT + NAME, PAD + ROW, 220)?);
+
+    let mut add_checks = |range: std::ops::Range<usize>, top: i32, page: &mut Vec<HWND>| -> Result<()> {
+        for (row, index) in range.enumerate() {
+            let (name, value) = CHECKS[index];
+            let (id, top) = (CHECK + index as i32, top + row as i32 * 32);
+            page.push(dialog.check_box(id, name, *value(&mut settings), LEFT - 6, top, WIDTH - PAD - LEFT)?);
+        }
+        Ok(())
+    };
+    let below_lists = PAD + 2 * ROW + 4;
+    add_checks(EDITOR, below_lists, &mut editor)?;
+    add_checks(MARKDOWN, below_lists, &mut markdown)?;
+    add_checks(CODE, below_lists, &mut code)?;
     dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, HEIGHT - 14 - FIELD, 96)?;
 
     let window = SettingsWindow {
@@ -119,7 +177,8 @@ pub fn show(
         choices,
         sizes,
         page: Cell::new(0),
-        controls: [fonts, editor],
+        languages,
+        controls: [fonts, editor, markdown, code],
     };
     window.show_page(0);
     dialog.run(&window, first);
@@ -214,6 +273,14 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.indent = INDENTS.start() + chosen as i32);
         } else if let (NEW_EOL, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.new_eol = if chosen == 1 { Eol::Lf } else { Eol::CrLf });
+        } else if let (BULLET, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.lists.bullet = BULLETS[chosen].1);
+        } else if let (NUMBER, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.lists.number = NUMBERS[chosen].1);
+        } else if let (CODE_INDENT, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.code_indent = chosen as i32);
+        } else if let (LANGUAGE, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.code_language = self.languages[chosen].clone());
         }
     }
 }
