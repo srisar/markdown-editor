@@ -21,8 +21,6 @@ pub(super) struct TableEditing {
     missing: Cell<Option<Caret>>,
     /// Changes come in several parts, and only the result should be parsed.
     changing: Cell<bool>,
-    /// The anchor and the caret in the text that was last given to the parser.
-    parsed_at: Cell<(usize, usize)>,
     /// The first half of a character that takes two messages, such as an emoji.
     half: Cell<u16>,
 }
@@ -43,11 +41,6 @@ impl App {
 
     fn sci_caret(&self) -> (usize, usize) {
         (self.sci.send(SCI_GETANCHOR, 0, 0) as usize, self.sci.send(SCI_GETCURRENTPOS, 0, 0) as usize)
-    }
-
-    /// Notes where the caret is in the text that goes to the parser.
-    pub(super) fn note_parsed_caret(&self) {
-        self.table.parsed_at.set(self.sci_caret());
     }
 
     /// The caret goes to a table, or leaves it.
@@ -84,6 +77,11 @@ impl App {
         }
     }
 
+    /// The mouse is about to be pressed in the preview: what it shows must be the current text.
+    pub(super) fn prepare_press(&self) {
+        self.wait_for_preview();
+    }
+
     /// The mouse was pressed in the preview.
     pub(super) fn preview_pressed(&self, in_cell: bool) {
         if !in_cell {
@@ -102,6 +100,8 @@ impl App {
         let doc = self.viewer.document();
         let Some(Block { kind: Kind::Table { rows, .. }, .. }) = doc.blocks.get(caret.block) else { return };
         let Some(cell) = rows.get(caret.row).and_then(|row| row.get(caret.column)) else { return };
+        let forward = caret.caret >= caret.anchor;
+        let caret = Caret { anchor: cell.snap(caret.anchor, !forward), caret: cell.snap(caret.caret, forward), ..caret };
         self.table.missing.set(cell.missing.then_some(caret));
         // For a missing cell, the closest place is the end of its row.
         let there = rows[caret.row].iter().rposition(|cell| !cell.missing).unwrap_or(0);
@@ -146,12 +146,16 @@ impl App {
         {
             return self.viewer.set_caret(Some(caret));
         }
+        if self.stale.get() {
+            // The text has changed since, and that version is on its way. Until then the preview
+            // keeps the caret where it was.
+            return;
+        }
         self.table.missing.set(None);
-        let latest = !self.stale.get();
-        let (anchor, at) = if latest { self.sci_caret() } else { self.table.parsed_at.get() };
+        let (anchor, at) = self.sci_caret();
         let syntax = self.settings.borrow().syntax;
         let find = |byte| self.sci.with_text(|text| cells::find(text, &doc.blocks, byte, syntax));
-        let caret = latest.then(|| Some((find(anchor)?, find(at)?))).flatten().filter(|(anchor, at)| {
+        let caret = find(anchor).zip(find(at)).filter(|(anchor, at)| {
             (anchor.block, anchor.row, anchor.column) == (at.block, at.row, at.column)
         });
         match caret {
@@ -162,9 +166,7 @@ impl App {
                 anchor: anchor.offset,
                 caret: at.offset,
             })),
-            None if latest => self.leave_table(),
-            // Another version is on its way, so this one is only shown for a moment.
-            None => {}
+            None => self.leave_table(),
         }
     }
 
@@ -191,10 +193,19 @@ impl App {
         }
     }
 
+    /// Whether the source has nothing at all for the cell with the caret.
+    fn is_missing(&self) -> bool {
+        let Some(caret) = self.viewer.selected_cell() else { return false };
+        match self.viewer.document().blocks.get(caret.block) {
+            Some(Block { kind: Kind::Table { rows, .. }, .. }) => rows[caret.row][caret.column].missing,
+            _ => false,
+        }
+    }
+
     /// Runs `change` on the cell with the caret and the selection in the source.
     fn edit_cell(&self, change: impl FnOnce(&CellText, Range<usize>) -> Change) {
         self.wait_for_preview();
-        if self.table.missing.get().is_some() {
+        if self.is_missing() {
             self.change_table(Action::Tidy);
             self.wait_for_preview();
         }
@@ -214,6 +225,13 @@ impl App {
     /// Puts markdown in the place of the selection.
     pub(super) fn insert_in_cell(&self, text: &str) {
         self.edit_cell(|target, selection| target.insert(selection, text));
+    }
+
+    /// Replaces a part of the source in the cell, such as a link.
+    pub(super) fn replace_in_cell(&self, range: Range<usize>, text: &str) {
+        let text = cells::clean(text);
+        let end = range.start + text.len();
+        self.edit_cell(|target, _| target.guard(Change { range, text, select: end..end }));
     }
 
     fn delete_in_cell(&self, text: Range<usize>) {
@@ -408,14 +426,7 @@ impl App {
 
     /// Adds or removes marks around the selection, or around the word at the caret.
     fn toggle_mark_in_cell(&self, mark: &str) {
-        self.edit_cell(|target, selection| {
-            let all = target.all();
-            let raw = target.raw();
-            let inside = selection.start - all.start..selection.end - all.start;
-            let change = edit::toggle_mark(raw, inside, mark);
-            let shift = |range: Range<usize>| range.start + all.start..range.end + all.start;
-            Change { range: shift(change.range), text: change.text, select: shift(change.select) }
-        });
+        self.edit_cell(|target, selection| target.toggle_mark(selection, mark));
     }
 
     /// Runs a command for the table with the caret. Returns false for commands that have nothing
@@ -424,7 +435,6 @@ impl App {
         if matches!(command, cmd::UNDO | cmd::REDO) && (self.in_table() || self.view() == View::Preview) {
             let message = if command == cmd::UNDO { SCI_UNDO } else { SCI_REDO };
             self.wait_for_preview();
-            self.table.missing.set(None);
             self.while_changing(|| {
                 self.sci.send(message, 0, 0);
             });

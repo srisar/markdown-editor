@@ -17,6 +17,9 @@ pub fn columns(natural: &[f32], min: &[f32], available: f32) -> Vec<f32> {
     natural.iter().zip(min).map(|(natural, min)| min + (natural - min) * share).collect()
 }
 
+/// What markdown leaves out around text. Other spaces, such as `\u{a0}`, are text.
+const BLANK: [char; 4] = [' ', '\t', '\r', '\n'];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     RowAbove,
@@ -63,7 +66,7 @@ pub fn apply(source: &str, block: &Block, row: usize, column: usize, caret: usiz
         return None;
     }
     let start = block.src.start;
-    let written = source.get(block.src.clone())?.trim_end();
+    let written = source.get(block.src.clone())?.trim_end_matches(BLANK);
     let first_line = written.lines().next()?;
     let eol = if written[first_line.len()..].starts_with("\r\n") { "\r\n" } else { "\n" };
     let second_line = written.lines().nth(1)?;
@@ -82,19 +85,19 @@ pub fn apply(source: &str, block: &Block, row: usize, column: usize, caret: usiz
     let mut grid = Vec::with_capacity(rows.len() + 1);
     for (index, cells) in rows.iter().enumerate() {
         let read = |src: &std::ops::Range<usize>| source.get(start + src.start..start + src.end).unwrap_or_default();
-        let mut texts: Vec<String> = cells.iter().map(|cell| read(&cell.src).trim().to_string()).collect();
+        let mut texts: Vec<String> = cells.iter().map(|cell| read(&cell.src).trim_matches(BLANK).to_string()).collect();
         texts.resize(columns, String::new());
         if index == row
             && let Some(cell) = cells.get(column)
         {
             let text = read(&cell.src);
-            let begin = start + cell.src.start + text.len() - text.trim_start().len();
+            let begin = start + cell.src.start + text.len() - text.trim_start_matches(BLANK).len();
             inside = caret.saturating_sub(begin).min(texts[column].len());
         }
         let end = start + cells.last().map_or(0, |cell| cell.src.end);
-        let line = source[end..].lines().next().unwrap_or_default().trim();
-        let line = line.strip_prefix('|').unwrap_or(line).trim();
-        let rest = line.strip_suffix('|').filter(|rest| !rest.ends_with('\\')).unwrap_or(line).trim();
+        let line = source[end..].lines().next().unwrap_or_default().trim_matches(BLANK);
+        let line = line.strip_prefix('|').unwrap_or(line).trim_matches(BLANK);
+        let rest = line.strip_suffix('|').filter(|rest| !rest.ends_with('\\')).unwrap_or(line).trim_matches(BLANK);
         grid.push(Row { cells: texts, rest: rest.to_string() });
     }
 
@@ -191,12 +194,14 @@ pub fn apply(source: &str, block: &Block, row: usize, column: usize, caret: usiz
 /// Deletes a whole table, and the empty line after it.
 pub fn delete(source: &str, block: &Block) -> Change {
     let start = block.src.start;
-    let mut end = start + source[block.src.clone()].trim_end().len();
+    let mut end = start + source[block.src.clone()].trim_end_matches(BLANK).len();
     // In a quote or a list, the line starts with something that stays.
     if source[..start].is_empty() || source[..start].ends_with('\n') {
         let after = |at: usize| source[at..].find('\n').map_or(source.len(), |found| at + found + 1);
         end = after(end);
-        if source[end..after(end)].trim().is_empty() {
+        // That line has to stay if nothing else keeps the text above and below apart.
+        let is_apart = source[..start].lines().last().is_none_or(|line| line.trim().is_empty());
+        if is_apart && source[end..after(end)].trim().is_empty() {
             end = after(end);
         }
     }
@@ -205,7 +210,7 @@ pub fn delete(source: &str, block: &Block) -> Change {
 
 /// The markdown of a table, without what a quote or a list puts in front of its lines.
 pub fn markdown(source: &str, block: &Block) -> String {
-    let lines = source[block.src.clone()].trim_end().lines();
+    let lines = source[block.src.clone()].trim_end_matches(BLANK).lines();
     lines.map(|line| line.trim_start_matches([' ', '\t', '>'])).collect::<Vec<_>>().join("\n")
 }
 

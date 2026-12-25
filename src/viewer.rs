@@ -30,7 +30,7 @@ use windows::core::{HSTRING, Interface, PCWSTR, Ref, Result, implement, w};
 use windows_numerics::Vector2;
 
 mod editing;
-pub use editing::{BAR_DELETE, BAR_MORE, Caret, WM_VIEWER_PRESSED, WM_VIEWER_TABLE, WM_VIEWER_TYPED};
+pub use editing::{BAR_DELETE, BAR_MORE, Caret, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TABLE, WM_VIEWER_TYPED};
 use editing::{BLINK, Editing};
 
 use crate::images::{Pixels, decode};
@@ -775,14 +775,12 @@ impl State {
             }
             None => self.rich_layout(rich, size, bold, width)?,
         };
-        if align != Align::Left {
-            let align = if align == Align::Center {
-                DWRITE_TEXT_ALIGNMENT_CENTER
-            } else {
-                DWRITE_TEXT_ALIGNMENT_TRAILING
-            };
-            unsafe { layout.SetTextAlignment(align)? };
-        }
+        let align = match align {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        };
+        unsafe { layout.SetTextAlignment(align)? };
         let mut offsets = Offsets::new(&rich.text);
         // A highlight can consist of several spans, but should look like one.
         let mut marked: Vec<std::ops::Range<usize>> = Vec::new();
@@ -1539,7 +1537,9 @@ impl Viewer {
             if state.anchor > 0 && state.anchor >= old - suffix {
                 state.anchor = state.anchor + new - old;
             }
-            if prefix != old || new != old {
+            if state.editing.is_some() {
+                state.move_editing(old - suffix, new - suffix);
+            } else if prefix != old || new != old {
                 state.selection = Default::default();
             }
         });
@@ -1822,7 +1822,8 @@ impl Viewer {
                     _ => return None,
                 }
             }
-            WM_CHAR if self.is_editing() => unsafe {
+            // The owner knows whether there is a caret to type at.
+            WM_CHAR => unsafe {
                 SendMessageW(self.owner, WM_VIEWER_TYPED, Some(wparam), None);
             },
             WM_LBUTTONDOWN => {
@@ -1830,6 +1831,7 @@ impl Viewer {
                     let _ = SetFocus(Some(hwnd));
                     SetCapture(hwnd);
                 }
+                self.about_to_press();
                 let (x, y) = self.point(lparam);
                 let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 let button = self.state.borrow_mut().button_at(x, y);
@@ -1869,7 +1871,16 @@ impl Viewer {
                 self.pressed(in_cell);
             }
             WM_LBUTTONDBLCLK => {
+                self.about_to_press();
                 let (x, y) = self.point(lparam);
+                let button = self.state.borrow_mut().button_at(x, y);
+                if let Some((index, area)) = button {
+                    self.button_pressed(index, area);
+                    return Some(LRESULT(0));
+                }
+                if self.state.borrow_mut().on_bar(x, y) {
+                    return Some(LRESULT(0));
+                }
                 self.update(|state| {
                     if let Some((pos, _)) = state.locate(x, y) {
                         state.selection = state.word_at(pos);
@@ -1882,6 +1893,7 @@ impl Viewer {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
                 }
+                self.about_to_press();
                 // The menu is about the cell under the mouse, and about the selection if that is there.
                 let (x, y) = self.point(lparam);
                 if self.state.borrow_mut().on_bar(x, y) {

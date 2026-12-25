@@ -4,7 +4,7 @@
 //! other, and an edit must not leave marks behind that no longer mean anything.
 use std::ops::Range;
 
-use crate::edit::Change;
+use crate::edit::{Change, toggle_mark};
 use crate::model::{Block, Cell, Kind, Syntax, block_at, parse_with};
 
 /// A place in a table. `offset` is in bytes of the cell's text; what is beyond the end of the
@@ -136,7 +136,8 @@ impl<'a> Target<'a> {
     /// Puts `new`, which is markdown, in place of a part of the source. It goes next to marks
     /// rather than inside them where they would stop working, as with a space after bold text.
     pub fn insert(&self, selection: Range<usize>, new: &str) -> Change {
-        let content = self.content();
+        let (all, content) = (self.all(), self.content());
+        let selection = selection.start.clamp(all.start, all.end)..selection.end.clamp(all.start, all.end);
         if selection.is_empty() && !content.is_empty() && selection.start <= content.start && new.trim().is_empty() {
             // Spaces before the text would do nothing.
             return Change { range: content.start..content.start, text: String::new(), select: content.start..content.start };
@@ -144,20 +145,29 @@ impl<'a> Target<'a> {
         self.guard(self.put(selection, new))
     }
 
+    /// Adds or removes marks around the selection, or around the word at the caret.
+    pub fn toggle_mark(&self, selection: Range<usize>, mark: &str) -> Change {
+        let all = self.all();
+        let place = |at: usize| at.clamp(all.start, all.end) - all.start;
+        let change = toggle_mark(self.raw(), place(selection.start)..place(selection.end), mark);
+        let shift = |range: Range<usize>| range.start + all.start..range.end + all.start;
+        self.guard(Change { range: shift(change.range), text: change.text, select: shift(change.select) })
+    }
+
     /// Completes a change so that the row keeps its cells. Pipes around a row can be left out, but
     /// not where a cell is empty or its text would mean something else at the start of a line. And
     /// a backslash must not touch the next pipe.
-    fn guard(&self, change: Change) -> Change {
+    pub fn guard(&self, change: Change) -> Change {
         let all = self.all();
         let raw = self.after(&change);
-        let text = raw.trim();
+        let text = raw.trim_matches([' ', '\t']);
         let opened = self.source[..all.start].ends_with('|');
         let closed = self.source[all.end..].starts_with('|');
-        let open = match text.chars().next() {
+        let open = match raw.chars().next() {
             _ if opened => "",
-            None => "|  ",
+            _ if text.is_empty() => "|  ",
             Some(first) if first.is_alphabetic() => "",
-            Some(_) => "| ",
+            _ => "| ",
         };
         let close = match closed {
             true if raw.ends_with('\\') => " ",
@@ -167,11 +177,12 @@ impl<'a> Target<'a> {
         if open.is_empty() && close.is_empty() {
             return change;
         }
-        let caret = change.select.end + open.len();
-        Change { range: all, text: format!("{open}{raw}{close}"), select: caret..caret }
+        let select = change.select.start + open.len()..change.select.end + open.len();
+        Change { range: all, text: format!("{open}{raw}{close}"), select }
     }
 
     fn remove(&self, text: Range<usize>) -> Change {
+        let text = self.cell.snap(text.start, false)..self.cell.snap(text.end, true);
         let shown = &self.cell.rich.text;
         let content = self.content();
         if text.start >= shown.len() || text.is_empty() {
@@ -242,7 +253,21 @@ impl<'a> Target<'a> {
             }
             first = first.or(Some(change));
         }
-        first.unwrap_or_default()
+        let first = first.unwrap_or_default();
+        wanted.and_then(|wanted| self.without_brackets(&first, &wanted)).unwrap_or(first)
+    }
+
+    /// An address in `<` and `>` can stop being one when it is changed. What is left would then
+    /// show those, or be taken for HTML and vanish.
+    fn without_brackets(&self, change: &Change, wanted: &str) -> Option<Change> {
+        let all = self.all();
+        let raw = self.raw();
+        let start = raw[..change.range.start - all.start].rfind('<')? + all.start;
+        let end = raw[change.range.end - all.start..].find('>')? + change.range.end;
+        let text = format!("{}{}{}", &self.source[start + 1..change.range.start], change.text, &self.source[change.range.end..end]);
+        let select = change.select.start - 1..change.select.end - 1;
+        let change = Change { range: start..end + 1, text, select };
+        (self.shown(&self.after(&change))?.trim() == wanted.trim()).then_some(change)
     }
 
     fn put(&self, selection: Range<usize>, new: &str) -> Change {
@@ -280,7 +305,19 @@ impl<'a> Target<'a> {
         }
         if selection.is_empty() {
             let (at, end) = (start + place, start + place + new.len());
-            return Change { range: at..at, text: new.into(), select: end..end };
+            let change = Change { range: at..at, text: new.into(), select: end..end };
+            // Inside an address, where most letters are fine but a space is not.
+            let inside = self.source[..at].rfind('<').is_some_and(|open| !self.source[open..at].contains('>'));
+            if inside && !marks {
+                let shown = &self.cell.rich.text;
+                let offset = self.to_text(at).min(shown.len());
+                let wanted = format!("{}{new}{}", &shown[..offset], &shown[offset..]);
+                let is_right = self.shown(&self.after(&change)).is_some_and(|now| now.trim() == wanted.trim());
+                if !is_right && let Some(change) = self.without_brackets(&change, &wanted) {
+                    return change;
+                }
+            }
+            return change;
         }
         // Next to the marks can be outside of what was replaced.
         let low = range.start.min(start + place);
@@ -349,6 +386,7 @@ fn join(gaps: &[&str], left: usize, how: Cancel) -> (String, usize) {
             {
                 let same = open.starts_with(&mark[..1]) && "*_~=^`$".contains(&mark[..1]);
                 let encloses = (matches!(open.as_str(), "[" | "![") && mark.starts_with(']'))
+                    || (open == "<" && mark == ">")
                     || (open.starts_with('<') && mark.starts_with("</") && !open.starts_with("</"));
                 if encloses || (same && *open == mark) {
                     out.pop();

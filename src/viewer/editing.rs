@@ -5,6 +5,8 @@ use super::*;
 
 /// Sent to the owner after a click or a selection; `wparam` says whether it was in a table cell.
 pub const WM_VIEWER_PRESSED: u32 = WM_APP + 13;
+/// Sent to the owner before a click is handled, so that it can bring the preview up to date.
+pub const WM_VIEWER_PRESSING: u32 = WM_APP + 16;
 /// Sent to the owner for a button of the table bar: `wparam` is its number in `BUTTONS`, and
 /// `lparam` the place for a menu below it, in window coordinates.
 pub const WM_VIEWER_TABLE: u32 = WM_APP + 14;
@@ -70,6 +72,21 @@ fn focused(hwnd: HWND) -> bool {
 }
 
 impl State {
+    /// Keeps the caret where it was in a new document, until its new place is known.
+    pub(super) fn move_editing(&mut self, from: usize, to: usize) {
+        let Some(mut editing) = self.editing.take() else { return };
+        let block = if editing.block >= from { (editing.block + to).saturating_sub(from) } else { editing.block };
+        if let Some((cell, _, column)) = cell_of(&self.doc, block, editing.run) {
+            let last = cell.rich.text.encode_utf16().count() + editing.spaces;
+            let at = |pos: Pos| Pos { block, run: editing.run, offset: pos.offset.min(last) };
+            self.selection = (at(self.selection.0), at(self.selection.1));
+            (editing.block, editing.column) = (block, column);
+            self.editing = Some(editing);
+        } else {
+            self.selection = Default::default();
+        }
+    }
+
     /// The cell at a point: its block and run.
     pub(super) fn cell_at(&mut self, x: f32, y: f32) -> Option<(usize, usize)> {
         let left = self.column_x();
@@ -274,10 +291,6 @@ impl Gfx {
 }
 
 impl Viewer {
-    pub(super) fn is_editing(&self) -> bool {
-        self.state.borrow().editing.is_some()
-    }
-
     pub fn document(&self) -> Arc<Document> {
         self.state.borrow().doc.clone()
     }
@@ -384,6 +397,13 @@ impl Viewer {
         }
     }
 
+    /// To be called before a click is matched with what is shown.
+    pub(super) fn about_to_press(&self) {
+        unsafe {
+            SendMessageW(self.owner, WM_VIEWER_PRESSING, None, None);
+        }
+    }
+
     pub(super) fn button_pressed(&self, index: usize, area: D2D_RECT_F) {
         let scale = self.state.borrow().gfx.dpi / 96.0;
         let (x, y) = ((area.left * scale) as i32, (area.bottom * scale) as i32);
@@ -409,7 +429,7 @@ impl Viewer {
             // Among the spaces after the text.
             let spaces = state.editing.as_ref().map_or(0, |editing| editing.spaces);
             let to = if forward { caret.caret + 1 } else { caret.caret - 1 };
-            return (to <= text.len() + spaces).then_some(to);
+            return (to <= text.len() + spaces).then_some(to).map(|to| cell.snap(to, forward));
         }
         if by_word {
             let is_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -445,7 +465,7 @@ impl Viewer {
             }
             start = end;
         }
-        found.map(|units| bytes_of(text, units))
+        found.map(|units| cell.snap(bytes_of(text, units), forward))
     }
 
     /// The place a line below or above the caret, in the same cell or the next one. The caret

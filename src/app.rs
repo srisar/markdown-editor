@@ -46,7 +46,7 @@ use crate::sci::*;
 use crate::settings_window;
 use crate::theme::{self, DARK, LIGHT, Theme, bgr};
 use crate::viewer::{
-    self, Viewer, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_SCROLLED, WM_VIEWER_TABLE, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
+    self, Viewer, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TABLE, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
 };
 
 const NAME: &str = "Markdown Editor";
@@ -730,7 +730,6 @@ impl App {
         }
         self.parsing.set(true);
         self.stale.set(false);
-        self.note_parsed_caret();
         let _ = self.parser.send((self.sci.with_text(str::to_string), self.settings.borrow().syntax));
     }
 
@@ -1324,7 +1323,9 @@ impl App {
             Ok(None) => return,
             Err(error) => return self.notify(&format!("Can't show the link box: {error}")),
         };
-        let text = if self.in_table() { cells::clean(&text) } else { text };
+        if self.in_table() {
+            return self.replace_in_cell(range, &text);
+        }
         let end = range.start + text.len();
         self.change(range, &text, end..end);
     }
@@ -2053,6 +2054,7 @@ impl App {
                 }
             }
             WM_VIEWER_LINK => self.follow_link(&unsafe { Box::from_raw(lparam.0 as *mut String) }),
+            WM_VIEWER_PRESSING => self.prepare_press(),
             WM_VIEWER_PRESSED => self.preview_pressed(wparam.0 != 0),
             WM_VIEWER_TABLE => self.table_button(wparam.0, lparam),
             WM_VIEWER_TYPED => self.typed_in_table(wparam.0 as u16),

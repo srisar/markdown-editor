@@ -239,7 +239,7 @@ fn places_go_both_ways() {
 
 #[test]
 fn any_edit_stays_in_its_cell() {
-    let parts = ["**", "*", "`", "é", "x y", " ", "\\|", "&amp;", "<br>", "==", "~", "[", "](c)", "😀", "a", "\\"];
+    let parts = ["**", "*", "`", "é", "x y", " ", "\\|", "&amp;", "<br>", "==", "~", "[", "](c)", "😀", "a", "\\", "-------", "<a@b.c>"];
     let mut seed = 5u32;
     let mut random = |below: usize| {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -331,4 +331,62 @@ fn a_backslash_does_not_reach_the_next_pipe() {
     // Nor does deleting what was between them.
     let (_, grid) = grid_after("|a\\x|b|\n|-|-|\n", 0, 0, |target| target.delete(2..3));
     assert_eq!(grid, [["a\\", "b"]]);
+}
+
+#[test]
+fn steps_of_several_letters_stay_whole() {
+    // With typographic characters on, many dashes become several letters at once.
+    let source = "| ---------- | z |\n|---|---|\n";
+    let blocks = parse_with(source, ALL).blocks;
+    let Kind::Table { rows, .. } = &blocks[0].kind else { panic!() };
+    let cell = &rows[0][0];
+    let len = cell.rich.text.len();
+    assert!(len > 3 && !cell.pieces[0].exact, "{cell:?}");
+    assert_eq!((cell.snap(3, true), cell.snap(3, false), cell.snap(0, false), cell.snap(len, true)), (len, 0, 0, len));
+    for range in [0..3, 3..len, 3..6, 0..len] {
+        let (_, grid) = grid_after(source, 0, 0, |target| target.delete(range.clone()));
+        assert_eq!(grid, [["", "z"]], "{range:?}");
+    }
+    let (_, grid) = grid_after("a|b\n-|-\n--------|z\n", 1, 0, |target| target.delete(9..12));
+    assert_eq!(grid[1], ["", "z"]);
+}
+
+#[test]
+fn a_row_never_starts_with_a_space_left_over() {
+    let (result, grid) = grid_after("foo bar|b\n-|-\nc|d\n", 0, 0, |target| target.delete(0..3));
+    assert_eq!((result.starts_with("| "), grid[0][0].as_str()), (true, "bar"), "{result:?}");
+    let (_, grid) = grid_after("   a b c |\n---|\nd|\n", 0, 0, |target| target.delete(0..1));
+    assert_eq!(grid.len(), 2);
+}
+
+#[test]
+fn marks_at_the_start_of_a_row_stay_in_their_cell() {
+    let source = "a|b\n-|-\n(c)|d\ne|f\n\nafter\n";
+    let at = source.find("(c)").unwrap();
+    for mark in ["~~", "`", "**"] {
+        let (result, grid) = grid_after(source, 1, 0, |target| target.toggle_mark(at..at, mark));
+        assert_eq!((grid.len(), grid[1][1].as_str()), (3, "d"), "{result:?}");
+        assert_eq!(parse_with(&result, ALL).blocks.len(), 2, "{result:?}");
+    }
+}
+
+#[test]
+fn a_selection_elsewhere_does_no_harm() {
+    let source = "| a | c |\n|---|---|\n| b | d |\n";
+    let blocks = parse_with(source, ALL).blocks;
+    let target = Target::new(source, &blocks[0], 1, 1, ALL).unwrap();
+    for selection in [0..0, 2..5, 24..24, source.len()..source.len()] {
+        let change = target.insert(selection, "x");
+        let all = target.all();
+        assert!(all.start <= change.range.start && change.range.end <= all.end, "{change:?}");
+    }
+}
+
+#[test]
+fn addresses_in_brackets_lose_them_when_they_change() {
+    assert_eq!(delete("see <a@b.c>", 4..9), "see ¦");
+    assert_eq!(delete("<a@b.c> x", 1..4), "a¦c x");
+    assert_eq!(delete("<a@b.cd> x", 5..6), "<a@b.c¦> x");
+    assert_eq!(insert("<a@b.c> x", 1..1, " "), "a ¦@b.c x");
+    assert_eq!(insert("<a@b.c> x", 1..1, "d"), "<ad¦@b.c> x");
 }

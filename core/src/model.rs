@@ -81,6 +81,19 @@ pub struct Cell {
     pub pieces: Vec<Piece>,
 }
 
+impl Cell {
+    /// Some pieces are a single step however many letters they show. Moves a place inside one of
+    /// those to its end, or to its start.
+    pub fn snap(&self, offset: usize, forward: bool) -> usize {
+        let inside = |piece: &&Piece| !piece.exact && piece.text.start < offset && offset < piece.text.end;
+        match self.pieces.iter().find(inside) {
+            Some(piece) if forward => piece.text.end,
+            Some(piece) => piece.text.start,
+            None => offset,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alert {
     Note,

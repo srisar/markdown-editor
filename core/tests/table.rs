@@ -183,6 +183,8 @@ fn a_deleted_table_leaves_no_gap() {
     assert_eq!(gone("a\r\n\r\n|b|\r\n|-|\r\n\r\nd\r\n"), "a\r\n\r\n¦d\r\n");
     assert_eq!(gone("|b|\n|-|"), "¦");
     assert_eq!(gone("a\n\n|b|\n|-|\n"), "a\n\n¦");
+    // Text directly above must not join the text below.
+    assert_eq!(gone("a\n|b|\n|-|\n|c|\n\nd\n"), "a\n¦\nd\n");
     // The next block directly after it, and tables inside others, whose lines have a prefix.
     assert_eq!(gone("|b|\n|-|\n# d\n"), "¦# d\n");
     assert_eq!(gone("> |b|\n> |-|\n>\n> d\n"), "> ¦\n>\n> d\n");
@@ -194,4 +196,16 @@ fn a_copied_table_has_no_prefix() {
     let source = "> - | a | b |\n>   |---|---|\n>   | c | d |\n>\n> x\n";
     let blocks = parse(source).blocks;
     assert_eq!(mdcore::table::markdown(source, &blocks[0]), "| a | b |\n|---|---|\n| c | d |");
+}
+
+#[test]
+fn spaces_that_markdown_shows_are_kept() {
+    let source = "| a¦ | b |\n|---|---|\n| \u{3000}c | \u{a0} |\n";
+    let expected = "| a¦   | b   |\n| --- | --- |\n| \u{3000}c | \u{a0}   |\n";
+    assert_eq!(act(source, Action::Tidy), expected);
+    // Also at the very end of the table.
+    let source = "a¦|b\n-|-\nc|d\u{a0}\n\nafter\n";
+    let result = act(source, Action::RowBelow);
+    assert_eq!(result.matches('\u{a0}').count(), 1);
+    assert_eq!(parse(&result.replace('¦', "")).blocks.len(), 2, "{result}");
 }
