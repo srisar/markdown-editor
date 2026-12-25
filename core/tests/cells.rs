@@ -390,3 +390,16 @@ fn addresses_in_brackets_lose_them_when_they_change() {
     assert_eq!(insert("<a@b.c> x", 1..1, " "), "a ¦@b.c x");
     assert_eq!(insert("<a@b.c> x", 1..1, "d"), "<ad¦@b.c> x");
 }
+
+#[test]
+fn replacing_never_reaches_another_cell() {
+    let source = "| [a | b](u) |\n|---|---|\n";
+    let blocks = parse_with(source, ALL).blocks;
+    let target = Target::new(source, &blocks[0], 0, 0, ALL).unwrap();
+    for range in [2..12, 0..4, 6..9, 4..3] {
+        let change = target.replace_source(range.clone(), "x");
+        assert!(change.range.is_empty() && change.text.is_empty(), "{range:?} {change:?}");
+    }
+    let change = target.replace_source(2..4, "x|y");
+    assert_eq!(apply(source, &change), "| x\\|y¦ | b](u) |\n|---|---|\n");
+}

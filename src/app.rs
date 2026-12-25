@@ -1296,8 +1296,10 @@ impl App {
     /// Adds a link, or changes the one at the caret.
     fn edit_link(&self) {
         let selection = self.sci.selection();
-        let line = self.sci.line_range(self.sci.line_at(selection.start));
-        let found = if selection.end <= line.end {
+        // In a table, a link is only looked for in the cell with the caret.
+        let line = if self.in_table() { self.cell_source() } else { None };
+        let line = line.unwrap_or_else(|| self.sci.line_range(self.sci.line_at(selection.start)));
+        let found = if line.start <= selection.start && selection.end <= line.end {
             let inside = selection.start - line.start..selection.end - line.start;
             insert::link_at(&self.sci.text_in(line.clone()), inside)
         } else {

@@ -145,6 +145,18 @@ impl<'a> Target<'a> {
         self.guard(self.put(selection, new))
     }
 
+    /// Replaces a part of the source, such as a link. Does nothing if that is not all in this cell.
+    pub fn replace_source(&self, range: Range<usize>, new: &str) -> Change {
+        let all = self.all();
+        if range.start < all.start || range.end > all.end || range.start > range.end {
+            let caret = self.content().end;
+            return Change { select: caret..caret, range: caret..caret, text: String::new() };
+        }
+        let text = clean(new);
+        let end = range.start + text.len();
+        self.guard(Change { range, text, select: end..end })
+    }
+
     /// Adds or removes marks around the selection, or around the word at the caret.
     pub fn toggle_mark(&self, selection: Range<usize>, mark: &str) -> Change {
         let all = self.all();
@@ -157,7 +169,7 @@ impl<'a> Target<'a> {
     /// Completes a change so that the row keeps its cells. Pipes around a row can be left out, but
     /// not where a cell is empty or its text would mean something else at the start of a line. And
     /// a backslash must not touch the next pipe.
-    pub fn guard(&self, change: Change) -> Change {
+    fn guard(&self, change: Change) -> Change {
         let all = self.all();
         let raw = self.after(&change);
         let text = raw.trim_matches([' ', '\t']);

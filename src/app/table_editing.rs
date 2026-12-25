@@ -229,9 +229,16 @@ impl App {
 
     /// Replaces a part of the source in the cell, such as a link.
     pub(super) fn replace_in_cell(&self, range: Range<usize>, text: &str) {
-        let text = cells::clean(text);
-        let end = range.start + text.len();
-        self.edit_cell(|target, _| target.guard(Change { range, text, select: end..end }));
+        self.edit_cell(|target, _| target.replace_source(range, text));
+    }
+
+    /// Where the markdown of the cell with the caret is.
+    pub(super) fn cell_source(&self) -> Option<Range<usize>> {
+        let caret = self.viewer.selected_cell()?;
+        let doc = self.viewer.document();
+        let block = doc.blocks.get(caret.block)?;
+        let syntax = self.settings.borrow().syntax;
+        self.sci.with_text(|text| Some(CellText::new(text, block, caret.row, caret.column, syntax)?.all()))
     }
 
     fn delete_in_cell(&self, text: Range<usize>) {
