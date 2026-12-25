@@ -235,7 +235,7 @@ fn places_go_both_ways() {
 
 #[test]
 fn any_edit_stays_in_its_cell() {
-    let parts = ["**", "*", "`", "é", "x y", " ", "\\|", "&amp;", "<br>", "==", "~", "[", "](c)", "😀", "a", "b"];
+    let parts = ["**", "*", "`", "é", "x y", " ", "\\|", "&amp;", "<br>", "==", "~", "[", "](c)", "😀", "a", "\\"];
     let mut seed = 5u32;
     let mut random = |below: usize| {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -257,11 +257,74 @@ fn any_edit_stays_in_its_cell() {
         let range = a.min(b)..a.max(b);
         let at = target.to_source(range.start, true);
         let place = random(3);
-        for change in [target.delete(range.clone()), target.insert(at..at, ["q", " ", "\\|"][place])] {
+        for change in [target.delete(range.clone()), target.insert(at..at, ["q", "\\", "\\|"][place])] {
             let mut result = source.clone();
             result.replace_range(change.range.clone(), &change.text);
             assert!(result.starts_with("| ") && result.ends_with(" | z |\n|---|---|\n"), "{source:?} {change:?}");
             assert!(result.is_char_boundary(change.select.end), "{source:?} {change:?}");
+            let blocks = parse_with(&result, ALL).blocks;
+            let Kind::Table { rows, .. } = &blocks[0].kind else { panic!("{result:?}") };
+            assert_eq!((rows[0].len(), rows[0][1].rich.text.as_str()), (2, "z"), "{source:?} {change:?}");
+            let found = cells::find(&result, &blocks, change.select.end, ALL).map(|place| (place.row, place.column));
+            assert_eq!(found, Some((0, 0)), "{source:?} {change:?}");
         }
     }
+}
+
+/// Types or deletes in one cell of a table, and shows its text, row by row, afterwards.
+fn grid_after(source: &str, row: usize, column: usize, what: impl Fn(&Target) -> Change) -> (String, Vec<Vec<String>>) {
+    let blocks = parse_with(source, ALL).blocks;
+    let change = what(&Target::new(source, &blocks[0], row, column, ALL).unwrap());
+    let mut result = source.to_string();
+    result.replace_range(change.range.clone(), &change.text);
+    let blocks = parse_with(&result, ALL).blocks;
+    let place = cells::find(&result, &blocks, change.select.end, ALL);
+    assert_eq!(place.map(|place| (place.row, place.column)), Some((row, column)), "{result:?} {change:?}");
+    let Kind::Table { rows, .. } = &blocks[0].kind else { panic!("no table: {result:?}") };
+    let grid = rows.iter().map(|row| row.iter().map(|cell| cell.rich.text.clone()).collect()).collect();
+    (result, grid)
+}
+
+#[test]
+fn tables_without_outer_pipes_stay_tables() {
+    let source = "a|b\n-|-\nc|d\n";
+    // At the start of a line these would start a heading, a list, a quote or a code block.
+    for new in ["#", "-", ">", "+", "1.", "`", " ", "*"] {
+        for row in [0, 1] {
+            let (result, grid) = grid_after(source, row, 0, |target| {
+                let at = target.content().start;
+                target.insert(at..at, new)
+            });
+            assert_eq!(grid.len(), 2, "{result:?}");
+            assert_eq!(grid[row][1], ["b", "d"][row], "{result:?}");
+        }
+    }
+    // Letters need nothing extra.
+    let (result, _) = grid_after(source, 1, 0, |target| target.insert(8..8, "x"));
+    assert_eq!(result, "a|b\n-|-\nxc|d\n");
+    // An empty first or last cell needs its pipe.
+    for (row, column) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let (result, grid) = grid_after(source, row, column, |target| target.delete(0..1));
+        let mut expected = [["a", "b"], ["c", "d"]];
+        expected[row][column] = "";
+        assert_eq!(grid, expected, "{result:?}");
+    }
+}
+
+#[test]
+fn a_backslash_does_not_reach_the_next_pipe() {
+    for source in ["|a|b|\n|-|-|\n", "| a | b |\n|---|---|\n", "a|b\n-|-\n"] {
+        for column in [0, 1] {
+            let (result, grid) = grid_after(source, 0, column, |target| {
+                let at = target.content().end;
+                target.insert(at..at, "\\")
+            });
+            let mut expected = vec!["a".to_string(), "b".into()];
+            expected[column].push('\\');
+            assert_eq!(grid, [expected], "{result:?}");
+        }
+    }
+    // Nor does deleting what was between them.
+    let (_, grid) = grid_after("|a\\x|b|\n|-|-|\n", 0, 0, |target| target.delete(2..3));
+    assert_eq!(grid, [["a\\", "b"]]);
 }

@@ -64,6 +64,11 @@ impl<'a> Target<'a> {
         self.start + self.cell.src.start..self.start + self.cell.src.end
     }
 
+    /// The markdown between the pipes.
+    pub fn raw(&self) -> &'a str {
+        &self.source[self.all()]
+    }
+
     /// The markdown without the spaces around it. In an empty cell, where typing starts.
     pub fn content(&self) -> Range<usize> {
         let all = self.all();
@@ -121,6 +126,48 @@ impl<'a> Target<'a> {
 
     /// Deletes part of the text, with the marks that are left without any.
     pub fn delete(&self, text: Range<usize>) -> Change {
+        self.guard(self.remove(text))
+    }
+
+    /// Puts `new`, which is markdown, in place of a part of the source. It goes next to marks
+    /// rather than inside them where they would stop working, as with a space after bold text.
+    pub fn insert(&self, selection: Range<usize>, new: &str) -> Change {
+        let content = self.content();
+        if selection.is_empty() && !content.is_empty() && selection.start <= content.start && new.trim().is_empty() {
+            // Spaces before the text would do nothing.
+            return Change { range: content.start..content.start, text: String::new(), select: content.start..content.start };
+        }
+        self.guard(self.put(selection, new))
+    }
+
+    /// Completes a change so that the row keeps its cells. Pipes around a row can be left out, but
+    /// not where a cell is empty or its text would mean something else at the start of a line. And
+    /// a backslash must not touch the next pipe.
+    fn guard(&self, change: Change) -> Change {
+        let all = self.all();
+        let raw = self.after(&change);
+        let text = raw.trim();
+        let opened = self.source[..all.start].ends_with('|');
+        let closed = self.source[all.end..].starts_with('|');
+        let open = match text.chars().next() {
+            _ if opened => "",
+            None => "|  ",
+            Some(first) if first.is_alphabetic() => "",
+            Some(_) => "| ",
+        };
+        let close = match closed {
+            true if raw.ends_with('\\') => " ",
+            false if text.is_empty() || raw.ends_with('\\') => " |",
+            _ => "",
+        };
+        if open.is_empty() && close.is_empty() {
+            return change;
+        }
+        let caret = change.select.end + open.len();
+        Change { range: all, text: format!("{open}{raw}{close}"), select: caret..caret }
+    }
+
+    fn remove(&self, text: Range<usize>) -> Change {
         let shown = &self.cell.rich.text;
         let content = self.content();
         if text.start >= shown.len() || text.is_empty() {
@@ -194,16 +241,14 @@ impl<'a> Target<'a> {
         first.unwrap_or_default()
     }
 
-    /// Puts `new`, which is markdown, in place of a part of the source. It goes next to marks
-    /// rather than inside them where they would stop working, as with a space after bold text.
-    pub fn insert(&self, selection: Range<usize>, new: &str) -> Change {
+    fn put(&self, selection: Range<usize>, new: &str) -> Change {
         let mut raw = self.source[self.all()].to_string();
         let start = self.all().start;
         let mut range = selection.clone();
         let mut caret = selection.start;
         let mut kept = String::new();
         if !selection.is_empty() {
-            let change = self.delete(self.to_text(selection.start)..self.to_text(selection.end));
+            let change = self.remove(self.to_text(selection.start)..self.to_text(selection.end));
             raw = self.after(&change);
             (range, caret, kept) = (change.range, change.select.start, change.text);
         }

@@ -167,3 +167,31 @@ fn every_action_does_what_it_says_to_any_table() {
         assert_eq!(found, grid, "{action:?} {row} {column}\n{source}\n{result}");
     }
 }
+
+#[test]
+fn a_deleted_table_leaves_no_gap() {
+    let gone = |source: &str| {
+        let blocks = parse(source).blocks;
+        let block = blocks.iter().find(|block| matches!(block.kind, Kind::Table { .. })).unwrap();
+        let change = mdcore::table::delete(source, block);
+        let mut result = source.to_string();
+        result.replace_range(change.range, &change.text);
+        result.insert(change.select.start, '¦');
+        result
+    };
+    assert_eq!(gone("a\n\n|b|\n|-|\n|c|\n\nd\n"), "a\n\n¦d\n");
+    assert_eq!(gone("a\r\n\r\n|b|\r\n|-|\r\n\r\nd\r\n"), "a\r\n\r\n¦d\r\n");
+    assert_eq!(gone("|b|\n|-|"), "¦");
+    assert_eq!(gone("a\n\n|b|\n|-|\n"), "a\n\n¦");
+    // The next block directly after it, and tables inside others, whose lines have a prefix.
+    assert_eq!(gone("|b|\n|-|\n# d\n"), "¦# d\n");
+    assert_eq!(gone("> |b|\n> |-|\n>\n> d\n"), "> ¦\n>\n> d\n");
+    assert_eq!(gone("- |b|\n  |-|\n\nd\n"), "- ¦\n\nd\n");
+}
+
+#[test]
+fn a_copied_table_has_no_prefix() {
+    let source = "> - | a | b |\n>   |---|---|\n>   | c | d |\n>\n> x\n";
+    let blocks = parse(source).blocks;
+    assert_eq!(mdcore::table::markdown(source, &blocks[0]), "| a | b |\n|---|---|\n| c | d |");
+}

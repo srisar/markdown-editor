@@ -21,12 +21,17 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, UpdateWindow};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::Controls::SetScrollInfo;
+use windows::Win32::UI::Controls::{SetScrollInfo, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Interface, Ref, Result, implement, w};
+use windows::core::{HSTRING, Interface, PCWSTR, Ref, Result, implement, w};
 use windows_numerics::Vector2;
+
+mod editing;
+pub use editing::{BAR_DELETE, BAR_MORE, Caret, WM_VIEWER_PRESSED, WM_VIEWER_TABLE, WM_VIEWER_TYPED};
+use editing::{BLINK, Editing};
 
 use crate::images::{Pixels, decode};
 use crate::theme::{LIGHT, Theme};
@@ -87,6 +92,8 @@ struct Laid {
     pictures: Vec<Placed>,
     /// Where code that doesn't wrap is visible.
     clip: Option<D2D_RECT_F>,
+    /// The cells of a table, with their padding.
+    cells: Vec<D2D_RECT_F>,
 }
 
 struct Run {
@@ -150,6 +157,9 @@ struct State {
     across: HashMap<usize, f32>,
     /// The listing whose bar is being dragged, and where in the bar it was taken.
     dragging: Option<(usize, f32)>,
+    /// Whether the mouse was pressed in a table cell.
+    pressed_cell: bool,
+    editing: Option<Editing>,
 }
 
 struct Gfx {
@@ -163,6 +173,7 @@ struct Gfx {
     dpi: f32,
     fonts: Fonts,
     code: CodeLook,
+    icon_font: PCWSTR,
 }
 
 /// The preview's fonts, with their sizes in pixels at 96 dots per inch.
@@ -528,7 +539,7 @@ impl State {
         let theme = self.gfx.theme;
         let size = self.gfx.text_size();
         let top = gap(previous, block);
-        let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![], clip: None };
+        let mut out = Laid { fills: vec![], runs: vec![], labels: vec![], pictures: vec![], clip: None, cells: vec![] };
         let mut colour = theme.text;
         let mut x = 0.0;
         let mut bars = Vec::new();
@@ -623,7 +634,11 @@ impl State {
                 bottom
             }
             Kind::Table { align, rows } => {
-                top + self.table(align, rows, size, colour, (x, top, width), &mut out)?
+                top + {
+                    let editing = self.editing.as_ref().filter(|editing| editing.block == index);
+                    let spaces = editing.map_or((0, 0), |editing| (editing.run, editing.spaces));
+                    self.table(align, rows, spaces, size, colour, (x, top, width), &mut out)?
+                }
             }
             Kind::AlertTitle(alert) => {
                 let layout = self.gfx.plain(alert.label(), size, true, false, width)?;
@@ -856,16 +871,26 @@ impl State {
     }
 
     fn table(
-        &mut self, align: &[Align], rows: &[Vec<Cell>], size: f32, colour: u32,
+        &mut self, align: &[Align], rows: &[Vec<Cell>], spaces: (usize, usize), size: f32, colour: u32,
         (x, y, width): (f32, f32, f32), out: &mut Laid,
     ) -> Result<f32> {
         let columns = align.len();
         let pad = CELL_PAD.0 * 2.0;
+        // Spaces after the text are left out by markdown, but not while they are being typed.
+        let spaced = rows.iter().flatten().nth(spaces.0).filter(|_| spaces.1 > 0).map(|cell| {
+            let mut rich = cell.rich.clone();
+            rich.text.extend(std::iter::repeat_n('\u{A0}', spaces.1));
+            rich
+        });
+        let rich_of = |row: usize, column: usize| match &spaced {
+            Some(rich) if row * columns + column == spaces.0 => rich,
+            _ => &rows[row][column].rich,
+        };
         let mut natural = vec![0.0f32; columns];
         let mut min = vec![0.0f32; columns];
         for (index, row) in rows.iter().enumerate() {
-            for (column, cell) in row.iter().enumerate().take(columns) {
-                let layout = self.rich_layout(&cell.rich, size, index == 0, 100_000.0)?;
+            for column in 0..row.len().min(columns) {
+                let layout = self.rich_layout(rich_of(index, column), size, index == 0, 100_000.0)?;
                 // A little slack, so rounding never wraps a cell that fits.
                 natural[column] = natural[column].max(metrics(&layout).width + pad + 1.0);
                 let word = unsafe { layout.DetermineMinWidth()? };
@@ -880,12 +905,17 @@ impl State {
             let background = out.fills.len();
             let mut left = x;
             let mut height = size * 1.33;
-            for (column, cell) in row.iter().enumerate().take(columns) {
+            for column in 0..row.len().min(columns) {
                 let area = (left + CELL_PAD.0, at + CELL_PAD.1, (widths[column] - pad).max(1.0));
-                height = height.max(self.rich(&cell.rich, size, index == 0, colour, area, align[column], out)?);
+                height = height.max(self.rich(rich_of(index, column), size, index == 0, colour, area, align[column], out)?);
                 left += widths[column];
             }
             height += 2.0 * CELL_PAD.1;
+            let mut left = x;
+            for width in &widths[..row.len().min(columns)] {
+                out.cells.push(rect(left, at, *width, height));
+                left += width;
+            }
             if index == 0 {
                 // Goes behind anything the cells added.
                 out.fills.insert(background, line(rect(x, at, total, height), theme.code));
@@ -1003,7 +1033,9 @@ impl State {
                 unsafe { target.FillRoundedRectangle(&bar, &brush) };
             }
         }
+        let drawn = self.draw_editing(&target);
         unsafe { target.EndDraw(None, None)? };
+        drawn?;
         if self.entries.iter().filter(|entry| entry.laid.is_some()).count() > MAX_LAID {
             let keep = self.anchor.saturating_sub(200)..last + 200;
             for (index, entry) in self.entries.iter_mut().enumerate() {
@@ -1161,6 +1193,10 @@ impl State {
             }
             let laid = state.entries[index].laid.as_ref()?;
             let (x, y) = (x - left, y - top);
+            // In a table, a click belongs to the cell it is in, however little text that has.
+            let cell = laid.cells.iter().position(|cell| {
+                x >= cell.left && x < cell.right && y >= cell.top && y < cell.bottom
+            });
             let distance = |run: &Run| {
                 let size = metrics(&run.layout);
                 let outside = |at: f32, start: f32, len: f32| (start - at).max(at - start - len).max(0.0);
@@ -1170,6 +1206,7 @@ impl State {
                 .runs
                 .iter()
                 .enumerate()
+                .filter(|(run, _)| cell.is_none_or(|cell| cell == *run))
                 .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)));
             let Some((run, nearest)) = nearest else {
                 return Some((Pos { block: index, run: 0, offset: 0 }, false));
@@ -1306,6 +1343,7 @@ impl Viewer {
                 WINDOW_EX_STYLE(0), w!("MarkdownViewer"), w!(""), style, 0, 0, 0, 0,
                 Some(owner), None, Some(instance), None,
             )?;
+            let icon_font = editing::icon_font(&dwrite);
             let state = State {
                 hwnd,
                 gfx: Gfx {
@@ -1319,6 +1357,7 @@ impl Viewer {
                     dpi: 96.0,
                     fonts,
                     code,
+                    icon_font,
                 },
                 doc: Default::default(),
                 entries: Vec::new(),
@@ -1334,6 +1373,8 @@ impl Viewer {
                 pressed_link: None,
                 across: HashMap::new(),
                 dragging: None,
+                pressed_cell: false,
+                editing: None,
             };
             let viewer = Rc::new(Viewer {
                 hwnd,
@@ -1411,6 +1452,7 @@ impl Viewer {
             state.base = base;
             state.pictures.clear();
             state.across.clear();
+            state.editing = None;
             (state.anchor, state.offset) = (0, 0.0);
             state.selection = Default::default();
             state.relayout();
@@ -1546,6 +1588,32 @@ impl Viewer {
                     }
                 }
             }
+            WM_TIMER if wparam.0 == BLINK => self.blink(),
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                if let Ok(state) = self.state.try_borrow()
+                    && state.editing.is_some()
+                {
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                return None;
+            }
+            WM_IME_STARTCOMPOSITION => {
+                if let Some(place) = self.caret_place() {
+                    unsafe {
+                        let context = ImmGetContext(hwnd);
+                        let form = COMPOSITIONFORM {
+                            dwStyle: CFS_POINT,
+                            ptCurrentPos: POINT { x: place.left, y: place.top },
+                            ..Default::default()
+                        };
+                        let _ = ImmSetCompositionWindow(context, &form);
+                        let _ = ImmReleaseContext(hwnd, context);
+                    }
+                }
+                return None;
+            }
             WM_TIMER => unsafe {
                 let _ = KillTimer(Some(hwnd), wparam.0);
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1632,7 +1700,12 @@ impl Viewer {
             WM_KEYDOWN => {
                 let control = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 let page = self.state.borrow().height * 0.9;
-                match VIRTUAL_KEY(wparam.0 as u16) {
+                let key = VIRTUAL_KEY(wparam.0 as u16);
+                // Other keys belong to the text.
+                if self.state.borrow().editing.is_some() && key != VK_PRIOR && key != VK_NEXT {
+                    return None;
+                }
+                match key {
                     VK_UP => self.scroll_by(-48.0),
                     VK_DOWN => self.scroll_by(48.0),
                     VK_PRIOR => self.scroll_by(-page),
@@ -1650,6 +1723,9 @@ impl Viewer {
                     _ => return None,
                 }
             }
+            WM_CHAR if self.is_editing() => unsafe {
+                SendMessageW(self.owner, WM_VIEWER_TYPED, Some(wparam), None);
+            },
             WM_LBUTTONDOWN => {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
@@ -1657,7 +1733,21 @@ impl Viewer {
                 }
                 let (x, y) = self.point(lparam);
                 let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let button = self.state.borrow_mut().button_at(x, y);
+                if let Some((index, area)) = button {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    self.button_pressed(index, area);
+                    return Some(LRESULT(0));
+                }
+                if self.state.borrow_mut().on_bar(x, y) {
+                    return Some(LRESULT(0));
+                }
+                let in_cell = self.state.borrow_mut().cell_at(x, y).is_some();
+                let follow = !in_cell || unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 self.update(|state| {
+                    state.pressed_cell = in_cell;
                     if let Some(strip) = state.strips().into_iter().find(|strip| strip.holds(x, y)) {
                         let bar = strip.bar();
                         let on_bar = x >= bar.left && x < bar.right;
@@ -1667,7 +1757,8 @@ impl Viewer {
                         state.across.insert(strip.listing, strip.for_bar(x - taken));
                         return;
                     }
-                    state.pressed_link = state.link_at(x, y);
+                    // In a table, a click is for typing. Ctrl opens the link.
+                    state.pressed_link = if follow { state.link_at(x, y) } else { None };
                     if let Some((pos, _)) = state.locate(x, y) {
                         state.selection.1 = pos;
                         if !extend {
@@ -1676,6 +1767,7 @@ impl Viewer {
                         state.selecting = true;
                     }
                 });
+                self.pressed(in_cell);
             }
             WM_LBUTTONDBLCLK => {
                 let (x, y) = self.point(lparam);
@@ -1684,8 +1776,49 @@ impl Viewer {
                         state.selection = state.word_at(pos);
                     }
                 });
+                let in_cell = self.state.borrow_mut().cell_at(x, y).is_some();
+                self.pressed(in_cell);
             }
+            WM_RBUTTONDOWN => {
+                unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                }
+                // The menu is about the cell under the mouse, and about the selection if that is there.
+                let (x, y) = self.point(lparam);
+                if self.state.borrow_mut().on_bar(x, y) {
+                    return Some(LRESULT(0));
+                }
+                let (moved, in_cell) = {
+                    let mut state = self.state.borrow_mut();
+                    let cell = state.cell_at(x, y);
+                    let (a, b) = state.selection;
+                    let selected = a != b && cell == Some((a.block, a.run)) && cell == Some((b.block, b.run));
+                    if cell.is_some() && !selected {
+                        if let Some((pos, _)) = state.locate(x, y) {
+                            state.selection = (pos, pos);
+                        }
+                        (true, true)
+                    } else {
+                        (cell.is_none(), false)
+                    }
+                };
+                if moved {
+                    self.pressed(in_cell);
+                }
+            }
+            WM_MOUSELEAVE => self.hover(-1.0, -1.0),
             WM_MOUSEMOVE => {
+                let (x, y) = self.point(lparam);
+                self.hover(x, y);
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut track);
+                }
                 let dragging = self.state.borrow().dragging;
                 if let Some((listing, taken)) = dragging {
                     let (x, _) = self.point(lparam);
@@ -1709,6 +1842,14 @@ impl Viewer {
             }
             WM_LBUTTONUP => {
                 let (x, y) = self.point(lparam);
+                let selected = {
+                    let state = self.state.borrow();
+                    state.selecting && state.selection.0 != state.selection.1
+                };
+                if selected {
+                    let in_cell = self.state.borrow().pressed_cell;
+                    self.pressed(in_cell);
+                }
                 let link = {
                     let mut state = self.state.borrow_mut();
                     state.selecting = false;
@@ -1737,9 +1878,12 @@ impl Viewer {
                     let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point);
                     let (x, y) = self.point(LPARAM((point.y << 16 | point.x & 0xFFFF) as isize));
                     let mut state = self.state.borrow_mut();
-                    let on_link = state.link_at(x, y).is_some();
+                    let on_bar = state.on_bar(x, y);
+                    let follow = state.cell_at(x, y).is_none() || GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    let on_link = !on_bar && follow && state.link_at(x, y).is_some();
                     let on_strip = state.strips().iter().any(|strip| strip.holds(x, y));
-                    let on_text = !on_strip && state.locate(x, y).is_some_and(|(_, inside)| inside);
+                    let in_cell = !on_bar && state.cell_at(x, y).is_some();
+                    let on_text = in_cell || !on_strip && !on_bar && state.locate(x, y).is_some_and(|(_, inside)| inside);
                     LoadCursorW(None, if on_link { IDC_HAND } else if on_text { IDC_IBEAM } else { IDC_ARROW })
                 };
                 unsafe { SetCursor(cursor.ok()) };

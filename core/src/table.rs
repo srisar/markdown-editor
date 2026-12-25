@@ -188,6 +188,27 @@ pub fn apply(source: &str, block: &Block, row: usize, column: usize, caret: usiz
     Some(Change { range: start..start + written.len(), text, select: select..select })
 }
 
+/// Deletes a whole table, and the empty line after it.
+pub fn delete(source: &str, block: &Block) -> Change {
+    let start = block.src.start;
+    let mut end = start + source[block.src.clone()].trim_end().len();
+    // In a quote or a list, the line starts with something that stays.
+    if source[..start].is_empty() || source[..start].ends_with('\n') {
+        let after = |at: usize| source[at..].find('\n').map_or(source.len(), |found| at + found + 1);
+        end = after(end);
+        if source[end..after(end)].trim().is_empty() {
+            end = after(end);
+        }
+    }
+    Change { range: start..end, text: String::new(), select: start..start }
+}
+
+/// The markdown of a table, without what a quote or a list puts in front of its lines.
+pub fn markdown(source: &str, block: &Block) -> String {
+    let lines = source[block.src.clone()].trim_end().lines();
+    lines.map(|line| line.trim_start_matches([' ', '\t', '>'])).collect::<Vec<_>>().join("\n")
+}
+
 /// Longer cells than this don't make the whole column wider.
 const WIDEST: usize = 80;
 

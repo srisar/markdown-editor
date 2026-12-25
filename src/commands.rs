@@ -59,6 +59,18 @@ pub const RULE: u16 = 174;
 pub const FOOTNOTE: u16 = 175;
 /// `ALERT + index` into the kinds of alerts.
 pub const ALERT: u16 = 180;
+/// Changes to the table with the caret. Moving a row up or down is `MOVE_UP` and `MOVE_DOWN`.
+pub const ROW_ABOVE: u16 = 185;
+pub const ROW_BELOW: u16 = 186;
+pub const ROW_DELETE: u16 = 187;
+pub const COLUMN_BEFORE: u16 = 188;
+pub const COLUMN_AFTER: u16 = 189;
+pub const COLUMN_LEFT: u16 = 190;
+pub const COLUMN_RIGHT: u16 = 191;
+pub const COLUMN_DELETE: u16 = 192;
+pub const TABLE_COPY: u16 = 193;
+pub const TABLE_TIDY: u16 = 194;
+pub const TABLE_DELETE: u16 = 195;
 /// `RECENT + index`.
 pub const RECENT: u16 = 200;
 

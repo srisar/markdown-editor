@@ -84,6 +84,22 @@ pub fn read(owner: HWND) -> Option<Content> {
     }
 }
 
+pub fn text(owner: HWND) -> Option<String> {
+    unsafe {
+        let _open = Open::new(owner)?;
+        let memory = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0);
+        let start = GlobalLock(memory) as *const u16;
+        if start.is_null() {
+            return None;
+        }
+        let units = std::slice::from_raw_parts(start, GlobalSize(memory) / 2);
+        let len = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+        let text = String::from_utf16_lossy(&units[..len]);
+        let _ = GlobalUnlock(memory);
+        Some(text)
+    }
+}
+
 /// The files in a drop or on the clipboard.
 pub fn files(drop: HDROP) -> Vec<PathBuf> {
     unsafe {
