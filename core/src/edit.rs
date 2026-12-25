@@ -36,7 +36,7 @@ pub fn enter(before: &str, after: &str) -> Enter {
 }
 
 /// Reads a marker such as `- `, `3. ` or `- [x] `. Returns the one that should follow it, and its length.
-fn list_marker(line: &str) -> Option<(String, usize)> {
+pub(crate) fn list_marker(line: &str) -> Option<(String, usize)> {
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     let (next, len) = match line.as_bytes().get(digits)? {
         b'-' | b'*' | b'+' if digits == 0 => (line[..1].to_string(), 1),
@@ -113,18 +113,7 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
     start..end
 }
 
-/// Makes a line a heading of `level`, or plain text if it already is one (or level is 0).
-pub fn set_heading(line: &str, level: usize) -> String {
-    let current = crate::insert::heading_level(line);
-    let title = if current > 0 { line[current..].trim_start() } else { line };
-    if level == 0 || level == current {
-        title.to_string()
-    } else {
-        format!("{} {title}", "#".repeat(level))
-    }
-}
-
-/// Adds `prefix` (such as `- `) to every non-blank line, or removes it if all have it.
+/// Adds `prefix` (such as `> `) to every non-blank line, or removes it if all have it.
 pub fn toggle_prefix(lines: &str, prefix: &str) -> String {
     let blank = |line: &str| line.trim().is_empty();
     if lines.split('\n').all(blank) {

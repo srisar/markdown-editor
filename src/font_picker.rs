@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::menu::{Look, round};
+use crate::menu::{self, Look, round};
 use crate::theme::bgr;
 use crate::viewer::colour;
 
@@ -383,8 +383,20 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 SetBkColor(dc, COLORREF(bgr(picker.look.theme.editor) as u32));
                 return LRESULT(picker.background.0 as isize);
             }
+            WM_MEASUREITEM => {
+                let item = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
+                if item.CtlType == ODT_MENU {
+                    menu::measure(item, picker.look);
+                }
+                return LRESULT(1);
+            }
             WM_DRAWITEM => {
-                picker.draw_row(&*(lparam.0 as *const DRAWITEMSTRUCT));
+                let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                if item.CtlType == ODT_MENU {
+                    menu::draw(item, picker.look);
+                } else {
+                    picker.draw_row(item);
+                }
                 return LRESULT(1);
             }
             WM_COMMAND if (wparam.0 & 0xFFFF) as i32 == EDIT && (wparam.0 >> 16) as u32 == EN_CHANGE => {
@@ -406,6 +418,10 @@ extern "system" fn edit_procedure(
             WM_KEYDOWN if picker.key(VIRTUAL_KEY(wparam.0 as u16)) => LRESULT(0),
             // Without this, Windows beeps for keys the box can't use.
             WM_CHAR if matches!(wparam.0, 9 | 13 | 27) => LRESULT(0),
+            WM_CONTEXTMENU => {
+                let _ = menu::show_for_text_box(edit, picker.window, picker.look, lparam);
+                LRESULT(0)
+            }
             WM_MOUSEWHEEL => SendMessageW(picker.list, message, Some(wparam), Some(lparam)),
             _ => DefSubclassProc(edit, message, wparam, lparam),
         }

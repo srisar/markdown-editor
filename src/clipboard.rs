@@ -41,6 +41,14 @@ impl Drop for Open {
     }
 }
 
+/// Whether there is anything the editor can paste.
+pub fn can_paste() -> bool {
+    let png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    [CF_UNICODETEXT.0 as u32, CF_HDROP.0 as u32, CF_BITMAP.0 as u32, png]
+        .into_iter()
+        .any(|format| unsafe { IsClipboardFormatAvailable(format) }.is_ok())
+}
+
 /// Files or a picture. `None` if there is neither, or if there is text, which comes first:
 /// programs such as Excel offer a picture of whatever text was copied.
 pub fn read(owner: HWND) -> Option<Content> {
