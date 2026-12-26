@@ -654,7 +654,7 @@ impl State {
                 }
                 bottom
             }
-            Kind::Code { lang, text, first, last, line, digits } => {
+            Kind::Code { lang, text, first, last, line, digits, .. } => {
                 let above = if *first { top + CODE_PAD } else { 0.0 };
                 let size = self.gfx.fonts.code_size * self.gfx.zoom;
                 let look = self.gfx.code;

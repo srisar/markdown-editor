@@ -86,6 +86,16 @@ pub struct Piece {
     pub exact: bool,
 }
 
+/// Where a line of code is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeLine {
+    /// In bytes from the start of the block.
+    pub at: usize,
+    /// So many spaces at the start are shown, but not in the source: a tab is partly the indent of
+    /// the list that the code is in.
+    pub extra: usize,
+}
+
 /// A cell of a table.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cell {
@@ -145,8 +155,17 @@ pub enum Kind {
     Heading { level: u8, text: Rich, slug: String },
     /// Long code is split into pieces; `first`/`last` say where the box starts and ends.
     /// `line` is the number of the first line, from 1, and `digits` how many digits the last
-    /// number of the whole listing has.
-    Code { lang: String, text: String, first: bool, last: bool, line: usize, digits: usize },
+    /// number of the whole listing has. `lines` says where the lines are in the source. It is `None`
+    /// for code that can't be edited, and empty if the source has no line between the marks.
+    Code {
+        lang: String,
+        text: String,
+        first: bool,
+        last: bool,
+        line: usize,
+        digits: usize,
+        lines: Option<Vec<CodeLine>>,
+    },
     /// The first row is the header.
     Table { align: Vec<Align>, rows: Vec<Vec<Cell>> },
     AlertTitle(Alert),
@@ -348,6 +367,52 @@ struct Leaf {
     base: Option<usize>,
 }
 
+/// Code while it is being read.
+struct Code {
+    lang: String,
+    text: String,
+    /// Where each line starts, from the start of the document, if it can be edited.
+    lines: Option<Vec<CodeLine>>,
+    /// Where the last of the text ended.
+    end: usize,
+}
+
+impl Code {
+    fn new(lang: String, can_edit: bool) -> Code {
+        Code { lang, text: String::new(), lines: can_edit.then(Vec::new), end: 0 }
+    }
+
+    fn push(&mut self, source: &str, text: &str, range: &Range<usize>) {
+        let starts_line = self.text.is_empty() || self.text.ends_with('\n');
+        self.text.push_str(text);
+        let before = std::mem::replace(&mut self.end, range.end);
+        let Some(lines) = &mut self.lines else { return };
+        // The parser loses some line breaks in files that use a single carriage return for them.
+        let ends_line = text.starts_with('\n') && source.get(before..range.start) == Some("\r");
+        let is_next = starts_line || range.start == before || ends_line;
+        if source.get(range.clone()) != Some(text) || text.contains('\r') || !is_next {
+            if starts_line && range.is_empty() && text.bytes().all(|b| b == b' ') {
+                lines.push(CodeLine { at: range.start, extra: text.len() });
+            } else {
+                self.lines = None;
+            }
+            return;
+        }
+        let mut at = range.start;
+        // After spaces that aren't in the source, the line has been added already.
+        let mut is_new = starts_line;
+        for line in text.split_inclusive('\n') {
+            if is_new {
+                // An empty line can end with two characters too.
+                let len = (line == "\n" && source[..at].ends_with('\r')) as usize;
+                lines.push(CodeLine { at: at - len, extra: 0 });
+            }
+            at += line.len();
+            is_new = true;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Builder<'a> {
     source: &'a str,
@@ -362,8 +427,8 @@ struct Builder<'a> {
     links: Vec<Arc<str>>,
     /// The open image and how many images are nested in its description.
     image: Option<(Image, usize)>,
-    /// Collected text and language of an open code or metadata block.
-    code: Option<(String, String)>,
+    /// The open code or metadata block.
+    code: Option<Code>,
     html: Option<String>,
     align: Vec<Align>,
     rows: Vec<Vec<Cell>>,
@@ -395,8 +460,8 @@ impl Builder<'_> {
             Event::Start(tag) => self.start(tag, range),
             Event::End(tag) => self.end(tag, range),
             Event::Text(text) => {
-                if let Some((_, code)) = &mut self.code {
-                    code.push_str(&text);
+                if let Some(code) = &mut self.code {
+                    code.push(self.source, &text, &range);
                 } else {
                     self.open_leaf(&range);
                     self.text(&text, &range);
@@ -489,15 +554,14 @@ impl Builder<'_> {
                 }
             }
             Tag::CodeBlock(kind) => {
-                let lang = match kind {
+                self.code = Some(match kind {
                     CodeBlockKind::Fenced(info) => {
-                        info.split([' ', ',', '{']).next().unwrap_or_default().to_string()
+                        Code::new(info.split([' ', ',', '{']).next().unwrap_or_default().to_string(), true)
                     }
-                    CodeBlockKind::Indented => String::new(),
-                };
-                self.code = Some((lang, String::new()));
+                    CodeBlockKind::Indented => Code::new(String::new(), false),
+                });
             }
-            Tag::MetadataBlock(_) => self.code = Some(("yaml".into(), String::new())),
+            Tag::MetadataBlock(_) => self.code = Some(Code::new("yaml".into(), false)),
             Tag::HtmlBlock => self.html = Some(String::new()),
             Tag::List(first) => self.lists.push(first),
             Tag::Item => {
@@ -559,8 +623,8 @@ impl Builder<'_> {
                 }
             }
             TagEnd::CodeBlock | TagEnd::MetadataBlock(_) => {
-                if let Some((lang, text)) = self.code.take() {
-                    self.emit_code(range, lang, &text);
+                if let Some(code) = self.code.take() {
+                    self.emit_code(range, code);
                 }
             }
             TagEnd::HtmlBlock => {
@@ -651,9 +715,11 @@ impl Builder<'_> {
         }
     }
 
-    fn emit_code(&mut self, src: Range<usize>, lang: String, text: &str) {
+    fn emit_code(&mut self, src: Range<usize>, code: Code) {
+        let Code { lang, text, lines: places, .. } = code;
         let text = text.replace("\r\n", "\n");
         let text = text.strip_suffix('\n').unwrap_or(&text);
+        let places = places.filter(|places| places.is_empty() || places.len() == text.split('\n').count());
         let mut pieces = Vec::new();
         let (mut start, mut lines) = (0, 0);
         for (at, _) in text.match_indices('\n') {
@@ -664,14 +730,22 @@ impl Builder<'_> {
             }
         }
         pieces.push(start..text.len());
-        // Where a piece sits in the source is estimated from its share of the text.
+        // Where a piece sits in the source is estimated from its share of the text if need be.
         let total = text.len().max(1);
         let digits = (text.matches('\n').count() + 1).ilog10() as usize + 1;
-        let place = |at: usize| src.start + src.len() * at / total;
+        let place = |index: usize, at: usize| match &places {
+            Some(places) if index > 0 => places[index * CODE_CHUNK_LINES].at,
+            _ => src.start + src.len() * at / total,
+        };
         let count = pieces.len();
         for (index, piece) in pieces.into_iter().enumerate() {
             let last = index + 1 == count;
-            let end = if last { src.end } else { place(piece.end) };
+            let start = place(index, piece.start);
+            let end = if last { src.end } else { place(index + 1, piece.end) };
+            let lines = places.as_ref().map(|places| {
+                let own = places.iter().skip(index * CODE_CHUNK_LINES).take(CODE_CHUNK_LINES);
+                own.map(|line| CodeLine { at: line.at - start, ..*line }).collect()
+            });
             let kind = Kind::Code {
                 lang: lang.clone(),
                 text: text[piece.clone()].to_string(),
@@ -679,8 +753,9 @@ impl Builder<'_> {
                 last,
                 line: index * CODE_CHUNK_LINES + 1,
                 digits,
+                lines,
             };
-            self.emit(place(piece.start)..end, kind, false);
+            self.emit(start..end, kind, false);
         }
     }
 

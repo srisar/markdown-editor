@@ -142,3 +142,89 @@ fn places_after_the_line_with_the_caret_are_right() {
     let blocks = parse_open("- \n", Syntax::default(), Some(2)).blocks;
     assert_eq!((blocks[0].src.start, rich(&blocks[0]).pieces.len()), (2, 0));
 }
+
+/// Each line of the code in the source, after the spaces that aren't there. `None` if it can't be
+/// edited.
+fn code(source: &str) -> Option<Vec<(usize, String)>> {
+    let mut out = Vec::new();
+    for block in parse(source).blocks {
+        let Kind::Code { text, lines, .. } = block.kind else { continue };
+        let lines = lines?;
+        assert!(lines.is_empty() && text.is_empty() || lines.len() == text.split('\n').count(), "{source:?}");
+        for (line, text) in lines.iter().zip(text.split('\n')) {
+            let at = block.src.start + line.at;
+            assert_eq!(&source[at..at + text.len() - line.extra], &text[line.extra..], "{source:?}");
+            assert!(text[..line.extra].bytes().all(|b| b == b' '), "{source:?}");
+            out.push((at, text.to_string()));
+        }
+    }
+    Some(out)
+}
+
+fn lines(parts: &[(usize, &str)]) -> Option<Vec<(usize, String)>> {
+    Some(parts.iter().map(|(at, text)| (*at, text.to_string())).collect())
+}
+
+#[test]
+fn lines_of_code_have_a_place() {
+    assert_eq!(code("```rust\nfn a() {\n\n\tx();\n}\n```\n"), lines(&[(8, "fn a() {"), (17, ""), (18, "\tx();"), (24, "}")]));
+    assert_eq!(code("```\r\na\r\n\r\nb\r\n```\r\n"), lines(&[(5, "a"), (8, ""), (10, "b")]));
+    assert_eq!(code("- b\n  ```\n  c\n    d\n\n  e\n  ```\n"), lines(&[(12, "c"), (16, "  d"), (20, ""), (23, "e")]));
+    assert_eq!(code("> ~~~py\n> d\n>\n>e\n> ~~~\n"), lines(&[(10, "d"), (13, ""), (15, "e")]));
+    assert_eq!(code("  ```\n  a\n b\n  ```\n"), lines(&[(8, "a"), (11, "b")]));
+    // An empty line at the end, and only that.
+    assert_eq!(code("```\na\n\n```\n"), lines(&[(4, "a"), (6, "")]));
+    assert_eq!(code("```\n\n```\n"), lines(&[(4, "")]));
+    // Nothing there yet.
+    assert_eq!(code("```\n```\n"), lines(&[]));
+    assert_eq!(code("```"), lines(&[]));
+    // Not closed.
+    assert_eq!(code("```\nno end"), lines(&[(4, "no end")]));
+    assert_eq!(code("```\na\n"), lines(&[(4, "a")]));
+}
+
+#[test]
+fn part_of_a_tab_is_not_in_the_source() {
+    assert_eq!(code("- ```\n\tz\n  ```\n"), lines(&[(7, "  z")]));
+}
+
+#[test]
+fn some_code_has_no_places() {
+    assert_eq!(code("    four\n"), None);
+    assert_eq!(code("    ```\n"), None);
+    assert_eq!(code("---\ntitle: x\n---\n"), None);
+}
+
+#[test]
+fn parts_of_long_code_start_at_their_first_line() {
+    let body: Vec<String> = (0..CODE_CHUNK_LINES * 2 + 5).map(|i| format!("line {i}")).collect();
+    let source = format!("a\n\n> ```\n> {}\n> ```\n\nb\n", body.join("\n> "));
+    let found = code(&source).unwrap();
+    assert_eq!(found.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), body);
+    let blocks = parse(&source).blocks;
+    assert_eq!(blocks.len(), 5);
+    assert!(source[blocks[1].src.start..].starts_with("```\n"));
+    assert!(source[blocks[2].src.start..].starts_with("line 100\n"));
+    assert!(source[blocks[3].src.start..].starts_with("line 200\n"));
+    assert_eq!((blocks[1].src.end, blocks[2].src.end), (blocks[2].src.start, blocks[3].src.start));
+    assert!(source[..blocks[3].src.end].ends_with("```"));
+}
+
+#[test]
+fn places_of_code_hold_for_any_document() {
+    let parts = [
+        "a", " ", "\n", "\n", "\n\n", "\r\n", "\r", "\t", "> ", ">", "- ", "1. ", "```", "```\n", "~~~", "~~~\n", "````\n",
+        "  ", "    ", "é", "&amp;", "\\", "`", "[^1]: ", "\0", "---\n",
+    ];
+    let mut seed = 5u32;
+    let mut editable = 0;
+    for _ in 0..60_000 {
+        let mut source = String::new();
+        for _ in 0..12 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            source += parts[(seed >> 16) as usize % parts.len()];
+        }
+        editable += code(&source).is_some_and(|lines| !lines.is_empty()) as usize;
+    }
+    assert!(editable > 5000, "{editable}");
+}
