@@ -1467,6 +1467,7 @@ impl App {
             self.sync_viewer();
         }
         self.focus_document();
+        self.update_status();
     }
 
     fn menu_look(&self) -> menu::Look {
@@ -1698,7 +1699,11 @@ impl App {
     /// Asks how large the table should be and inserts it.
     fn ask_table_size(&self) {
         let picked = table_grid::pick(self.hwnd, self.toolbar_place(cmd::TABLE_SIZE), &self.menu_look());
-        self.focus_document();
+        // The click that closed the grid can have chosen the other pane.
+        let focus = unsafe { GetFocus() };
+        if focus != self.sci.hwnd && focus != self.viewer.hwnd {
+            self.focus_document();
+        }
         match picked {
             Ok(Some(size)) => {
                 self.table_size.set(size);

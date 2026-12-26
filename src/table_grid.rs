@@ -81,6 +81,16 @@ pub fn pick(owner: HWND, field: RECT, look: &Look) -> Result<Option<(usize, usiz
     }
 }
 
+/// Where a square starts, counted from 0.
+fn edge(index: i32, start: i32, scale: impl Fn(i32) -> i32) -> i32 {
+    scale(start + index * STEP)
+}
+
+/// Which of the squares a point belongs to, counted from 1.
+fn square(at: i32, start: i32, count: i32, scale: impl Fn(i32) -> i32) -> i32 {
+    1 + (1..count).filter(|index| edge(*index, start, &scale) <= at).count() as i32
+}
+
 /// Under the field, or above it where there is no room below.
 fn place(field: RECT, width: i32, height: i32, gap: i32) -> (i32, i32) {
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -141,9 +151,8 @@ impl Grid<'_> {
     /// The square under the mouse, or the nearest one inside the window. `None` for the title.
     fn square_at(&self, lparam: LPARAM) -> Option<(i32, i32)> {
         let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
-        let step = self.look.scale(STEP).max(1);
-        let (x, y) = (x - self.look.scale(PAD), y - self.look.scale(TITLE));
-        (y >= 0).then(|| ((x.max(0) / step + 1).min(COLUMNS), (y / step + 1).min(ROWS)))
+        let scale = |size| self.look.scale(size);
+        (y >= scale(TITLE)).then(|| (square(x, PAD, COLUMNS, scale), square(y, TITLE, ROWS, scale)))
     }
 
     fn key(&self, key: VIRTUAL_KEY) {
@@ -172,20 +181,21 @@ impl Grid<'_> {
             let before = SelectObject(dc, bitmap.into());
             let brush = |colour: u32| CreateSolidBrush(COLORREF(bgr(colour) as u32));
             let (back, line) = (brush(theme.bar), brush(theme.border));
-            let (chosen, edge, square) = (brush(theme.pressed), brush(theme.accent), brush(theme.faint));
+            let (chosen, chosen_line, square_line) = (brush(theme.pressed), brush(theme.accent), brush(theme.faint));
             FillRect(dc, &client, back);
             FrameRect(dc, &client, line);
             let (columns, rows) = self.size.get();
             let side = look.scale(SQUARE);
             for row in 0..ROWS {
                 for column in 0..COLUMNS {
-                    let (left, top) = (look.scale(PAD + column * STEP), look.scale(TITLE + row * STEP));
+                    let scale = |size| look.scale(size);
+                    let (left, top) = (edge(column, PAD, scale), edge(row, TITLE, scale));
                     let area = RECT { left, top, right: left + side, bottom: top + side };
                     let is_chosen = column < columns && row < rows;
                     if is_chosen {
                         FillRect(dc, &area, chosen);
                     }
-                    FrameRect(dc, &area, if is_chosen { edge } else { square });
+                    FrameRect(dc, &area, if is_chosen { chosen_line } else { square_line });
                 }
             }
             SetBkMode(dc, TRANSPARENT);
@@ -197,7 +207,7 @@ impl Grid<'_> {
             SelectObject(dc, font);
             let _ = BitBlt(screen, 0, 0, client.right, client.bottom, Some(dc), 0, 0, SRCCOPY);
             SelectObject(dc, before);
-            for object in [back, line, chosen, edge, square] {
+            for object in [back, line, chosen, chosen_line, square_line] {
                 let _ = DeleteObject(object.into());
             }
             let _ = DeleteObject(bitmap.into());
@@ -231,5 +241,25 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
         LRESULT(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_part_of_a_square_belongs_to_it() {
+        for dpi in [96, 120, 144, 168, 192, 240] {
+            let scale = |size: i32| size * dpi / 96;
+            for index in 0..COLUMNS {
+                let left = edge(index, PAD, scale);
+                for x in [left, left + scale(SQUARE) - 1] {
+                    assert_eq!(square(x, PAD, COLUMNS, scale), index + 1, "{dpi} {index}");
+                }
+            }
+            assert_eq!(square(0, PAD, COLUMNS, scale), 1);
+            assert_eq!(square(9999, PAD, COLUMNS, scale), COLUMNS);
+        }
     }
 }
