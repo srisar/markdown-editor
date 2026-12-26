@@ -117,6 +117,11 @@ impl<'a> Listing<'a> {
         Some(listing)
     }
 
+    /// Whether it has marks at its end. If not, it goes on until the end of what it is in.
+    pub fn is_closed(&self) -> bool {
+        self.close.is_some()
+    }
+
     /// The blocks that it is shown as.
     pub fn blocks(&self) -> Range<usize> {
         self.parts.clone()

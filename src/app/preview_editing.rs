@@ -8,12 +8,13 @@ use std::ops::Range;
 use mdcore::cells;
 use mdcore::edit::Change;
 use mdcore::flow::{Page, Point};
+use mdcore::listing::{Listing, is_code};
 use mdcore::model::{Block, Document, Kind, block_at, open_place, parse_with};
 use mdcore::table::Action;
 use mdcore::typing::Target as Text;
 
 use super::*;
-use crate::viewer::{Caret, PRESSED_BELOW, PRESSED_TEXT, neighbour, text_at, text_of};
+use crate::viewer::{Caret, PRESSED_BELOW, PRESSED_TEXT, joined, neighbour, text_at, text_of};
 
 #[derive(Default)]
 pub(super) struct PreviewEditing {
@@ -37,7 +38,7 @@ fn down(key: VIRTUAL_KEY) -> bool {
 }
 
 /// Both ends of a selection in the text, in order.
-fn points(caret: Caret) -> (Point, Point) {
+pub(super) fn points(caret: Caret) -> (Point, Point) {
     let (a, b) = (Point { block: caret.from, offset: caret.anchor }, Point { block: caret.block, offset: caret.caret });
     (a.min(b), a.max(b))
 }
@@ -189,8 +190,8 @@ impl App {
     /// Puts the caret in the text, in both panes.
     pub(super) fn go_to(&self, caret: Caret, by_line: bool) {
         let doc = self.viewer.document();
-        let rich = |block: usize| doc.blocks.get(block).and_then(|block| text_at(block, caret.row, caret.column));
-        let (Some(first), Some(last)) = (rich(caret.from), rich(caret.block)) else { return };
+        let text = |block: usize| doc.blocks.get(block).and_then(|block| text_at(block, caret.row, caret.column));
+        let (Some(first), Some(last)) = (text(caret.from), text(caret.block)) else { return };
         let forward = (caret.block, caret.caret) >= (caret.from, caret.anchor);
         let caret =
             Caret { anchor: first.snap(caret.anchor, !forward), caret: last.snap(caret.caret, forward), ..caret };
@@ -203,6 +204,11 @@ impl App {
         self.preview.missing.set(missing.then_some(caret));
         let syntax = self.settings.borrow().syntax;
         let places = self.sci.with_text(|text| {
+            if is_code(&doc.blocks[caret.block]) {
+                let code = Listing::new(text, &doc.blocks, caret.block, self.eol())?;
+                let place = |block, offset| code.to_source(Point { block, offset });
+                return Some((place(caret.from, caret.anchor), place(caret.block, caret.caret)));
+            }
             let target = |block: usize| Text::new(text, &doc.blocks[block], caret.row, column, syntax);
             let (first, last) = (target(caret.from)?, target(caret.block)?);
             Some(if missing {
@@ -220,11 +226,10 @@ impl App {
         self.preview.all.set(false);
         self.sci.send(SCI_SETSEL, anchor, at as isize);
         self.editor_followed();
-        if by_line {
-            self.viewer.set_caret_after_line_step(caret);
-        } else {
-            self.viewer.set_caret(Some(caret));
+        if !by_line {
+            self.viewer.forget_line_step();
         }
+        self.viewer.set_caret(Some(caret));
         self.show_open_line();
         self.update_status();
     }
@@ -266,10 +271,9 @@ impl App {
                 cells::find(text, &doc.blocks, byte, syntax).or_else(above)
             })
         };
-        let is_text = |block: usize| text_of(&doc.blocks[block]).is_some();
         let caret = find(anchor).zip(find(at)).filter(|(anchor, at)| {
             (anchor.block, anchor.row, anchor.column) == (at.block, at.row, at.column)
-                || (is_text(anchor.block) && is_text(at.block))
+                || (anchor.block != at.block && joined(&doc, anchor.block, at.block))
         });
         match caret {
             Some((anchor, at)) => self.viewer.set_caret(Some(Caret {
@@ -287,6 +291,7 @@ impl App {
     /// Changes the text, as one step for undo.
     pub(super) fn edit(&self, change: Change) {
         self.preview.all.set(false);
+        self.viewer.forget_line_step();
         self.while_changing(|| {
             if change.text.contains('\n') || change.text.chars().nth(2).is_some() {
                 // Such as a new paragraph, or something pasted: a step of its own for undo.
@@ -312,7 +317,7 @@ impl App {
     }
 
     /// Several changes that depend on each other, as one step for undo.
-    fn as_one_step(&self, changes: impl FnOnce()) {
+    pub(super) fn as_one_step(&self, changes: impl FnOnce()) {
         self.sci.send(SCI_BEGINUNDOACTION, 0, 0);
         changes();
         self.sci.send(SCI_ENDUNDOACTION, 0, 0);
@@ -338,11 +343,12 @@ impl App {
         }
     }
 
-    /// Runs `change` on the paragraphs with the selection. Does nothing in a table.
+    /// Runs `change` on the paragraphs with the selection. Does nothing in a table or in code.
     fn edit_page(&self, change: impl FnOnce(&Page, Point, Point) -> Option<Change>) {
         self.wait_for_preview();
         let doc = self.viewer.document();
-        let Some(caret) = self.selected_text().filter(|caret| !is_table(&doc, caret.block)) else { return };
+        let is_page = |caret: &Caret| !is_table(&doc, caret.block) && !is_code(&doc.blocks[caret.block]);
+        let Some(caret) = self.selected_text().filter(is_page) else { return };
         let (syntax, eol) = (self.settings.borrow().syntax, self.eol());
         let (from, to) = points(caret);
         let change = self.sci.with_text(|source| change(&Page { source, blocks: &doc.blocks, syntax, eol }, from, to));
@@ -372,6 +378,9 @@ impl App {
         let doc = self.viewer.document();
         let (syntax, eol) = (self.settings.borrow().syntax, self.eol());
         let (from, to) = points(caret);
+        if is_code(&doc.blocks[caret.block]) {
+            return None;
+        }
         self.sci.with_text(|source| {
             if is_table(&doc, caret.block) {
                 let target = Text::new(source, &doc.blocks[caret.block], caret.row, caret.column, syntax)?;
@@ -397,6 +406,9 @@ impl App {
         }
         if self.in_table() {
             return self.edit_text(|target, selection| target.insert(selection, &cells::clean(text)));
+        }
+        if self.in_code() {
+            return self.edit_code(|code, from, to| code.replace(from, to, text));
         }
         let is_letter = text.chars().nth(1).is_none();
         if self.is_across() {
@@ -434,7 +446,11 @@ impl App {
             return self.edit(Change { range: 0..self.sci.len(), ..Default::default() });
         }
         let Some(caret) = self.viewer.caret() else { return };
-        if caret.from != caret.block {
+        if self.in_code() {
+            if !caret.is_empty() {
+                self.edit_code(|code, from, to| code.replace(from, to, ""));
+            }
+        } else if caret.from != caret.block {
             self.edit_page(|page, from, to| page.replace(from, to, ""));
         } else if !caret.is_empty() {
             let text = caret.anchor.min(caret.caret)..caret.anchor.max(caret.caret);
@@ -446,7 +462,11 @@ impl App {
     fn erase(&self, forward: bool, by_word: bool) {
         self.wait_for_preview();
         let Some(caret) = self.viewer.caret().filter(Caret::is_empty) else { return self.delete_selected() };
-        match self.viewer.step(forward, by_word) {
+        let other = self.viewer.step(forward, by_word);
+        if self.in_code() {
+            return self.erase_code(caret, other, forward);
+        }
+        match other {
             Some(other) => {
                 let text = caret.caret.min(other)..caret.caret.max(other);
                 if !text.is_empty() {
@@ -454,7 +474,7 @@ impl App {
                 }
             }
             None if forward => self.edit_page(|page, _, at| page.delete_after(at.block)),
-            None => self.edit_page(|page, at, _| page.backspace(at.block)),
+            None => self.edit_page(|page, at, _| page.back_to_code(at.block).or_else(|| page.backspace(at.block))),
         }
     }
 
@@ -478,7 +498,9 @@ impl App {
             let before = self.sci.text_in(line.max(caret.end.saturating_sub(64))..caret.end);
             // Not where letters could complete an address for a link, which isn't shown.
             let is_plain = before.contains(char::is_alphabetic) && !before.contains(['[', '<', '&', '\\']);
-            if self.in_table() || is_plain {
+            // Before the first line of code, the caret is after the language.
+            let after_marks = before.contains("```") || before.contains("~~~");
+            if self.in_table() || (is_plain && !after_marks) {
                 let end = caret.end + text.len();
                 return self.edit(Change { range: caret, text, select: end..end });
             }
@@ -505,7 +527,7 @@ impl App {
         if !self.notice.borrow().is_empty() {
             self.notify("");
         }
-        let in_table = self.in_table();
+        let (in_table, in_code) = (self.in_table(), self.in_code());
         let command = match key {
             VK_LEFT if alt && !control && in_table => cmd::COLUMN_LEFT,
             VK_RIGHT if alt && !control && in_table => cmd::COLUMN_RIGHT,
@@ -534,9 +556,12 @@ impl App {
             VK_TAB if !control && in_table => {
                 self.next_cell(!shift, true);
             }
+            VK_TAB if !control && in_code => self.indent_in_preview(!shift),
             VK_TAB if !control => self.edit_page(|page, from, to| page.indent(from, to, !shift)),
             VK_RETURN if in_table && shift => self.edit_text(|target, selection| target.insert(selection, "<br>")),
             VK_RETURN if in_table => self.cell_below(),
+            VK_RETURN if in_code && control => self.leave_code(),
+            VK_RETURN if in_code => self.edit_code(|code, from, to| code.enter(from, to)),
             VK_RETURN => self.new_line(shift),
             VK_ESCAPE => {
                 self.leave_preview();
@@ -550,8 +575,13 @@ impl App {
     /// Starts a paragraph or item, or only a line of the same paragraph.
     fn new_line(&self, same_paragraph: bool) {
         self.wait_for_preview();
+        let language = self.settings.borrow().code_language.clone();
         let start = |page: &Page, from, to| {
-            if same_paragraph { page.line_break(from, to) } else { page.enter(from, to) }
+            if same_paragraph {
+                return page.line_break(from, to);
+            }
+            let code = if from == to { page.start_code(to, &language) } else { None };
+            code.or_else(|| page.enter(from, to))
         };
         if self.preview.all.get() {
             self.delete_selected();
@@ -575,7 +605,7 @@ impl App {
             return self.go_to(self.caret_at(block, offset), false);
         }
         let Some(from) = self.viewer.caret() else { return };
-        let in_table = is_table(&doc, from.block);
+        let (in_table, in_code) = (is_table(&doc, from.block), is_code(&doc.blocks[from.block]));
         // The other end of the selection stays where it is.
         let to = |to: Caret| if shift { Caret { from: from.from, anchor: from.anchor, ..to } } else { to };
         let here = |offset: usize| to(Caret { from: from.block, anchor: offset, caret: offset, ..from });
@@ -600,7 +630,10 @@ impl App {
                 Some(offset) => Some(here(offset)),
                 None if in_table && shift => None,
                 None if in_table && self.next_cell(forward, false) => return,
-                None => beside(),
+                None => match beside() {
+                    None if in_code && forward && !shift => return self.leave_code(),
+                    found => found,
+                },
             },
             VK_UP | VK_DOWN => match self.viewer.line_step(forward, shift) {
                 Some(found) if in_table && shift => {
@@ -608,23 +641,33 @@ impl App {
                     is_same.then(|| to(found))
                 }
                 Some(found) => Some(to(found)),
+                None if in_code && forward && !shift => return self.leave_code(),
                 None => return,
             },
             _ if control && !in_table => {
-                let block = if forward { doc.blocks.len() - 1 } else { 0 };
-                let is_text = |block: &usize| text_of(&doc.blocks[*block]).is_some();
-                let block = if is_text(&block) { Some(block) } else { neighbour(&doc, block, !forward, shift) };
+                // A selection only goes as far as it can.
+                let can_go = |block: &usize| {
+                    if shift { joined(&doc, from.block, *block) } else { text_at(&doc.blocks[*block], 0, 0).is_some() }
+                };
+                let mut blocks = 0..doc.blocks.len();
+                let block = if forward { blocks.rfind(can_go) } else { blocks.find(can_go) };
                 block.map(|block| {
                     let (row, column) = match &doc.blocks[block].kind {
                         Kind::Table { align, rows } if forward => (rows.len() - 1, align.len() - 1),
                         _ => (0, 0),
                     };
-                    let end = text_at(&doc.blocks[block], row, column).map_or(0, |rich| rich.text.len());
+                    let end = text_at(&doc.blocks[block], row, column).map_or(0, |text| text.text.len());
                     let offset = if forward { end } else { 0 };
                     to(Caret { row, column, ..self.caret_at(block, offset) })
                 })
             }
-            _ => self.viewer.line_edge(forward).map(here),
+            _ => self.viewer.line_edge(forward).map(|edge| {
+                let text = text_at(&doc.blocks[from.block], from.row, from.column).map_or("", |text| text.text);
+                // The first letter of the line first, and then the start.
+                let first = edge + text[edge..].len() - text[edge..].trim_start_matches([' ', '\t']).len();
+                let is_letter = in_code && !forward && text[first..].starts_with(|c| c != '\n');
+                here(if is_letter && from.caret != first { first } else { edge })
+            }),
         };
         if let Some(found) = found {
             self.go_to(found, matches!(key, VK_UP | VK_DOWN));
@@ -669,7 +712,11 @@ impl App {
                 }
             }
             cmd::PASTE => {
-                if !self.paste_files_or_picture()
+                if self.in_code() {
+                    if let Some(text) = clipboard::text(self.hwnd).filter(|text| !text.is_empty()) {
+                        self.insert_in_preview(&text);
+                    }
+                } else if !self.paste_files_or_picture()
                     && let Some(text) = clipboard::markdown(self.hwnd)
                         .or_else(|| clipboard::text(self.hwnd))
                         .filter(|text| !text.is_empty())
@@ -682,6 +729,7 @@ impl App {
                 self.delete_selected();
             }
             cmd::SELECT_ALL => self.select_all(),
+            _ if self.in_code() && self.code_command(command) => {}
             cmd::BOLD => self.toggle_mark_in_preview("**"),
             cmd::ITALIC => self.toggle_mark_in_preview("*"),
             cmd::STRIKE => self.toggle_mark_in_preview("~~"),
@@ -717,10 +765,8 @@ impl App {
             cmd::CODE_BLOCK => self.convert_text(|| self.toggle_code_block()),
             cmd::TABLE => self.insert_after_text(&blocks::new_table(self.eol()), blocks::TABLE_TITLE),
             cmd::RULE => {
-                // With a paragraph below it to go on in.
-                let text = format!("---{0}{0}", self.eol());
-                let end = text.len();
-                self.insert_after_text(&text, end..end);
+                let (text, select) = self.new_rule();
+                self.insert_after_text(&text, select);
             }
             cmd::FOOTNOTE => {
                 self.wait_for_preview();
@@ -742,8 +788,18 @@ impl App {
         true
     }
 
+    /// A horizontal line, with a paragraph below it to go on in.
+    pub(super) fn new_rule(&self) -> (String, Range<usize>) {
+        let text = format!("---{0}{0}", self.eol());
+        let end = text.len();
+        (text, end..end)
+    }
+
     fn select_all(&self) {
         self.wait_for_preview();
+        if self.in_code() && self.select_code() {
+            return;
+        }
         if self.in_table()
             && let Some(at) = self.viewer.caret()
         {
@@ -817,7 +873,10 @@ impl App {
             let src = doc.blocks[index].src.clone();
             src.start + self.sci.text_in(src).trim_end().len()
         };
-        let end = block_at(caret.block.max(caret.from));
+        // Long code is several blocks.
+        let is_part = |index: &usize| matches!(doc.blocks[*index].kind, Kind::Code { first: false, .. });
+        let last = caret.block.max(caret.from);
+        let end = block_at((last + 1..doc.blocks.len()).take_while(is_part).last().unwrap_or(last));
         self.preview.missing.set(None);
         self.preview.all.set(false);
         self.while_changing(|| {

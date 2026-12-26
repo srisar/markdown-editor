@@ -34,6 +34,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
+mod code_editing;
 mod preview_editing;
 mod table_editing;
 
@@ -982,7 +983,7 @@ impl App {
             if path.is_file() && self.may_discard() {
                 self.load(path);
             }
-        } else if self.view() == View::Preview && !self.in_preview() {
+        } else if self.in_code() || (self.view() == View::Preview && !self.in_preview()) {
             self.notify("Click where the picture should go, then drop it again");
         } else if !pictures.is_empty()
             && let Some(base) = self.picture_base()
@@ -1654,6 +1655,9 @@ impl App {
         if in_viewer && self.in_table() {
             menu.separator();
             self.add_table_items(&mut menu);
+        } else if in_viewer && self.in_code() {
+            menu.separator();
+            menu.item(cmd::CODE_BLOCK, "Turn into text\tCtrl+Shift+E", true, false);
         } else if !in_viewer || self.in_preview() {
             menu.separator();
             self.add_blocks(&mut menu, true)?;

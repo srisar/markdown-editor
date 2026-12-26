@@ -33,7 +33,7 @@ use windows_numerics::Vector2;
 mod editing;
 pub use editing::{
     BAR_DELETE, BAR_MORE, Caret, PRESSED_BELOW, PRESSED_TEXT, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TABLE,
-    WM_VIEWER_TYPED, neighbour, text_at, text_of,
+    WM_VIEWER_TYPED, joined, neighbour, text_at, text_of,
 };
 use editing::{BLINK, Editing};
 
@@ -1884,7 +1884,10 @@ impl Viewer {
                         state.selecting = true;
                     }
                 });
-                self.pressed(on);
+                // The scroll bar of a listing doesn't move the caret.
+                if self.state.borrow().dragging.is_none() {
+                    self.pressed(on);
+                }
             }
             WM_LBUTTONDBLCLK => {
                 self.about_to_press();
