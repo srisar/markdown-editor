@@ -41,6 +41,7 @@ mod table_editing;
 use crate::clipboard::{self, Content};
 use crate::commands as cmd;
 use crate::files::{self, Stamp};
+use crate::icons;
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::sci::*;
@@ -169,6 +170,7 @@ pub fn run() -> Result<()> {
 
     unsafe {
         OleInitialize(None)?;
+        icons::load();
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -2169,10 +2171,10 @@ fn save_text_on_crash() {
 }
 
 fn create_fonts(dpi: i32) -> Fonts {
-    let font = |name: &str, points: i32| {
+    let font = |name: &str, size: i32, quality: FONT_QUALITY| {
         let mut font = LOGFONTW {
-            lfHeight: -points * dpi / 72,
-            lfQuality: CLEARTYPE_QUALITY,
+            lfHeight: -size * dpi / 96,
+            lfQuality: quality,
             lfCharSet: DEFAULT_CHARSET,
             ..Default::default()
         };
@@ -2181,21 +2183,9 @@ fn create_fonts(dpi: i32) -> Fonts {
         }
         unsafe { CreateFontIndirectW(&font) }
     };
-    let mut icon_font = "Segoe Fluent Icons";
-    let icons = font(icon_font, 11);
-    unsafe {
-        // Windows 10 has the same icons under an older name.
-        let dc = CreateCompatibleDC(None);
-        SelectObject(dc, icons.into());
-        let mut name = [0u16; 32];
-        let len = GetTextFaceW(dc, Some(&mut name)) as usize;
-        let _ = DeleteDC(dc);
-        if !String::from_utf16_lossy(&name[..len.min(32)]).starts_with("Segoe Fluent Icons") {
-            icon_font = "Segoe MDL2 Assets";
-        }
-        let _ = DeleteObject(icons.into());
-    }
-    Fonts { text: font("Segoe UI", 9), icons: font(icon_font, 11), small_icons: font(icon_font, 7) }
+    // Icons have thin lines in every direction, which ClearType only makes smooth sideways.
+    let icons = |size: i32| font(&unsafe { icons::NAME.display() }.to_string(), size, ANTIALIASED_QUALITY);
+    Fonts { text: font("Segoe UI", 12, CLEARTYPE_QUALITY), icons: icons(18), small_icons: icons(14) }
 }
 
 /// Makes popup menus dark. Windows has no documented way to ask for this, so the function

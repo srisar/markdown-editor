@@ -11,10 +11,9 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, Result, w};
 
+use crate::icons;
 use crate::theme::{Theme, bgr};
 
-const CHECK: &str = "\u{E73E}";
-const ARROW: &str = "\u{E76C}";
 
 /// Sizes at 96 dots per inch.
 const ITEM_HEIGHT: i32 = 28;
@@ -290,10 +289,10 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
         look.with_label_font(item, |font| write(&item.label, font, text, middle, DT_LEFT));
         write(&item.shortcut, look.text, muted, middle, DT_RIGHT);
         if has(ODS_CHECKED) {
-            write(CHECK, look.icons, text, RECT { right: area.left + side, ..area }, DT_CENTER);
+            write(icons::CHECK, look.icons, text, RECT { right: area.left + side, ..area }, DT_CENTER);
         }
         if item.submenu {
-            write(ARROW, look.icons, muted, RECT { left: area.right - side, ..area }, DT_CENTER);
+            write(icons::RIGHT, look.icons, muted, RECT { left: area.right - side, ..area }, DT_CENTER);
         }
     }
     unsafe { frame(WindowFromDC(dc), theme) };

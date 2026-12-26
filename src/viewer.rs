@@ -39,6 +39,7 @@ pub use editing::{
 };
 use editing::{BLINK, Editing};
 
+use crate::icons;
 use crate::images::{Pixels, decode};
 use crate::theme::{LIGHT, Theme};
 
@@ -192,7 +193,8 @@ struct Gfx {
     dpi: f32,
     fonts: Fonts,
     code: CodeLook,
-    icon_font: PCWSTR,
+    /// The font with the icons. Without it, on a very old Windows 10, there are none.
+    icons: Option<IDWriteFontCollection>,
 }
 
 /// The preview's fonts, with their sizes in pixels at 96 dots per inch.
@@ -1455,7 +1457,7 @@ impl Viewer {
                 WINDOW_EX_STYLE(0), w!("MarkdownViewer"), w!(""), style, 0, 0, 0, 0,
                 Some(owner), None, Some(instance), None,
             )?;
-            let icon_font = bar::icon_font(&dwrite);
+            let icons = icons::collection(&dwrite).ok();
             let state = State {
                 hwnd,
                 gfx: Gfx {
@@ -1469,7 +1471,7 @@ impl Viewer {
                     dpi: 96.0,
                     fonts,
                     code,
-                    icon_font,
+                    icons,
                 },
                 doc: Default::default(),
                 entries: Vec::new(),

@@ -5,6 +5,7 @@ mod clipboard;
 mod commands;
 mod dialog;
 mod files;
+mod icons;
 mod images;
 mod link_box;
 mod menu;

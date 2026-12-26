@@ -9,6 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, w};
 
 use crate::commands as cmd;
+use crate::icons;
 use crate::menu::Look;
 use crate::theme::bgr;
 
@@ -51,9 +52,6 @@ enum Face {
     Opens(&'static str),
     /// Text with an arrow, in a fixed width because the text changes.
     List(&'static str),
-    /// These are in no icon font.
-    Numbers,
-    Footnote,
 }
 
 pub struct Button {
@@ -105,17 +103,17 @@ fn window_buttons(state: &State) -> Vec<Button> {
             button(cmd::VIEW_MENU, Text("View"), "View menu", "Alt+V", true),
         ],
         vec![
-            button(cmd::NEW, Icon("\u{E8A5}"), "New", "Ctrl+N", true),
-            button(cmd::OPEN, Icon("\u{E838}"), "Open…", "Ctrl+O", true),
-            button(cmd::SAVE, Icon("\u{E74E}"), "Save", "Ctrl+S", true),
+            button(cmd::NEW, Icon(icons::NEW), "New", "Ctrl+N", true),
+            button(cmd::OPEN, Icon(icons::OPEN), "Open…", "Ctrl+O", true),
+            button(cmd::SAVE, Icon(icons::SAVE), "Save", "Ctrl+S", true),
         ],
         vec![
-            button(cmd::UNDO, Icon("\u{E7A7}"), "Undo", "Ctrl+Z", state.undo),
-            button(cmd::REDO, Icon("\u{E7A6}"), "Redo", "Ctrl+Y", state.redo),
+            button(cmd::UNDO, Icon(icons::UNDO), "Undo", "Ctrl+Z", state.undo),
+            button(cmd::REDO, Icon(icons::REDO), "Redo", "Ctrl+Y", state.redo),
         ],
         vec![
-            button(cmd::FIND, Icon("\u{E721}"), "Find…", "Ctrl+F", true),
-            button(cmd::REPLACE, Icon("\u{E8AB}"), "Replace…", "Ctrl+H", true),
+            button(cmd::FIND, Icon(icons::FIND), "Find…", "Ctrl+F", true),
+            button(cmd::REPLACE, Icon(icons::REPLACE), "Replace…", "Ctrl+H", true),
         ],
     ])
 }
@@ -127,9 +125,9 @@ fn view_buttons(state: &State) -> Vec<Button> {
         ..button(command, Face::Icon(icon), name, keys, true)
     };
     vec![
-        view(cmd::VIEW_EDITOR, "\u{E70F}", "Editor only", "Ctrl+Shift+1", View::Editor),
-        view(cmd::VIEW_SPLIT, "\u{E736}", "Editor and preview", "Ctrl+Shift+2", View::Split),
-        view(cmd::VIEW_PREVIEW, "\u{E890}", "Preview only", "Ctrl+Shift+3", View::Preview),
+        view(cmd::VIEW_EDITOR, icons::EDITOR, "Editor only", "Ctrl+Shift+1", View::Editor),
+        view(cmd::VIEW_SPLIT, icons::SPLIT, "Editor and preview", "Ctrl+Shift+2", View::Split),
+        view(cmd::VIEW_PREVIEW, icons::PREVIEW, "Preview only", "Ctrl+Shift+3", View::Preview),
     ]
 }
 
@@ -143,27 +141,27 @@ fn text_buttons(state: &State) -> Vec<Button> {
     join(vec![
         vec![
             button(cmd::HEADING_MENU, List(HEADINGS[state.heading.min(6)]), "Heading", "Ctrl+1 to Ctrl+6", paragraphs),
-            button(cmd::BOLD, Icon("\u{E8DD}"), "Bold", "Ctrl+B", text),
-            button(cmd::ITALIC, Icon("\u{E8DB}"), "Italic", "Ctrl+I", text),
-            button(cmd::STRIKE, Icon("\u{EDE0}"), "Strikethrough", "Ctrl+Shift+X", text),
-            button(cmd::CODE, Icon("\u{E943}"), "Inline code", "Ctrl+E", text),
+            button(cmd::BOLD, Icon(icons::BOLD), "Bold", "Ctrl+B", text),
+            button(cmd::ITALIC, Icon(icons::ITALIC), "Italic", "Ctrl+I", text),
+            button(cmd::STRIKE, Icon(icons::STRIKE), "Strikethrough", "Ctrl+Shift+X", text),
+            button(cmd::CODE, Icon(icons::CODE), "Inline code", "Ctrl+E", text),
         ],
         vec![
-            button(cmd::BULLETS, Icon("\u{E8FD}"), "Bulleted list", "Ctrl+Shift+8", paragraphs),
-            button(cmd::NUMBERS, Numbers, "Numbered list", "Ctrl+Shift+7", paragraphs),
-            button(cmd::TASKS, Icon("\u{E762}"), "Task list", "Ctrl+Shift+T", paragraphs),
+            button(cmd::BULLETS, Icon(icons::BULLETS), "Bulleted list", "Ctrl+Shift+8", paragraphs),
+            button(cmd::NUMBERS, Icon(icons::NUMBERS), "Numbered list", "Ctrl+Shift+7", paragraphs),
+            button(cmd::TASKS, Icon(icons::TASKS), "Task list", "Ctrl+Shift+T", paragraphs),
         ],
         vec![
-            button(cmd::QUOTE, Icon("\u{E9B2}"), "Quote", "Ctrl+Shift+9", paragraphs),
-            button(cmd::ALERT_MENU, Opens("\u{E946}"), "Alert", "", paragraphs),
-            button(cmd::CODE_BLOCK, Icon("\u{E756}"), "Code block", "Ctrl+Shift+E", any && !state.in_table),
+            button(cmd::QUOTE, Icon(icons::QUOTE), "Quote", "Ctrl+Shift+9", paragraphs),
+            button(cmd::ALERT_MENU, Opens(icons::ALERT), "Alert", "", paragraphs),
+            button(cmd::CODE_BLOCK, Icon(icons::CODE_BLOCK), "Code block", "Ctrl+Shift+E", any && !state.in_table),
         ],
         vec![
-            button(cmd::LINK, Icon("\u{E71B}"), "Link…", "Ctrl+K", text),
-            button(cmd::IMAGE, Icon("\u{E8B9}"), "Picture…", "Ctrl+Shift+I", text),
-            button(cmd::TABLE_SIZE, Opens("\u{E80A}"), "Table…", "", any),
-            button(cmd::FOOTNOTE, Footnote, "Footnote", "", paragraphs),
-            button(cmd::RULE, Icon("\u{E738}"), "Horizontal line", "", any && !state.in_table),
+            button(cmd::LINK, Icon(icons::LINK), "Link…", "Ctrl+K", text),
+            button(cmd::IMAGE, Icon(icons::PICTURE), "Picture…", "Ctrl+Shift+I", text),
+            button(cmd::TABLE_SIZE, Opens(icons::TABLE), "Table…", "", any),
+            button(cmd::FOOTNOTE, Icon(icons::FOOTNOTE), "Footnote", "", paragraphs),
+            button(cmd::RULE, Icon(icons::RULE), "Horizontal line", "", any && !state.in_table),
         ],
     ])
 }
@@ -370,7 +368,7 @@ impl Toolbar {
                     shown.push(button);
                 }
                 if let Some(left) = fit.more {
-                    let mut button = button(more, Face::Icon("\u{E712}"), "More", "", true);
+                    let mut button = button(more, Face::Icon(icons::MORE), "More", "", true);
                     button.area = area(row, left, look.scale(ICON));
                     shown.push(button);
                 }
@@ -438,60 +436,13 @@ fn draw_face(dc: HDC, button: &Button, colour: u32, look: &Look) {
         Face::Opens(icon) => {
             let middle = area.right - look.scale(ARROW);
             write(icon, RECT { right: middle, ..area }, colour, look.icons, DT_CENTER);
-            write("\u{E70D}", RECT { right: area.right - look.scale(6), ..area }, arrow, look.small_icons, DT_RIGHT);
+            write(icons::DOWN, RECT { right: area.right - look.scale(6), ..area }, arrow, look.small_icons, DT_RIGHT);
         }
         Face::List(text) => {
             let inside = RECT { left: area.left + look.scale(10), right: area.right - look.scale(8), ..area };
             write(text, inside, colour, look.text, DT_LEFT);
-            write("\u{E70D}", inside, arrow, look.small_icons, DT_RIGHT);
+            write(icons::DOWN, inside, arrow, look.small_icons, DT_RIGHT);
         }
-        Face::Numbers | Face::Footnote => with_size(look, if is_numbers(button) { 7 } else { 9 }, |small| {
-            let (x, y) = ((area.left + area.right) / 2, (area.top + area.bottom) / 2);
-            if !is_numbers(button) {
-                let half = look.scale(20);
-                let word = RECT { left: x - half, right: x + look.scale(3), top: area.top + look.scale(3), ..area };
-                write("ab", word, colour, look.text, DT_RIGHT);
-                let number =
-                    RECT { left: x + look.scale(4), right: x + half, bottom: area.bottom - look.scale(8), ..area };
-                return write("1", number, colour, small, DT_LEFT);
-            }
-            for (row, number) in ["1", "2", "3"].into_iter().enumerate() {
-                let middle = y + look.scale(6 * (row as i32 - 1));
-                let half = look.scale(4);
-                let digit = RECT {
-                    left: x - look.scale(9),
-                    right: x - look.scale(4),
-                    top: middle - half,
-                    bottom: middle + half,
-                };
-                write(number, digit, colour, small, DT_LEFT);
-                let thick = look.scale(1).max(1);
-                let line =
-                    RECT { left: x - look.scale(2), right: x + look.scale(8), top: middle, bottom: middle + thick };
-                unsafe {
-                    let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
-                    FillRect(dc, &line, brush);
-                    let _ = DeleteObject(brush.into());
-                }
-            }
-        }),
-    }
-}
-
-fn is_numbers(button: &Button) -> bool {
-    matches!(button.face, Face::Numbers)
-}
-
-/// Calls `body` with the font of the interface in another size, in pixels at 96 dots per inch.
-fn with_size(look: &Look, size: i32, body: impl FnOnce(HFONT)) {
-    unsafe {
-        let mut font = LOGFONTW::default();
-        GetObjectW(look.text.into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()));
-        font.lfHeight = -look.scale(size);
-        let font = CreateFontIndirectW(&font);
-        body(font);
-        // It is still in use by the drawing until something else is.
-        let _ = DeleteObject(font.into());
     }
 }
 

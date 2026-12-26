@@ -12,13 +12,12 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use crate::icons;
 use crate::menu::{self, Look};
 use crate::theme::bgr;
 
 /// Height of a text field, list or button at 96 dots per inch.
 pub const FIELD: i32 = 30;
-const CHECK: &str = "\u{E73E}";
-const ARROW: &str = "\u{E70D}";
 
 /// How a button is drawn.
 pub enum Role {
@@ -333,7 +332,7 @@ impl Dialog {
         };
         self.rounded(dc, square, fill, if on { theme.accent } else { theme.faint });
         if on {
-            self.write(dc, CHECK, square, self.look.small_icons, theme.editor, DT_CENTER);
+            self.write(dc, icons::CHECK, square, self.look.small_icons, theme.editor, DT_CENTER);
         }
         let words = RECT { left: square.right + self.look.scale(9), ..area };
         self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.text, theme.text, DT_LEFT);
@@ -375,7 +374,7 @@ impl Dialog {
         self.rounded(dc, area, theme.editor, if focus { theme.accent } else { theme.border });
         area.left += self.look.scale(9);
         area.right -= self.look.scale(9);
-        self.write(dc, ARROW, area, self.look.small_icons, theme.muted, DT_RIGHT);
+        self.write(dc, icons::DOWN, area, self.look.small_icons, theme.muted, DT_RIGHT);
         area.right -= self.look.scale(14);
         self.write(dc, &Self::text_of(control), area, self.look.text, theme.text, DT_LEFT);
     }

@@ -21,7 +21,8 @@ DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+; Windows 10 version 1703, for the font with the icons.
+MinVersion=10.0.15063
 ChangesAssociations=yes
 WizardStyle=modern
 UninstallDisplayName={#AppName}
@@ -35,6 +36,7 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm
 [Files]
 Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\scintilla\License.txt"; DestDir: "{app}"; DestName: "Scintilla licence.txt"; Flags: ignoreversion
+Source: "..\vendor\tabler\LICENSE"; DestDir: "{app}"; DestName: "Tabler Icons licence.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"

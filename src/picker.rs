@@ -15,6 +15,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use crate::icons;
 use crate::menu::{self, Look, round};
 use crate::theme::bgr;
 use crate::viewer::colour;
@@ -29,7 +30,6 @@ const SAMPLE: f32 = 16.0;
 
 const EDIT: i32 = 1;
 const LIST: i32 = 2;
-const GLASS: &str = "\u{E721}";
 
 /// The row for what was typed, which is not one of the names.
 const TYPED: usize = usize::MAX;
@@ -313,7 +313,7 @@ impl Picker<'_> {
                 DrawTextW(dc, &mut units, &mut area, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 SelectObject(dc, before);
             };
-            write(GLASS, look.icons, RECT { left: look.scale(PAD), bottom: under, ..client }, DT_LEFT);
+            write(icons::FIND, look.icons, RECT { left: look.scale(PAD), bottom: under, ..client }, DT_LEFT);
             if self.shown.borrow().is_empty() {
                 let row = RECT { top: under, bottom: under + look.scale(3 * ROW), ..client };
                 write("Nothing found", look.text, row, DT_CENTER);
