@@ -9,6 +9,8 @@ pub enum Enter {
     Continue(String),
     /// The item is empty: remove this many bytes from the line start instead.
     EndList(usize),
+    /// The same in a quote. An empty line has to come after it, or what is typed next is in it too.
+    EndQuote(usize),
 }
 
 /// What Enter should do, given the line up to the caret and the rest of it.
@@ -29,7 +31,7 @@ pub fn enter(before: &str, after: &str) -> Enter {
         None => return Enter::Plain,
     };
     if before[len..].trim().is_empty() && after.trim().is_empty() {
-        Enter::EndList(len)
+        if quoted { Enter::EndQuote(len) } else { Enter::EndList(len) }
     } else {
         Enter::Continue(next)
     }

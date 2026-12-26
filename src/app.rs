@@ -988,6 +988,11 @@ impl App {
                 Enter::EndList(len) => {
                     self.change(range.start..range.start + len, "", range.start..range.start);
                 }
+                Enter::EndQuote(len) => {
+                    let eol = self.eol();
+                    let caret = range.start + eol.len();
+                    self.change(range.start..range.start + len, eol, caret..caret);
+                }
             },
             VK_TAB => {
                 let is_item = !matches!(edit::enter(&format!("{before}{after}x"), ""), Enter::Plain);
@@ -1155,6 +1160,12 @@ impl App {
         let from_end = |position: usize| end.saturating_sub(range.end - position).max(range.start);
         let select = if one_line { from_end(selection.start)..from_end(selection.end) } else { range.start..end };
         self.change(range, &text, select);
+    }
+
+    fn make_alert(&self, label: &str) {
+        let (lines, selection) = (self.selected_lines(), self.sci.selection());
+        let change = self.sci.with_text(|text| blocks::make_alert(text, lines, selection, label, self.eol()));
+        self.change(change.range, &change.text, change.select);
     }
 
     fn convert_to_list(&self, list: List) {
@@ -1839,8 +1850,7 @@ impl App {
                 self.convert_lines(|lines| blocks::set_heading(lines, (level - cmd::HEADING) as usize));
             }
             alert if (cmd::ALERT..cmd::ALERT + ALERTS.len() as u16).contains(&alert) => {
-                let (_, label) = ALERTS[(alert - cmd::ALERT) as usize];
-                self.convert_lines(|lines| blocks::set_alert(lines, label, self.eol()));
+                self.make_alert(ALERTS[(alert - cmd::ALERT) as usize].1);
             }
             _ => {}
         }

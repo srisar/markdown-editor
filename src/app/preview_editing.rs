@@ -790,7 +790,7 @@ impl App {
                 let (_, label) = ALERTS[(alert - cmd::ALERT) as usize];
                 let set = |lines: &str| blocks::set_alert(lines, label, self.eol());
                 if !self.convert_alert(set) {
-                    self.convert_text(|| self.convert_lines(set));
+                    self.convert_text(|| self.make_alert(label));
                 }
             }
             _ => return false,

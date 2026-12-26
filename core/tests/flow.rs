@@ -112,6 +112,9 @@ fn enter_in_something_empty_leaves_it() {
     assert_eq!(enter("1. a\n   - b\n   - ¦\n2. c\n"), "1. a\n   - b\n2. ¦\n2. c\n");
     assert_eq!(enter("- [ ] a\n- [ ] ¦\n"), "- [ ] a\n\n¦\n");
     assert_eq!(enter("> a\n>\n> ¦\n"), "> a\n\n¦\n");
+    assert_eq!(enter("> a\n>\n> ¦"), "> a\n\n¦");
+    assert_eq!(enter("> [!NOTE]\n> a\n>\n> ¦"), "> [!NOTE]\n> a\n\n¦");
+    assert_eq!(enter("> [!NOTE]\r\n> a\r\n>\r\n> ¦"), "> [!NOTE]\r\n> a\r\n\r\n¦");
     assert_eq!(enter("> a\n>\n> ¦\n>\n> b\n"), "> a\n\n¦\n>\n> b\n");
     assert_eq!(enter("> > a\n> >\n> > ¦\n"), "> > a\n>\n> ¦\n");
     assert_eq!(enter("> - a\n> - ¦\n"), "> - a\n>\n> ¦\n");

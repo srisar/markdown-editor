@@ -66,6 +66,40 @@ fn a_code_block_is_put_around_lines_and_taken_off() {
     assert_eq!(toggle_code_block("```", "\n", "").0, "````\n```\n````");
 }
 
+/// Makes an alert of the lines with the caret, which is `¦`.
+fn alert(marked: &str, label: &str) -> String {
+    let caret = marked.find('¦').unwrap();
+    let text = marked.replace('¦', "");
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let start = text[..caret].rfind('\n').map_or(0, |at| at + 1);
+    let end = text[caret..].find(['\r', '\n']).map_or(text.len(), |at| at + caret);
+    let change = make_alert(&text, start..end, caret..caret, label, eol);
+    let mut out = text;
+    out.replace_range(change.range, &change.text);
+    out.insert(change.select.start, '¦');
+    out
+}
+
+#[test]
+fn a_new_alert_is_apart_from_what_is_around_it() {
+    assert_eq!(alert("¦", "TIP"), "> [!TIP]\n> ¦");
+    assert_eq!(alert("a\n\n¦", "TIP"), "a\n\n> [!TIP]\n> ¦");
+    assert_eq!(alert("> [!NOTE]\n> a\n¦", "TIP"), "> [!NOTE]\n> a\n\n> [!TIP]\n> ¦");
+    assert_eq!(alert("> [!NOTE]\r\n> a\r\n>\r\n¦", "TIP"), "> [!NOTE]\r\n> a\r\n>\r\n\r\n> [!TIP]\r\n> ¦");
+    assert_eq!(alert("¦\n> [!NOTE]\n> a", "TIP"), "> [!TIP]\n> ¦\n\n> [!NOTE]\n> a");
+    assert_eq!(alert("b¦c\ntext", "TIP"), "> [!TIP]\n> b¦c\n\ntext");
+    assert_eq!(alert("b¦\n\ntext", "TIP"), "> [!TIP]\n> b¦\n\ntext");
+}
+
+#[test]
+fn all_of_a_quote_changes_with_the_caret_anywhere_in_it() {
+    assert_eq!(alert("x\n\n> [!NOTE]\n> a¦b\n> c\n\ny", "TIP"), "x\n\n> [!TIP]\n> a¦b\n> c\n\ny");
+    assert_eq!(alert("> [!NOTE]\r\n> a\r\n> ¦", "TIP"), "> [!TIP]\r\n> a\r\n> ¦");
+    assert_eq!(alert("> a\n> b¦\n> c", "TIP"), "> [!TIP]\n> a\n> b¦\n> c");
+    assert_eq!(alert("> [!TIP]\n> a¦b\n>\n> c\n", "TIP"), "a¦b\n\nc\n");
+    assert_eq!(alert("> [!NO¦TE]\n> a", "TIP"), "> [!T¦IP]\n> a");
+}
+
 #[test]
 fn alerts_wrap_change_and_come_off() {
     assert_eq!(set_alert("a\r\n\r\nb", "TIP", "\r\n"), "> [!TIP]\r\n> a\r\n>\r\n> b");

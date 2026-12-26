@@ -123,6 +123,13 @@ impl<'a> Page<'a> {
         self.source[at..].find(['\n', '\r']).map_or(self.source.len(), |found| found + at)
     }
 
+    /// Where the line above the one at `at` is, without its line break.
+    fn line_above(&self, at: usize) -> Option<Range<usize>> {
+        let above = &self.source[..self.line_start(at)];
+        let end = above.strip_suffix("\r\n").or_else(|| above.strip_suffix(['\n', '\r']))?.len();
+        Some(self.line_start(end)..end)
+    }
+
     /// The start of the line after the one that ends at `end`.
     fn next_line(&self, end: usize) -> Option<usize> {
         let rest = &self.source[end..];
@@ -242,12 +249,7 @@ impl<'a> Page<'a> {
 
     /// Whether there is text on the line above, which would go on with what comes below it.
     fn touches_above(&self, at: usize) -> bool {
-        let start = self.line_start(at);
-        self.starts_line(at) && start > 0 && {
-            let end = self.source[..start].trim_end_matches('\n').len().max(start - 1);
-            let end = if self.source[..end].ends_with('\r') { end - 1 } else { end };
-            !is_empty_line(&self.source[self.line_start(end)..end])
-        }
+        self.starts_line(at) && self.line_above(at).is_some_and(|line| !is_empty_line(&self.source[line]))
     }
 
     /// Where to start and what to put there so that a block is apart from the line above.
@@ -629,11 +631,11 @@ impl<'a> Page<'a> {
         let text = settle_start(&raw, &target.place().paragraph(quotes(&self.blocks[block]) - 1));
         let (mut from, mut above) = self.apart(mark.start, &lead);
         if text.is_empty()
-            && let Some(line) = self.line_start(from).checked_sub(1).map(|end| self.line_start(end))
-            && self.source[line..self.line_end(line)].strip_prefix(&lead).is_some_and(|line| line.trim() == ">")
+            && let Some(line) = self.line_above(from)
+            && self.source[line.clone()].strip_prefix(&lead).is_some_and(|line| line.trim() == ">")
         {
             // The line that kept this one apart from the text above is no longer in the quote.
-            (from, above) = (line, format!("{}{}{lead}", lead.trim_end(), self.eol));
+            (from, above) = (line.start, format!("{}{}{lead}", lead.trim_end(), self.eol));
         }
         let caret = above.len();
         let end = self.end(block);
