@@ -3,10 +3,19 @@
 A fast, native markdown editor for Windows, written in Rust. The editor is
 [Scintilla](https://www.scintilla.org); the preview is drawn directly with Direct2D, without a browser.
 
+## Toolbar
+
+The first row has the menus, the document, undo, search and the three views. The second row has everything that can be
+put into the text, and is grey where that isn't possible. The table button asks for the number of columns and rows.
+Buttons that don't fit are behind the "…" at the end of their row.
+
+Alt+F, Alt+E and Alt+V open the menus, and Alt+I a menu with what is in the second row. **View > Formatting toolbar**
+hides that row.
+
 ## Typing in the preview
 
 Click anywhere in the preview's text to type there, as in a word processor. Clicking below the last line, or in an
-empty document, starts a new paragraph. The toolbar and the Edit and Insert menus work there too.
+empty document, starts a new paragraph. The toolbar and the Edit menu work there too.
 
 | Key | Does |
 | --- | --- |
@@ -85,6 +94,7 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 - `core/`: everything that doesn't need a window: parsing, editing rules, encodings, links, settings.
 - `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus.
   `src/clipboard.rs`: copying and pasting.
+- `src/toolbar.rs`: the toolbar. `src/table_grid.rs`: the squares for the size of a new table.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
   `src/settings_window.rs`. `src/picker.rs`: the searchable list of fonts and languages.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.

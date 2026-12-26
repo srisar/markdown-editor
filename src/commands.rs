@@ -8,6 +8,10 @@ pub const EDIT_MENU: u16 = 51;
 pub const VIEW_MENU: u16 = 52;
 pub const HEADING_MENU: u16 = 53;
 pub const INSERT_MENU: u16 = 54;
+pub const ALERT_MENU: u16 = 55;
+/// The buttons that don't fit in each row of the toolbar.
+pub const MORE_MENU: u16 = 56;
+pub const MORE_INSERT_MENU: u16 = 57;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;
@@ -57,6 +61,10 @@ pub const CODE_BLOCK: u16 = 172;
 pub const TABLE: u16 = 173;
 pub const RULE: u16 = 174;
 pub const FOOTNOTE: u16 = 175;
+/// Asks for the size of a table, and then does `TABLE`.
+pub const TABLE_SIZE: u16 = 176;
+/// Shows or hides the second row of the toolbar.
+pub const TOOLBAR: u16 = 177;
 /// `ALERT + index` into the kinds of alerts.
 pub const ALERT: u16 = 180;
 /// Changes to the table with the caret. Moving a row up or down is `MOVE_UP` and `MOVE_DOWN`.

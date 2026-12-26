@@ -23,6 +23,13 @@ fn enter_on_an_empty_item_ends_the_list() {
 }
 
 #[test]
+fn enter_on_an_empty_line_of_a_quote_ends_it() {
+    assert_eq!(enter("> ", ""), Enter::EndQuote(2));
+    assert_eq!(enter("> > ", ""), Enter::EndQuote(4));
+    assert_eq!(enter("> - ", ""), Enter::EndQuote(4));
+}
+
+#[test]
 fn enter_is_plain_elsewhere() {
     assert_eq!(enter("text", ""), Enter::Plain);
     assert_eq!(enter("-not a list", ""), Enter::Plain);

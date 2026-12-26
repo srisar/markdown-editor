@@ -37,6 +37,8 @@ pub struct Settings {
     pub theme: Theme,
     pub wrap: bool,
     pub line_numbers: bool,
+    /// Whether the toolbar has its second row.
+    pub toolbar: bool,
     /// Points added to the default text size.
     pub zoom: i32,
     /// Width of the editor as a fraction of the window.
@@ -83,6 +85,7 @@ impl Default for Settings {
             theme: Theme::System,
             wrap: true,
             line_numbers: false,
+            toolbar: true,
             zoom: 0,
             split: 0.5,
             window: None,
@@ -122,6 +125,7 @@ impl Settings {
                 ("theme", "dark") => s.theme = Theme::Dark,
                 ("wrap", _) => read_bool(value, &mut s.wrap),
                 ("line_numbers", _) => read_bool(value, &mut s.line_numbers),
+                ("toolbar", _) => read_bool(value, &mut s.toolbar),
                 ("maximized", _) => read_bool(value, &mut s.maximized),
                 ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
                 ("preview_font", _) => s.preview_font.name = value.trim().to_string(),
@@ -212,6 +216,7 @@ impl Settings {
             ("smart", syntax.smart),
             ("code_numbers", self.code_numbers),
             ("code_wrap", self.code_wrap),
+            ("toolbar", self.toolbar),
         ] {
             out += &format!("{key}={}\n", on as u8);
         }

@@ -1,7 +1,7 @@
 //! Turning lines into headings, lists and other blocks, and back.
 use std::ops::Range;
 
-use crate::edit::list_marker;
+use crate::edit::{Change, list_marker};
 use crate::insert::heading_level;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +239,58 @@ pub fn set_alert(lines: &str, label: &str, eol: &str) -> String {
     format!("> [!{label}]{eol}{}", body.join(eol))
 }
 
+/// Makes an alert of some whole lines, or changes the one that they are in.
+pub fn make_alert(text: &str, lines: Range<usize>, selection: Range<usize>, label: &str, eol: &str) -> Change {
+    let line_at = |at: usize| {
+        let start = text[..at].rfind(['\n', '\r']).map_or(0, |found| found + 1);
+        start..text[at..].find(['\n', '\r']).map_or(text.len(), |found| found + at)
+    };
+    let above = |start: usize| {
+        let before = &text[..start];
+        let before = before.strip_suffix("\r\n").or_else(|| before.strip_suffix(['\n', '\r']));
+        before.map(|before| line_at(before.len()))
+    };
+    let below = |end: usize| {
+        let len = if text[end..].starts_with("\r\n") { 2 } else { 1 };
+        (end < text.len()).then(|| line_at(end + len))
+    };
+    let is_quote = |line: &Range<usize>| text[line.clone()].starts_with('>');
+    let mut range = lines.clone();
+    let (mut before, mut after) = ("", "");
+    if text[lines.clone()].split(eol).all(|line| line.starts_with('>')) {
+        // The kind of an alert is in the first line of the quote.
+        while let Some(line) = above(range.start).filter(is_quote) {
+            range.start = line.start;
+        }
+        while let Some(line) = below(range.end).filter(is_quote) {
+            range.end = line.end;
+        }
+    } else {
+        // Without an empty line between them, these would be one quote.
+        if above(range.start).is_some_and(|line| is_quote(&line)) {
+            before = eol;
+        }
+        if below(range.end).is_some_and(|line| !text[line].trim().is_empty()) {
+            after = eol;
+        }
+    }
+    let alert = set_alert(&text[range.clone()], label, eol);
+    let start = range.start + before.len();
+    // Lines only change at their start, so a place is found again from the end of its line.
+    let find = |at: usize| {
+        let rest = &text[at..range.end];
+        let mut end = alert.len();
+        for _ in 0..rest.matches(eol).count() {
+            end = alert[..end].rfind(eol).unwrap_or(0);
+        }
+        let first = alert[..end].rfind(eol).map_or(0, |found| found + eol.len());
+        start + end.saturating_sub(rest.find(eol).unwrap_or(rest.len())).max(first)
+    };
+    let one_line = !text[selection.clone()].contains(eol);
+    let select = if one_line { find(selection.start)..find(selection.end) } else { start..start + alert.len() };
+    Change { range, text: format!("{before}{alert}{after}"), select }
+}
+
 /// The text of an alert without its first line, which is only the kind, and without the `>`.
 pub fn remove_alert(lines: &str, eol: &str) -> String {
     let bare = |line: &str| {
@@ -264,9 +316,16 @@ pub fn place(previous: &str, line: &str, next: Option<&str>, block: &str, eol: &
 /// Where the first title is in a new table, to be typed over.
 pub const TABLE_TITLE: Range<usize> = 2..10;
 
-pub fn new_table(eol: &str) -> String {
-    let empty = "|          |          |";
-    ["| Column 1 | Column 2 |", "| -------- | -------- |", empty, empty].join(eol)
+/// An empty table. `rows` counts the one with the titles.
+pub fn new_table(columns: usize, rows: usize, eol: &str) -> String {
+    let titles: Vec<String> = (1..=columns).map(|column| format!("Column {column}")).collect();
+    let line = |fill: &str| {
+        let cells = titles.iter().map(|title| format!(" {} |", fill.repeat(title.len())));
+        format!("|{}", cells.collect::<String>())
+    };
+    let mut lines = vec![format!("| {} |", titles.join(" | ")), line("-")];
+    lines.extend((1..rows).map(|_| line(" ")));
+    lines.join(eol)
 }
 
 /// The first number that no footnote has yet.

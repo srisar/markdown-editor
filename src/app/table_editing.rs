@@ -91,7 +91,7 @@ impl App {
     /// to do with it.
     pub(super) fn table_command(&self, command: u16) -> bool {
         match command {
-            cmd::TABLE => self.insert_after_text(&blocks::new_table(self.eol()), blocks::TABLE_TITLE),
+            cmd::TABLE => self.insert_after_text(&self.new_table(), blocks::TABLE_TITLE),
             cmd::MOVE_UP => self.change_table(Action::RowUp),
             cmd::MOVE_DOWN => self.change_table(Action::RowDown),
             cmd::ROW_ABOVE => self.change_table(Action::RowAbove),
