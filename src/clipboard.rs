@@ -84,10 +84,25 @@ pub fn read(owner: HWND) -> Option<Content> {
     }
 }
 
+/// Text as other programs see it.
 pub fn text(owner: HWND) -> Option<String> {
+    read_text(owner, CF_UNICODETEXT.0 as u32)
+}
+
+/// The markdown of text that was copied from the preview, which other programs can't see.
+pub fn markdown(owner: HWND) -> Option<String> {
+    read_text(owner, markdown_format())
+}
+
+fn markdown_format() -> u32 {
+    unsafe { RegisterClipboardFormatW(w!("Markdown Editor text")) }
+}
+
+fn read_text(owner: HWND, format: u32) -> Option<String> {
     unsafe {
+        IsClipboardFormatAvailable(format).ok()?;
         let _open = Open::new(owner)?;
-        let memory = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0);
+        let memory = HGLOBAL(GetClipboardData(format).ok()?.0);
         let start = GlobalLock(memory) as *const u16;
         if start.is_null() {
             return None;
@@ -115,20 +130,34 @@ pub fn files(drop: HDROP) -> Vec<PathBuf> {
 }
 
 pub fn copy(owner: HWND, text: &str) {
+    copy_with_markdown(owner, text, None);
+}
+
+pub fn copy_with_markdown(owner: HWND, text: &str, markdown: Option<&str>) {
     if text.is_empty() {
         return;
     }
-    let units: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain([0]).collect();
+    let Some(_open) = Open::new(owner) else { return };
     unsafe {
-        let Some(_open) = Open::new(owner) else { return };
         let _ = EmptyClipboard();
+    }
+    write_text(CF_UNICODETEXT.0 as u32, &text.replace('\n', "\r\n"));
+    if let Some(markdown) = markdown {
+        write_text(markdown_format(), markdown);
+    }
+}
+
+/// Only while the clipboard is open.
+fn write_text(format: u32, text: &str) {
+    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
         if let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) {
             let target = GlobalLock(memory) as *mut u16;
             if !target.is_null() {
                 target.copy_from_nonoverlapping(units.as_ptr(), units.len());
                 let _ = GlobalUnlock(memory);
                 // On success the clipboard owns the memory.
-                if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0))).is_err() {
+                if SetClipboardData(format, Some(HANDLE(memory.0))).is_err() {
                     let _ = GlobalFree(Some(memory));
                 }
             }

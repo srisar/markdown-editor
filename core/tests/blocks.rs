@@ -73,6 +73,7 @@ fn alerts_wrap_change_and_come_off() {
     assert_eq!(set_alert("> [!NOTE]\n> a", "WARNING", "\n"), "> [!WARNING]\n> a");
     assert_eq!(set_alert("> [!note]\n> a\n>\n> b", "NOTE", "\n"), "a\n\nb");
     assert_eq!(set_alert("", "NOTE", "\n"), "> [!NOTE]\n> ");
+    assert_eq!(remove_alert("> [!NOTE]\r\n> a\r\n>\r\n> - b", "\r\n"), "a\r\n\r\n- b");
     assert!(matches!(parse(&set_alert("a", "CAUTION", "\n")).blocks[0].kind, Kind::AlertTitle(_)));
 }
 

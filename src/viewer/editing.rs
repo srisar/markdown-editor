@@ -1,17 +1,23 @@
-//! The caret in a table cell, and the bar above the table.
+//! The caret in the text and the tables, and the bar above a table.
 //!
 //! The text itself is changed elsewhere: this shows where typing goes and reports clicks.
 use super::*;
 
-/// Sent to the owner after a click or a selection; `wparam` says whether it was in a table cell.
+/// Sent to the owner after a click or a selection; `wparam` is one of `PRESSED_…`.
 pub const WM_VIEWER_PRESSED: u32 = WM_APP + 13;
+/// On something that can't be edited.
+pub const PRESSED_OTHER: usize = 0;
+/// On text, or in a cell of a table.
+pub const PRESSED_TEXT: usize = 1;
+/// Below the last block, or in an empty document.
+pub const PRESSED_BELOW: usize = 2;
 /// Sent to the owner before a click is handled, so that it can bring the preview up to date.
 pub const WM_VIEWER_PRESSING: u32 = WM_APP + 16;
 /// Sent to the owner for a button of the table bar: `wparam` is its number in `BUTTONS`, and
 /// `lparam` the place for a menu below it, in window coordinates.
 pub const WM_VIEWER_TABLE: u32 = WM_APP + 14;
 
-/// Sent to the owner for each character typed in a table cell; `wparam` is a UTF-16 unit.
+/// Sent to the owner for each character typed in the preview; `wparam` is a UTF-16 unit.
 pub const WM_VIEWER_TYPED: u32 = WM_APP + 15;
 
 pub const BAR_MORE: usize = 3;
@@ -38,9 +44,12 @@ pub(super) struct Editing {
     hot: Option<usize>,
 }
 
-/// Where the caret and the other end of the selection are in a cell, in bytes of its text.
+/// Where the caret and the other end of the selection are: in a cell, or in other text, which only
+/// has row and column 0. `anchor` and `caret` are bytes of the text there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caret {
+    /// The block of the other end of the selection. A selection in a cell stays there.
+    pub from: usize,
     pub block: usize,
     pub row: usize,
     pub column: usize,
@@ -48,10 +57,38 @@ pub struct Caret {
     pub caret: usize,
 }
 
-fn cell_of(doc: &Document, block: usize, run: usize) -> Option<(&Cell, usize, usize)> {
-    let Kind::Table { align, rows } = &doc.blocks.get(block)?.kind else { return None };
-    let (row, column) = (run / align.len().max(1), run % align.len().max(1));
-    Some((rows.get(row)?.get(column)?, row, column))
+impl Caret {
+    pub fn is_empty(&self) -> bool {
+        (self.from, self.anchor) == (self.block, self.caret)
+    }
+}
+
+/// The text of a paragraph or heading that can be edited, or of a cell. HTML can't.
+pub fn text_at(block: &Block, row: usize, column: usize) -> Option<&Rich> {
+    match &block.kind {
+        Kind::Table { rows, .. } => Some(&rows.get(row)?.get(column)?.rich),
+        _ => text_of(block),
+    }
+}
+
+/// The text of a paragraph or heading that can be edited.
+pub fn text_of(block: &Block) -> Option<&Rich> {
+    match &block.kind {
+        Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => {
+            Some(rich).filter(|rich| rich.text.is_empty() || !rich.pieces.is_empty())
+        }
+        _ => None,
+    }
+}
+
+/// The text of a run, with its row and column.
+fn run_of(doc: &Document, block: usize, run: usize) -> Option<(&Rich, usize, usize)> {
+    let block = doc.blocks.get(block)?;
+    let (row, column) = match &block.kind {
+        Kind::Table { align, .. } => (run / align.len().max(1), run % align.len().max(1)),
+        _ => (0, 0),
+    };
+    Some((text_at(block, row, column)?, row, column))
 }
 
 /// Beyond the end of the text are spaces, one unit each.
@@ -75,15 +112,51 @@ impl State {
     /// Keeps the caret where it was in a new document, until its new place is known.
     pub(super) fn move_editing(&mut self, from: usize, to: usize) {
         let Some(mut editing) = self.editing.take() else { return };
-        let block = if editing.block >= from { (editing.block + to).saturating_sub(from) } else { editing.block };
-        if let Some((cell, _, column)) = cell_of(&self.doc, block, editing.run) {
-            let last = cell.rich.text.encode_utf16().count() + editing.spaces;
-            let at = |pos: Pos| Pos { block, run: editing.run, offset: pos.offset.min(last) };
-            self.selection = (at(self.selection.0), at(self.selection.1));
+        let moved = |block: usize| if block >= from { (block + to).saturating_sub(from) } else { block };
+        let last = |pos: Pos| Some(run_of(&self.doc, moved(pos.block), pos.run)?.0.text.encode_utf16().count());
+        let block = moved(editing.block);
+        let (anchor, caret) = self.selection;
+        if let (Some(first), Some(last), Some((.., column))) =
+            (last(anchor), last(caret), run_of(&self.doc, block, editing.run))
+        {
+            let at = |pos: Pos, last: usize| Pos {
+                block: moved(pos.block),
+                offset: pos.offset.min(last + editing.spaces),
+                ..pos
+            };
+            self.selection = (at(anchor, first), at(caret, last));
             (editing.block, editing.column) = (block, column);
             self.editing = Some(editing);
         } else {
             self.selection = Default::default();
+        }
+    }
+
+    /// The cell or the text to edit at a point: its block and run.
+    pub(super) fn editable_at(&mut self, x: f32, y: f32) -> Option<(usize, usize)> {
+        if self.is_below(y) {
+            return None;
+        }
+        self.cell_at(x, y).or_else(|| {
+            let (pos, _) = self.locate(x, y)?;
+            text_of(&self.doc.blocks[pos.block]).map(|_| (pos.block, 0))
+        })
+    }
+
+    /// Whether a point is below everything there is.
+    pub(super) fn is_below(&mut self, y: f32) -> bool {
+        let count = self.entries.len();
+        let end = self.walk(|_, index, top, height| (index + 1 == count).then_some(top + height));
+        count == 0 || end.is_some_and(|end| y >= end)
+    }
+
+    pub(super) fn pressed_at(&mut self, x: f32, y: f32) -> usize {
+        if self.is_below(y) {
+            PRESSED_BELOW
+        } else if self.editable_at(x, y).is_some() {
+            PRESSED_TEXT
+        } else {
+            PRESSED_OTHER
         }
     }
 
@@ -137,9 +210,14 @@ impl State {
             return self.settle();
         }
         let top = self.top_of(block).unwrap_or(0.0) + y;
-        // The bar can cover the top of the view.
-        let (above, below) = (BAR_HEIGHT + 12.0, self.height - 16.0);
-        if top < above {
+        // The bar of a table can cover the top of the view.
+        let is_table = matches!(self.doc.blocks[block].kind, Kind::Table { .. });
+        let (above, below) = (if is_table { BAR_HEIGHT + 12.0 } else { 12.0 }, self.height - 16.0);
+        let first = self.entries[0].laid.as_ref().and_then(|laid| laid.runs.first()).map_or(0.0, |run| run.y);
+        if top < above && block == 0 && y < first + height {
+            // The first line: show the margin above it too.
+            (self.anchor, self.offset) = (0, 0.0);
+        } else if top < above {
             self.offset -= above - top;
         } else if top + height > below {
             self.offset += (top + height - below).min(top - above);
@@ -268,15 +346,24 @@ impl State {
         Ok(size.width)
     }
 
-    /// The caret or selection, if it is all in one cell.
-    fn selected_cell(&self) -> Option<Caret> {
+    /// The caret or selection, if all of it can be edited: it is in one cell, or both ends are in
+    /// text outside of tables.
+    fn caret(&self) -> Option<Caret> {
         let (anchor, caret) = self.selection;
         if (anchor.block, anchor.run) != (caret.block, caret.run) {
-            return None;
+            text_of(self.doc.blocks.get(anchor.block)?)?;
+            text_of(self.doc.blocks.get(caret.block)?)?;
         }
-        let (cell, row, column) = cell_of(&self.doc, caret.block, caret.run)?;
-        let at = |pos: Pos| bytes_of(&cell.rich.text, pos.offset);
-        Some(Caret { block: caret.block, row, column, anchor: at(anchor), caret: at(caret) })
+        let (rich, row, column) = run_of(&self.doc, caret.block, caret.run)?;
+        let (first, ..) = run_of(&self.doc, anchor.block, anchor.run)?;
+        Some(Caret {
+            from: anchor.block,
+            block: caret.block,
+            row,
+            column,
+            anchor: bytes_of(&first.text, anchor.offset),
+            caret: bytes_of(&rich.text, caret.offset),
+        })
     }
 }
 
@@ -295,11 +382,19 @@ impl Viewer {
         self.state.borrow().doc.clone()
     }
 
-    pub fn selected_cell(&self) -> Option<Caret> {
-        self.state.borrow().selected_cell()
+    /// The caret or selection that is being edited.
+    pub fn caret(&self) -> Option<Caret> {
+        let state = self.state.borrow();
+        state.editing.as_ref()?;
+        state.caret()
     }
 
-    /// Shows the caret in a cell, or stops editing.
+    /// The place or selection that the mouse has made, if all of it can be edited.
+    pub fn pressed_caret(&self) -> Option<Caret> {
+        self.state.borrow().caret()
+    }
+
+    /// Shows the caret, or stops editing.
     pub fn set_caret(&self, caret: Option<Caret>) {
         let goal = self.state.borrow_mut().editing.as_mut().and_then(|editing| editing.goal.take());
         self.show_caret(caret, goal);
@@ -308,32 +403,38 @@ impl Viewer {
     fn show_caret(&self, caret: Option<Caret>, goal: Option<f32>) {
         let caret = caret.and_then(|caret| {
             let state = self.state.borrow();
-            let Kind::Table { align, rows } = &state.doc.blocks.get(caret.block)?.kind else { return None };
-            let text = &rows.get(caret.row)?.get(caret.column)?.rich.text;
-            let at = |byte: usize| Pos {
-                block: caret.block,
-                run: caret.row * align.len() + caret.column,
-                offset: units_of(text, byte),
+            let block = state.doc.blocks.get(caret.block)?;
+            let text = &text_at(block, caret.row, caret.column)?.text;
+            let columns = if let Kind::Table { align, .. } = &block.kind { align.len() } else { 0 };
+            let run = caret.row * columns + caret.column;
+            let at = Pos { block: caret.block, run, offset: units_of(text, caret.caret) };
+            let anchor = if caret.from == caret.block {
+                Pos { offset: units_of(text, caret.anchor), ..at }
+            } else {
+                let text = &text_of(state.doc.blocks.get(caret.from)?)?.text;
+                Pos { block: caret.from, run: 0, offset: units_of(text, caret.anchor.min(text.len())) }
             };
-            Some((caret, at(caret.anchor), at(caret.caret), caret.anchor.max(caret.caret).saturating_sub(text.len())))
+            let most = if caret.from == caret.block { caret.anchor.max(caret.caret) } else { caret.caret };
+            Some((caret, anchor, at, most.saturating_sub(text.len())))
         });
         self.update(|state| {
             let before = state.editing.take();
-            let had = before.as_ref().filter(|editing| editing.spaces > 0).map(|editing| (editing.block, editing.run, editing.spaces));
+            let had = before.as_ref().filter(|editing| editing.spaces > 0);
+            let had = had.map(|editing| (editing.block, editing.run, editing.spaces));
             let hot = before.as_ref().and_then(|editing| editing.hot);
             let has = caret.as_ref().filter(|caret| caret.3 > 0).map(|(_, _, at, spaces)| (at.block, at.run, *spaces));
             if had != has {
                 for (block, ..) in had.into_iter().chain(has) {
                     let spaced = had.filter(|(at, ..)| *at == block).map(|(_, run, _)| run);
-                    state.keep_table(block, spaced);
+                    state.lay_out_again(block, spaced);
                 }
             }
             if let Some((caret, anchor, at, spaces)) = caret {
                 state.selection = (anchor, at);
-                state.editing =
-                    Some(Editing { block: at.block, run: at.run, spaces, column: caret.column, visible: true, goal, hot });
+                let (block, run, column) = (at.block, at.run, caret.column);
+                state.editing = Some(Editing { block, run, spaces, column, visible: true, goal, hot });
                 state.reveal();
-            } else if before.is_some() && state.selected_cell().is_some() {
+            } else if before.is_some() && state.caret().is_some() {
                 state.selection = Default::default();
             }
         });
@@ -413,23 +514,23 @@ impl Viewer {
         }
     }
 
-    pub(super) fn pressed(&self, in_cell: bool) {
+    pub(super) fn pressed(&self, on: usize) {
         unsafe {
-            let _ = PostMessageW(Some(self.owner), WM_VIEWER_PRESSED, WPARAM(in_cell as usize), LPARAM(0));
+            let _ = PostMessageW(Some(self.owner), WM_VIEWER_PRESSED, WPARAM(on), LPARAM(0));
         }
     }
 
-    /// The place one letter or word from the caret, in bytes. `None` at the end of the cell.
+    /// The place one letter or word from the caret, in bytes. `None` at the end of the text.
     pub fn step(&self, forward: bool, by_word: bool) -> Option<usize> {
         let state = self.state.borrow();
-        let caret = state.selected_cell()?;
-        let (cell, ..) = cell_of(&state.doc, caret.block, state.selection.1.run)?;
-        let text = &cell.rich.text;
+        let caret = state.caret()?;
+        let (rich, ..) = run_of(&state.doc, caret.block, state.selection.1.run)?;
+        let text = &rich.text;
         if caret.caret > text.len() || (forward && caret.caret == text.len()) {
             // Among the spaces after the text.
             let spaces = state.editing.as_ref().map_or(0, |editing| editing.spaces);
             let to = if forward { caret.caret + 1 } else { caret.caret - 1 };
-            return (to <= text.len() + spaces).then_some(to).map(|to| cell.snap(to, forward));
+            return (to <= text.len() + spaces).then_some(to).map(|to| rich.snap(to, forward));
         }
         if by_word {
             let is_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -465,46 +566,68 @@ impl Viewer {
             }
             start = end;
         }
-        found.map(|units| cell.snap(bytes_of(text, units), forward))
+        found.map(|units| rich.snap(bytes_of(text, units), forward))
     }
 
-    /// The place a line below or above the caret, in the same cell or the next one. The caret
-    /// tries to stay at the same distance from the left.
-    pub fn line_step(&self, down: bool) -> Option<Caret> {
+    /// The place a line below or above the caret: in the same text, the next cell, or the next block
+    /// with text. The caret tries to stay at the same distance from the left. A selection
+    /// (`in_text`) goes past tables.
+    pub fn line_step(&self, down: bool, in_text: bool) -> Option<Caret> {
         let mut state = self.state.borrow_mut();
         let pos = state.selection.1;
         let (x, y, height) = state.caret_area(pos)?;
         let x = state.editing.as_ref().and_then(|editing| editing.goal).unwrap_or(x);
-        let columns = match &state.doc.blocks[pos.block].kind {
-            Kind::Table { align, .. } => align.len(),
-            _ => return None,
-        };
-        let laid = state.entries[pos.block].laid.as_ref()?;
-        let place = |run: usize, y: f32| {
-            let Run { layout, x: left, .. } = laid.runs.get(run)?;
-            let (mut trailing, mut inside) = Default::default();
-            let mut hit = DWRITE_HIT_TEST_METRICS::default();
-            unsafe { layout.HitTestPoint(x - left, y, &mut trailing, &mut inside, &mut hit).ok()? };
-            Some(hit.textPosition as usize + if trailing.as_bool() { hit.length as usize } else { 0 })
-        };
-        let run = &laid.runs[pos.run];
-        let inside = y - run.y + if down { height * 1.5 } else { -height * 0.5 };
-        let size = metrics(&run.layout).height;
-        let (run, offset) = if inside >= 0.0 && inside < size {
-            (pos.run, place(pos.run, inside)?)
-        } else if down {
-            (pos.run + columns, place(pos.run + columns, 1.0)?)
-        } else {
-            let above = pos.run.checked_sub(columns)?;
-            (above, place(above, metrics(&laid.runs[above].layout).height - 1.0)?)
-        };
-        let (cell, row, column) = cell_of(&state.doc, pos.block, run)?;
-        let caret = bytes_of(&cell.rich.text, offset).min(cell.rich.text.len());
-        let found = Caret { block: pos.block, row, column, anchor: caret, caret };
         if let Some(editing) = &mut state.editing {
             editing.goal = Some(x);
         }
-        Some(found)
+        let laid = state.entries[pos.block].laid.as_ref()?;
+        let run = &laid.runs[pos.run];
+        let inside = y - run.y + if down { height * 1.5 } else { -height * 0.5 };
+        let size = metrics(&run.layout).height;
+        if inside >= 0.0 && inside < size {
+            return state.place_in(pos.block, pos.run, x, inside);
+        }
+        if let Kind::Table { align, rows } = &state.doc.blocks[pos.block].kind {
+            let next = if down { Some(pos.run + align.len()) } else { pos.run.checked_sub(align.len()) };
+            if let Some(run) = next.filter(|run| *run < rows.len() * align.len()) {
+                return state.place_at_edge(pos.block, run, x, down);
+            }
+        }
+        let block = neighbour(&state.doc, pos.block, down, in_text)?;
+        state.measure(block);
+        let run = match &state.doc.blocks[block].kind {
+            Kind::Table { align, rows } => {
+                let cells = &state.entries[block].laid.as_ref()?.cells;
+                let first = if down { 0 } else { (rows.len() - 1) * align.len() };
+                let row = cells.get(first..first + align.len())?;
+                first + row.iter().position(|cell| x < cell.right).unwrap_or(align.len() - 1)
+            }
+            _ => 0,
+        };
+        state.place_at_edge(block, run, x, down)
+    }
+
+    /// The start or end of the line on the screen that the caret is on.
+    pub fn line_edge(&self, end: bool) -> Option<usize> {
+        let state = self.state.borrow();
+        let pos = state.selection.1;
+        let (rich, ..) = run_of(&state.doc, pos.block, pos.run)?;
+        let layout = &state.entries.get(pos.block)?.laid.as_ref()?.runs.get(pos.run)?.layout;
+        let mut count = 0;
+        let mut lines = vec![DWRITE_LINE_METRICS::default(); metrics(layout).lineCount as usize];
+        unsafe { layout.GetLineMetrics(Some(&mut lines), &mut count).ok()? };
+        let (mut start, last) = (0, lines.len().saturating_sub(1));
+        for (index, line) in lines.iter().enumerate() {
+            let next = start + line.length as usize;
+            if pos.offset < next || index == last {
+                // The space where a line wraps is at its end, and going past it is on the next line.
+                let rest = if index == last { 0 } else { line.trailingWhitespaceLength.max(line.newlineLength) };
+                let at = if end { next - rest as usize } else { start };
+                return Some(rich.snap(bytes_of(&rich.text, at), end));
+            }
+            start = next;
+        }
+        None
     }
 
     /// As `set_caret`, but remembers where moving up and down started.
@@ -514,7 +637,34 @@ impl Viewer {
     }
 }
 
+/// The next block above or below that has text to edit.
+pub fn neighbour(doc: &Document, block: usize, down: bool, in_text: bool) -> Option<usize> {
+    let has_text = |index: &usize| {
+        let block = &doc.blocks[*index];
+        text_of(block).is_some() || (!in_text && text_at(block, 0, 0).is_some())
+    };
+    if down { (block + 1..doc.blocks.len()).find(has_text) } else { (0..block).rev().find(has_text) }
+}
+
 impl State {
+    /// The place in a run at a point in its block; `y` is from the top of the run.
+    fn place_in(&self, block: usize, run: usize, x: f32, y: f32) -> Option<Caret> {
+        let Run { layout, x: left, .. } = self.entries[block].laid.as_ref()?.runs.get(run)?;
+        let (mut trailing, mut inside) = Default::default();
+        let mut hit = DWRITE_HIT_TEST_METRICS::default();
+        unsafe { layout.HitTestPoint(x - left, y, &mut trailing, &mut inside, &mut hit).ok()? };
+        let offset = hit.textPosition as usize + if trailing.as_bool() { hit.length as usize } else { 0 };
+        let (rich, row, column) = run_of(&self.doc, block, run)?;
+        let caret = bytes_of(&rich.text, offset).min(rich.text.len());
+        Some(Caret { from: block, block, row, column, anchor: caret, caret })
+    }
+
+    /// The place in the first or last line of a run.
+    fn place_at_edge(&self, block: usize, run: usize, x: f32, first: bool) -> Option<Caret> {
+        let height = metrics(&self.entries[block].laid.as_ref()?.runs.get(run)?.layout).height;
+        self.place_in(block, run, x, if first { 1.0 } else { height - 1.0 })
+    }
+
     fn caret_in_view(&mut self, pos: Pos) -> Option<RECT> {
         let (x, y, height) = self.caret_area(pos)?;
         let top = self.top_of(pos.block)? + y;

@@ -7,12 +7,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use mdcore::blocks::{self, List};
-use mdcore::cells;
 use mdcore::edit::{self, Enter};
 use mdcore::emoji;
 use mdcore::insert;
 use mdcore::links::{Target, classify};
-use mdcore::model::{Document, Syntax, parse_with, unchanged};
+use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
 use mdcore::settings::{Font, Settings, Theme as ThemeChoice, View};
 use mdcore::style::State;
@@ -35,6 +34,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
+mod preview_editing;
 mod table_editing;
 
 use crate::clipboard::{self, Content};
@@ -129,7 +129,7 @@ pub struct App {
     notice: RefCell<String>,
     status: RefCell<String>,
     dragging_splitter: Cell<bool>,
-    parser: Sender<(String, Syntax)>,
+    parser: Sender<Job>,
     parsing: Cell<bool>,
     /// The text changed while the last version was still being parsed.
     stale: Cell<bool>,
@@ -139,7 +139,7 @@ pub struct App {
     viewer_leads: Cell<bool>,
     /// Where the editor was put to follow the preview; that scroll must not echo back.
     followed_to: Cell<isize>,
-    table: table_editing::TableEditing,
+    preview: preview_editing::PreviewEditing,
     find: RefCell<Find>,
     /// The message number the find dialog uses.
     find_event: u32,
@@ -147,13 +147,16 @@ pub struct App {
     editor_painted: Cell<Option<f64>>,
 }
 
+/// The text to parse, and the place from `open_place` that is shown as what it is about to be.
+type Job = (String, Syntax, Option<usize>);
+
 /// Parses on its own thread, so typing never waits for a large document.
-fn start_parser(hwnd: HWND, jobs: Receiver<(String, Syntax)>) {
+fn start_parser(hwnd: HWND, jobs: Receiver<Job>) {
     let window = hwnd.0 as isize;
     std::thread::spawn(move || {
         let mut current = Arc::new(Document::default());
-        for (text, syntax) in jobs {
-            let doc = Arc::new(parse_with(&text, syntax));
+        for (text, syntax, open) in jobs {
+            let doc = Arc::new(parse_open(&text, syntax, open));
             let (prefix, suffix) = unchanged(&current.blocks, &doc.blocks);
             current = doc.clone();
             let parsed = Box::into_raw(Box::new(Parsed { doc, prefix, suffix }));
@@ -228,7 +231,7 @@ pub fn run() -> Result<()> {
             words: Cell::new(0),
             viewer_leads: Cell::new(false),
             followed_to: Cell::new(-1),
-            table: Default::default(),
+            preview: Default::default(),
             find_event: RegisterWindowMessageW(FINDMSGSTRINGW),
             find: RefCell::new(Find {
                 dialog: HWND::default(),
@@ -257,7 +260,7 @@ pub fn run() -> Result<()> {
             }
             if TranslateAcceleratorW(hwnd, accelerators, &message) != 0 
                 || app.key_pressed(&message)
-                || app.table_key(&message)
+                || app.preview_key(&message)
                 || app.typed(&message)
             {
                 continue;
@@ -381,7 +384,7 @@ impl App {
     }
 
     fn focus_document(&self) {
-        let window = if self.view() == View::Preview || self.in_table() { self.viewer.hwnd } else { self.sci.hwnd };
+        let window = if self.view() == View::Preview || self.in_preview() { self.viewer.hwnd } else { self.sci.hwnd };
         unsafe {
             let _ = SetFocus(Some(window));
         }
@@ -627,7 +630,7 @@ impl App {
         let total: i32 = right.iter().map(|button| measure(button) + self.scale(2)).sum();
         let start = self.client().right - total - margin;
         place(&mut right, start);
-        if view != View::Preview || self.in_table() {
+        if view != View::Preview || self.in_preview() {
             // In a narrow window, only what fits is shown.
             left.extend(icons.into_iter().take_while(|button| button.area.right < start));
         }
@@ -730,7 +733,8 @@ impl App {
         }
         self.parsing.set(true);
         self.stale.set(false);
-        let _ = self.parser.send((self.sci.with_text(str::to_string), self.settings.borrow().syntax));
+        let open = self.open_line();
+        let _ = self.parser.send((self.sci.with_text(str::to_string), self.settings.borrow().syntax, open));
     }
 
     fn parsed(&self, parsed: Parsed) {
@@ -741,8 +745,8 @@ impl App {
         if !self.viewer_ready.replace(true) {
             self.arrange();
         }
-        if self.in_table() {
-            self.show_table_caret();
+        if self.in_preview() {
+            self.show_preview_caret();
         } else if !self.viewer_leads.get() {
             self.sync_viewer();
         }
@@ -836,7 +840,7 @@ impl App {
     }
 
     fn show_text(&self, content: &str, encoding: Encoding, path: Option<&Path>) {
-        self.leave_table();
+        self.leave_preview();
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.sci.load(content);
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
@@ -978,8 +982,8 @@ impl App {
             if path.is_file() && self.may_discard() {
                 self.load(path);
             }
-        } else if self.view() == View::Preview {
-            self.notify("Switch to the editor to add pictures");
+        } else if self.view() == View::Preview && !self.in_preview() {
+            self.notify("Click where the picture should go, then drop it again");
         } else if !pictures.is_empty()
             && let Some(base) = self.picture_base()
         {
@@ -1296,8 +1300,8 @@ impl App {
     /// Adds a link, or changes the one at the caret.
     fn edit_link(&self) {
         let selection = self.sci.selection();
-        // In a table, a link is only looked for in the cell with the caret.
-        let line = if self.in_table() { self.cell_source() } else { None };
+        // In the preview, a link is only looked for in the paragraph or cell with the caret.
+        let line = if self.in_preview() { self.source_of_text() } else { None };
         let line = line.unwrap_or_else(|| self.sci.line_range(self.sci.line_at(selection.start)));
         let found = if line.start <= selection.start && selection.end <= line.end {
             let inside = selection.start - line.start..selection.end - line.start;
@@ -1325,8 +1329,8 @@ impl App {
             Ok(None) => return,
             Err(error) => return self.notify(&format!("Can't show the link box: {error}")),
         };
-        if self.in_table() {
-            return self.replace_in_cell(range, &text);
+        if self.in_preview() {
+            return self.replace_in_preview(range, &text);
         }
         let end = range.start + text.len();
         self.change(range, &text, end..end);
@@ -1384,8 +1388,8 @@ impl App {
     /// Replaces the selection, using the document's own line endings.
     fn insert_text(&self, text: &str) {
         let eol = self.eol();
-        if self.in_table() {
-            return self.insert_in_cell(&cells::clean(text));
+        if self.in_preview() {
+            return self.insert_in_preview(text);
         }
         let text = text.replace('\n', eol);
         let selection = self.sci.selection();
@@ -1544,12 +1548,12 @@ impl App {
 
     fn set_view(&self, view: View) {
         if view == View::Editor {
-            self.leave_table();
+            self.leave_preview();
         }
         self.settings.borrow_mut().view = view;
         self.arrange();
-        if self.in_table() {
-            self.show_table_caret();
+        if self.in_preview() {
+            self.show_preview_caret();
         } else {
             self.viewer_leads.set(false);
             self.sync_viewer();
@@ -1573,12 +1577,12 @@ impl App {
 
     /// Undo, the clipboard and selecting, for the pane that has the focus.
     fn add_clipboard(&self, menu: &mut Menu, with_undo: bool) -> Result<()> {
-        let in_table = self.in_table();
-        let editing = self.view() != View::Preview || in_table;
+        let in_preview = self.in_preview();
+        let editing = self.view() != View::Preview || in_preview;
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
         let can = |message| self.sci.send(message, 0, 0) != 0;
         let selected = if in_viewer { self.viewer.has_selection() } else { !self.sci.selection().is_empty() };
-        let can_cut = !self.sci.selection().is_empty() || (self.settings.borrow().copy_line && !in_table);
+        let can_cut = !self.sci.selection().is_empty() || (self.settings.borrow().copy_line && !in_preview);
         if with_undo {
             menu.item(cmd::UNDO, "Undo\tCtrl+Z", can(SCI_CANUNDO), false);
             menu.item(cmd::REDO, "Redo\tCtrl+Y", can(SCI_CANREDO), false);
@@ -1646,12 +1650,11 @@ impl App {
             let _ = SetFocus(Some(window));
         }
         let mut menu = Menu::new()?;
-        self.add_clipboard(&mut menu, !in_viewer || self.in_table())?;
+        self.add_clipboard(&mut menu, !in_viewer || self.in_preview())?;
         if in_viewer && self.in_table() {
             menu.separator();
             self.add_table_items(&mut menu);
-        }
-        if !in_viewer {
+        } else if !in_viewer || self.in_preview() {
             menu.separator();
             self.add_blocks(&mut menu, true)?;
             menu.separator();
@@ -1670,9 +1673,10 @@ impl App {
     fn show_menu(&self, which: u16) -> Result<()> {
         let mut menu = Menu::new()?;
         let in_table = self.in_table();
-        // Whether whole lines can be changed, and whether text can.
-        let lines = self.view() != View::Preview && !in_table;
-        let editing = lines || in_table;
+        // Whether text can be changed, whole paragraphs, and lines of the source.
+        let editing = self.view() != View::Preview || self.in_preview();
+        let paragraphs = editing && !in_table;
+        let lines = editing && !self.in_preview();
         match which {
             cmd::FILE_MENU => {
                 menu.item(cmd::NEW, "New\tCtrl+N", true, false);
@@ -1710,15 +1714,15 @@ impl App {
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
             }
             cmd::INSERT_MENU => {
-                self.add_blocks(&mut menu, lines)?;
+                self.add_blocks(&mut menu, paragraphs)?;
                 menu.separator();
                 add_styles(&mut menu, editing);
                 menu.separator();
                 menu.item(cmd::LINK, "Link…\tCtrl+K", editing, false);
                 menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", editing, false);
                 menu.item(cmd::TABLE, "Table", editing, false);
-                menu.item(cmd::RULE, "Horizontal line", lines, false);
-                menu.item(cmd::FOOTNOTE, "Footnote", lines, false);
+                menu.item(cmd::RULE, "Horizontal line", paragraphs, false);
+                menu.item(cmd::FOOTNOTE, "Footnote", paragraphs, false);
             }
             _ => {
                 let settings = self.settings.borrow().clone();
@@ -1759,7 +1763,7 @@ impl App {
         let send = |message| {
             self.sci.send(message, 0, 0);
         };
-        if self.table_command(command) {
+        if self.preview_command(command) {
             return;
         }
         match command {
@@ -1873,9 +1877,9 @@ impl App {
     fn notified(&self, notification: &Notification) {
         match notification.header.code {
             SCN_STYLENEEDED => self.sci.style_to(notification.position as usize),
-            SCN_FOCUSIN => self.leave_table(),
+            SCN_FOCUSIN => self.leave_preview(),
             SCN_MODIFIED => {
-                self.viewer_leads.set(self.in_table());
+                self.viewer_leads.set(self.in_preview());
                 self.text_changed();
                 if notification.lines_added != 0 {
                     self.size_margins();
@@ -2057,9 +2061,9 @@ impl App {
             }
             WM_VIEWER_LINK => self.follow_link(&unsafe { Box::from_raw(lparam.0 as *mut String) }),
             WM_VIEWER_PRESSING => self.prepare_press(),
-            WM_VIEWER_PRESSED => self.preview_pressed(wparam.0 != 0),
+            WM_VIEWER_PRESSED => self.preview_pressed(wparam.0),
             WM_VIEWER_TABLE => self.table_button(wparam.0, lparam),
-            WM_VIEWER_TYPED => self.typed_in_table(wparam.0 as u16),
+            WM_VIEWER_TYPED => self.typed_in_preview(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
             WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard() as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question
