@@ -243,7 +243,7 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
         width += label.cx + measure(&item.shortcut, look.text).cx;
         height = height.max(label.cy + look.scale(6));
         let _ = DeleteDC(dc);
-        // Windows adds room for its own check mark, which isn't used.
+        // Windows adds room for its own check mark, which isn't used. It is about this much, not exactly.
         width -= GetSystemMetrics(SM_CXMENUCHECK);
     }
     if !item.shortcut.is_empty() {
@@ -269,7 +269,8 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
         let mut units: Vec<u16> = text.encode_utf16().collect();
         let before = SelectObject(dc, font.into());
         SetTextColor(dc, COLORREF(bgr(colour) as u32));
-        DrawTextW(dc, &mut units, &mut area, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        // The menu can be a little narrower than what was asked for, see `measure`. There is room on the right.
+        DrawTextW(dc, &mut units, &mut area, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
         SelectObject(dc, before);
     };
     let has = |state: ODS_FLAGS| request.itemState.0 & state.0 != 0;
