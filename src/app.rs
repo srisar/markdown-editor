@@ -335,7 +335,7 @@ impl App {
     /// Positions the editor and the preview.
     fn arrange(&self) {
         let client = self.client();
-        let top = self.toolbar.height(&self.menu_look());
+        let top = self.toolbar.height(client.right, &self.menu_look());
         let height = (client.bottom - top - self.scale(STATUS)).max(0);
         let (editor, preview) = match self.view() {
             View::Editor => (Some((0, client.right)), None),
@@ -593,7 +593,7 @@ impl App {
         let theme = self.theme.get();
         let client = self.client();
         let look = self.menu_look();
-        let (bar, status) = (self.toolbar.height(&look), client.bottom - self.scale(STATUS));
+        let (bar, status) = (self.toolbar.height(client.right, &look), client.bottom - self.scale(STATUS));
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let screen = BeginPaint(self.hwnd, &mut paint);
@@ -1605,7 +1605,7 @@ impl App {
 
     /// Where on the screen a toolbar button is. For others, the left end of the toolbar.
     fn toolbar_place(&self, command: u16) -> RECT {
-        let bottom = self.toolbar.height(&self.menu_look());
+        let bottom = self.toolbar.height(self.client().right, &self.menu_look());
         let start = RECT { left: self.scale(6), top: 0, right: self.scale(40), bottom };
         let mut area = self.toolbar.place_of(command).unwrap_or(start);
         unsafe {
@@ -1820,11 +1820,11 @@ impl App {
     }
 
     fn on_splitter(&self, x: i32, y: i32) -> bool {
-        let left = self.splitter_x();
+        let (left, client) = (self.splitter_x(), self.client());
         self.view() == View::Split
             && (left..left + self.scale(SPLITTER)).contains(&x)
-            && y >= self.toolbar.height(&self.menu_look())
-            && y < self.client().bottom - self.scale(STATUS)
+            && y >= self.toolbar.height(client.right, &self.menu_look())
+            && y < client.bottom - self.scale(STATUS)
     }
 
     fn set_hot(&self, command: Option<u16>) {

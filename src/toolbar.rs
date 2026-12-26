@@ -297,18 +297,20 @@ impl Toolbar {
         look.scale(ROWS[0]) + if self.state.get().second { look.scale(ROWS[1]) } else { 0 }
     }
 
-    /// The height of everything above the text, with the bar for Find and Replace.
-    pub fn height(&self, look: &Look) -> i32 {
-        self.rows_height(look) + self.state.get().find.height(look)
+    /// The height of everything above the text in a window that is `width` wide, with the bar for Find
+    /// and Replace.
+    pub fn height(&self, width: i32, look: &Look) -> i32 {
+        self.rows_height(look) + self.find_places(width, look).map_or(0, |places| places.height)
     }
 
     /// Where the parts of the bar for Find and Replace go, if it is open.
     pub fn find_places(&self, width: i32, look: &Look) -> Option<Places> {
-        if self.state.get().find == Shown::Closed {
+        let shown = self.state.get().find;
+        if shown == Shown::Closed {
             return None;
         }
         let words = ["Replace", "Replace all"].map(|text| look.text_width(text) + look.scale(22));
-        Some(find_bar::places(width, self.rows_height(look), words, |size| look.scale(size)))
+        Some(find_bar::places(width, self.rows_height(look), shown, words, |size| look.scale(size)))
     }
 
     /// The font and colours have changed.
@@ -431,7 +433,7 @@ impl Toolbar {
         if let Some(places) = self.find_places(width, look) {
             let buttons = find_buttons(&state).into_iter().zip(places.buttons);
             shown.extend(buttons.map(|(button, area)| Button { area, ..button }));
-            lines.push(places.line);
+            lines.extend(places.lines);
         }
         self.hidden.replace(hidden.try_into().unwrap_or_default());
         self.shown.replace(shown);
@@ -447,7 +449,7 @@ impl Toolbar {
             let _ = DeleteObject(brush.into());
         };
         let lines = self.arrange(width, look);
-        let bottom = self.height(look);
+        let bottom = self.height(width, look);
         fill(RECT { left: 0, top: 0, right: width, bottom }, theme.bar);
         for bottom in [self.rows_height(look), bottom] {
             fill(RECT { left: 0, top: bottom - pixel, right: width, bottom }, theme.border);

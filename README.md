@@ -14,8 +14,9 @@ hides that row.
 
 ## Find and Replace
 
-Ctrl+F opens a bar below the toolbar, and Ctrl+H the same bar with a line for the new text. While you type, all matches
-are marked in the editor and the nearest one is selected, in the preview too if the caret is there.
+Ctrl+F opens a bar below the toolbar, and Ctrl+H the same bar with a field for the new text, which
+is on a second line in a narrow window. While you type, all matches are marked in the editor and the nearest one is
+selected, in the preview too if the caret is there.
 
 | Key | Does |
 | --- | --- |

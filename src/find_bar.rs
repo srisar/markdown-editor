@@ -17,6 +17,8 @@ use crate::theme::bgr;
 /// Sizes at 96 dots per inch.
 const FIELD: i32 = 30;
 const FIELD_WIDTH: i32 = 270;
+/// Fields that would be narrower than this don't go in one line.
+const LEAST_WIDTH: i32 = 200;
 const PAD: i32 = 7;
 const LEFT: i32 = 12;
 const GAP: i32 = 8;
@@ -37,60 +39,73 @@ pub enum Shown {
     Replace,
 }
 
-impl Shown {
-    pub fn height(self, look: &Look) -> i32 {
-        match self {
-            Shown::Closed => 0,
-            Shown::Find => look.scale(2 * PAD + FIELD),
-            Shown::Replace => look.scale(3 * PAD + 2 * FIELD) - look.scale(1),
-        }
-    }
-}
-
 /// Where the parts of the bar go.
 #[derive(Debug, PartialEq)]
 pub struct Places {
+    /// The height of the whole bar.
+    pub height: i32,
     pub needle: RECT,
     pub replacement: RECT,
     /// Previous, next, match case, whole word, close, replace, replace all.
     pub buttons: [RECT; 7],
-    /// The line between two groups of buttons.
-    pub line: POINT,
+    /// The lines between two groups of buttons.
+    pub lines: Vec<POINT>,
 }
 
-/// Places everything in a bar that is `width` wide and starts at `top`. `words` are the widths of the two
-/// buttons to replace, and `scale` turns a size into pixels.
-pub fn places(width: i32, top: i32, words: [i32; 2], scale: impl Fn(i32) -> i32) -> Places {
+/// Places everything in a bar that is `width` wide and starts at `top`. The parts to replace go below the
+/// others if there is no room beside them. `words` are the widths of the two buttons to replace, and
+/// `scale` turns a size into pixels.
+pub fn places(width: i32, top: i32, shown: Shown, words: [i32; 2], scale: impl Fn(i32) -> i32) -> Places {
     let (button, gap, small) = (scale(BUTTON), scale(GAP), scale(BUTTON_GAP));
-    let close = width - scale(RIGHT) - button;
-    let tools = 4 * button + 2 * small + scale(LINE) + small;
-    let first = close - gap - tools - gap;
-    let second = width - scale(LEFT) - words[0] - words[1] - 2 * gap;
     let left = scale(LEFT);
-    let right = (left + scale(FIELD_WIDTH)).min(first).min(second).max(left + scale(60));
+    let close = width - scale(RIGHT) - button;
+    // Everything beside a field: first what is for finding, then what is for replacing.
+    let tools = gap + 4 * button + 3 * small + scale(LINE) + gap;
+    let actions = gap + words[0] + gap + words[1] + gap;
+    let shared = (close - left - tools - gap - actions) / 2;
+    let both = shown == Shown::Replace;
+    let beside = both && shared >= scale(LEAST_WIDTH);
+    let most = if beside { shared } else { (close - tools - left).min(width - left - actions) };
+    let field_width = most.min(scale(FIELD_WIDTH)).max(scale(60));
 
     let row = |index: i32| top + scale(PAD) + index * (scale(FIELD) + scale(PAD) - scale(1));
-    let field = |index| RECT { left, top: row(index), right, bottom: row(index) + scale(FIELD) };
+    let middle = |index: i32| row(index) + scale(FIELD) / 2;
+    let field = |index, x: i32| {
+        let top = row(index);
+        RECT { left: x, top, right: x + field_width, bottom: top + scale(FIELD) }
+    };
     let at = |index, x: i32, width: i32| {
         let top = row(index) + (scale(FIELD) - scale(BUTTON_HEIGHT)) / 2;
         RECT { left: x, top, right: x + width, bottom: top + scale(BUTTON_HEIGHT) }
     };
-    let next = right + gap + button + small;
+    let up = left + field_width + gap;
+    let next = up + button + small;
     let case = next + button + small + scale(LINE);
-    let all = right + gap + words[0] + gap;
+    let word = case + button + small;
+    let mut lines = vec![POINT { x: (next + button + case) / 2, y: middle(0) }];
+    let (second, start) = if beside { (0, word + button + 2 * gap) } else { (1, left) };
+    if beside {
+        lines.push(POINT { x: word + button + gap, y: middle(0) });
+    }
+    let one = start + field_width + gap;
     Places {
-        needle: field(0),
-        replacement: field(1),
+        height: match shown {
+            Shown::Closed => 0,
+            Shown::Replace if !beside => row(1) + scale(FIELD) + scale(PAD) - top,
+            _ => scale(FIELD) + 2 * scale(PAD),
+        },
+        needle: field(0, left),
+        replacement: field(second, start),
         buttons: [
-            at(0, right + gap, button),
+            at(0, up, button),
             at(0, next, button),
             at(0, case, button),
-            at(0, case + button + small, button),
+            at(0, word, button),
             at(0, close, button),
-            at(1, right + gap, words[0]),
-            at(1, all, words[1]),
+            at(second, one, words[0]),
+            at(second, one + words[0] + gap, words[1]),
         ],
-        line: POINT { x: (next + button + case) / 2, y: row(0) + scale(FIELD) / 2 },
+        lines,
     }
 }
 
@@ -325,12 +340,18 @@ mod tests {
         assert_eq!(count_text(true, Some(3), LIMIT + 1), "4 of 10,000+");
     }
 
+    /// The parts of the bar in a window that is `width` wide, both in pixels at 96 dots per inch.
+    fn at(width: i32, dpi: i32, shown: Shown) -> Places {
+        let scale = |size: i32| size * dpi / 96;
+        places(scale(width), scale(78), shown, [scale(66), scale(84)], scale)
+    }
+
     #[test]
     fn everything_fits_in_the_narrowest_window() {
         for dpi in [96, 120, 144, 168, 192, 288] {
             let scale = |size: i32| size * dpi / 96;
-            for width in [404, 600, 1300] {
-                let places = places(scale(width), scale(78), [scale(66), scale(84)], scale);
+            for width in [404, 600, 700] {
+                let places = at(width, dpi, Shown::Replace);
                 let [up, next, case, word, close, one, all] = places.buttons;
                 let row = [places.needle, up, next, case, word, close];
                 assert!(row.windows(2).all(|two| two[0].right < two[1].left), "{width} at {dpi}: {places:?}");
@@ -338,8 +359,37 @@ mod tests {
                 assert!(close.right <= scale(width) && all.right <= scale(width), "{width} at {dpi}");
                 assert!(places.needle.right - places.needle.left >= scale(150), "{width} at {dpi}");
                 assert!(places.needle.bottom < places.replacement.top);
-                assert!(next.right < places.line.x && places.line.x < case.left);
+                assert!(places.replacement.bottom < scale(78) + places.height);
+                assert!(next.right < places.lines[0].x && places.lines[0].x < case.left);
             }
         }
+    }
+
+    #[test]
+    fn a_wide_window_shows_all_in_one_line() {
+        for dpi in [96, 120, 144, 168, 192, 288] {
+            let scale = |size: i32| size * dpi / 96;
+            for width in [820, 1000, 1300, 2500] {
+                let places = at(width, dpi, Shown::Replace);
+                let [up, next, case, word, close, one, all] = places.buttons;
+                let row = [places.needle, up, next, case, word, places.replacement, one, all, close];
+                assert!(row.windows(2).all(|two| two[0].right < two[1].left), "{width} at {dpi}: {places:?}");
+                assert_eq!(places.needle.top, places.replacement.top, "{width} at {dpi}");
+                assert_eq!(places.height, at(width, dpi, Shown::Find).height);
+                assert!(close.right <= scale(width));
+                let wide = |field: RECT| field.right - field.left;
+                assert!(wide(places.needle) >= scale(200) && wide(places.replacement) >= scale(200));
+                assert!(word.right < places.lines[1].x && places.lines[1].x < places.replacement.left);
+            }
+        }
+    }
+
+    #[test]
+    fn only_replacing_needs_a_second_line() {
+        let heights = [Shown::Closed, Shown::Find, Shown::Replace].map(|shown| at(500, 96, shown).height);
+        assert_eq!(heights[0], 0);
+        assert!(heights[1] > 0 && heights[2] > heights[1]);
+        assert_eq!(at(500, 96, Shown::Find).lines.len(), 1);
+        assert_eq!(at(500, 96, Shown::Find).needle, at(1300, 96, Shown::Find).needle);
     }
 }

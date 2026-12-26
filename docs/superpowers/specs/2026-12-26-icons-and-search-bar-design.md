@@ -19,7 +19,8 @@ font from that list. A test checks that every named icon is in the font.
 A bar below the toolbar, as wide as the window. The panes move down while it is open.
 
 - **Find** (Ctrl+F): the text field with the number of the match and of all matches in it, previous, next, match case,
-  whole word, and close at the right. **Replace** (Ctrl+H) adds a line with the new text, Replace and Replace all.
+  whole word, and close at the right. **Replace** (Ctrl+H) adds the new text, Replace and Replace all:
+  beside the rest if there is room, otherwise on a second line.
   The button in the toolbar is lit while its bar is open, and closes it.
 - Selected text on one line is filled in.
 - While typing, all matches are marked in the editor and the nearest one from the selection on is selected. Without a
