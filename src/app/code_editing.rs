@@ -1,11 +1,13 @@
 //! What the preview's caret can do in code blocks.
+use mdcore::code::{LANGUAGES, SHORT_NAMES, language_name};
 use mdcore::edit::Change;
 use mdcore::flow::Point;
 use mdcore::listing::{Listing, is_code};
 
 use super::preview_editing::points;
 use super::*;
-use crate::viewer::Caret;
+use crate::picker::{self, List, Picked};
+use crate::viewer::{BAR_LANGUAGE, Caret};
 
 impl App {
     /// Whether the caret is in a code block of the preview.
@@ -86,6 +88,13 @@ impl App {
     /// do with it.
     pub(super) fn code_command(&self, command: u16) -> bool {
         match command {
+            cmd::CODE_LANGUAGE => self.choose_language(),
+            cmd::CODE_COPY => {
+                if let Some(text) = self.with_code(|code, _, _| code.text()) {
+                    clipboard::copy(self.hwnd, &text);
+                    self.notify("Copied the code");
+                }
+            }
             cmd::CODE_BLOCK => self.edit_code(|code, from, _| code.unwrap(from)),
             cmd::TABLE => self.insert_after_code(&blocks::new_table(self.eol()), blocks::TABLE_TITLE),
             cmd::RULE => {
@@ -100,6 +109,54 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// A button of the bar above the code was pressed.
+    pub(super) fn code_button(&self, button: usize) {
+        self.command(if button == BAR_LANGUAGE { cmd::CODE_LANGUAGE } else { cmd::CODE_COPY });
+    }
+
+    /// Shows the list of languages.
+    fn choose_language(&self) {
+        let Some(tag) = self.with_code(|code, _, _| code.language().to_string()) else { return };
+        let mut tags = vec![String::new()];
+        let mut names = vec!["Plain text".to_string()];
+        let mut words = names.clone();
+        let known = language_name(&tag);
+        if known.is_none() && !tag.is_empty() {
+            tags.push(tag.clone());
+            names.push(tag.clone());
+            words.push(tag.clone());
+        }
+        for (name, tag) in LANGUAGES {
+            let short = SHORT_NAMES.iter().filter(|short| short.1 == tag).map(|short| short.0);
+            words.push([name, tag].into_iter().chain(short).collect::<Vec<_>>().join(" "));
+            tags.push(tag.to_string());
+            names.push(name.to_string());
+        }
+        let chosen = match known {
+            Some(name) => names.iter().position(|other| other == name),
+            None => tags.iter().position(|other| *other == tag),
+        };
+        let place = self.viewer.button_place(BAR_LANGUAGE).or_else(|| {
+            // The bar can be out of view, but the command still works.
+            let mut place = self.viewer.caret_place()?;
+            unsafe {
+                MapWindowPoints(Some(self.viewer.hwnd), None, std::slice::from_raw_parts_mut((&raw mut place).cast(), 2));
+            }
+            Some(place)
+        });
+        let list = List { title: "languages", names, fonts: Vec::new(), words, can_type: true };
+        let picked = picker::pick(self.viewer.hwnd, place.unwrap_or_default(), &self.menu_look(), &list, chosen);
+        self.focus_document();
+        let tag = match picked {
+            Ok(Some(Picked::Item(index))) if Some(index) != chosen => tags[index].clone(),
+            Ok(Some(Picked::Typed(name))) => name,
+            Ok(_) => return,
+            Err(error) => return self.notify(&format!("Can't show the languages: {error}")),
+        };
+        let caret = self.sci_caret().1;
+        self.edit_code(|code, _, _| code.set_language(&tag, caret));
     }
 
     fn insert_after_code(&self, block: &str, select: std::ops::Range<usize>) {

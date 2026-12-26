@@ -20,6 +20,21 @@ pub const LANGUAGES: [(&str, &str); 31] = [
     ("YAML", "yaml"),
 ];
 
+/// What else people write for some of them.
+pub const SHORT_NAMES: [(&str, &str); 18] = [
+    ("c#", "csharp"), ("c++", "cpp"), ("cc", "cpp"), ("cs", "csharp"), ("docker", "dockerfile"), ("golang", "go"),
+    ("js", "javascript"), ("kt", "kotlin"), ("mjs", "javascript"), ("ps1", "powershell"), ("pwsh", "powershell"),
+    ("py", "python"), ("rb", "ruby"), ("rs", "rust"), ("sh", "bash"), ("shell", "bash"), ("ts", "typescript"),
+    ("yml", "yaml"),
+];
+
+/// What the language that is written in the markdown is called.
+pub fn language_name(tag: &str) -> Option<&'static str> {
+    let tag = tag.to_ascii_lowercase();
+    let tag = SHORT_NAMES.iter().find(|(short, _)| *short == tag).map_or(tag.as_str(), |(_, tag)| tag);
+    LANGUAGES.iter().find(|language| language.1 == tag).map(|(name, _)| *name)
+}
+
 /// Whether code in this language gets colours.
 pub fn is_known(tag: &str) -> bool {
     language(tag).is_some()

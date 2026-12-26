@@ -1,6 +1,7 @@
-//! The caret in the text, the tables and the code, and the bar above a table.
+//! The caret in the text, the tables and the code.
 //!
 //! The text itself is changed elsewhere: this shows where typing goes and reports clicks.
+use super::bar::{BAR_HEIGHT, has_bar};
 use super::*;
 use mdcore::listing::is_code;
 
@@ -14,22 +15,9 @@ pub const PRESSED_TEXT: usize = 1;
 pub const PRESSED_BELOW: usize = 2;
 /// Sent to the owner before a click is handled, so that it can bring the preview up to date.
 pub const WM_VIEWER_PRESSING: u32 = WM_APP + 16;
-/// Sent to the owner for a button of the table bar: `wparam` is its number in `BUTTONS`, and
-/// `lparam` the place for a menu below it, in window coordinates.
-pub const WM_VIEWER_TABLE: u32 = WM_APP + 14;
-
 /// Sent to the owner for each character typed in the preview; `wparam` is a UTF-16 unit.
 pub const WM_VIEWER_TYPED: u32 = WM_APP + 15;
 
-pub const BAR_MORE: usize = 3;
-pub const BAR_DELETE: usize = 4;
-/// Icons from Windows' icon font, and widths. "More actions" has text as well.
-const BUTTONS: [(&str, f32); 5] =
-    [("\u{E8E4}", 30.0), ("\u{E8E3}", 30.0), ("\u{E8E2}", 30.0), ("\u{E712}", 118.0), ("\u{E74D}", 30.0)];
-const BAR_HEIGHT: f32 = 32.0;
-/// Room between the bar and the table.
-const BAR_GAP: f32 = 4.0;
-pub(super) const BAR_ROOM: f32 = BAR_HEIGHT + BAR_GAP;
 pub(super) const BLINK: usize = 2;
 /// How much code to show beside the caret after scrolling sideways.
 const CARET_ROOM: f32 = 48.0;
@@ -39,12 +27,12 @@ pub(super) struct Editing {
     pub run: usize,
     /// Spaces after the text, which markdown leaves out but typing needs.
     pub spaces: usize,
-    column: usize,
+    pub column: usize,
     visible: bool,
     /// Where the caret started when moving up and down.
     goal: Option<f32>,
     /// The button of the bar under the mouse.
-    hot: Option<usize>,
+    pub hot: Option<usize>,
 }
 
 /// Where the caret and the other end of the selection are: in a cell, or in other text, which only
@@ -130,7 +118,7 @@ fn bytes_of(text: &str, units: usize) -> usize {
     byte_offset(text, units) + units.saturating_sub(text.encode_utf16().count())
 }
 
-fn holds(area: &D2D_RECT_F, x: f32, y: f32) -> bool {
+pub(super) fn holds(area: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= area.left && x < area.right && y >= area.top && y < area.bottom
 }
 
@@ -215,7 +203,7 @@ impl State {
     }
 
     /// The top of a block in the view. Only for blocks that are on screen or just above.
-    fn top_of(&mut self, block: usize) -> Option<f32> {
+    pub(super) fn top_of(&mut self, block: usize) -> Option<f32> {
         let mut top = -self.offset;
         if block < self.anchor {
             for index in block..self.anchor {
@@ -264,9 +252,8 @@ impl State {
             return self.settle();
         }
         let top = self.top_of(block).unwrap_or(0.0) + y;
-        // The bar of a table can cover the top of the view.
-        let is_table = matches!(self.doc.blocks[block].kind, Kind::Table { .. });
-        let (above, below) = (if is_table { BAR_HEIGHT + 12.0 } else { 12.0 }, self.height - 16.0);
+        // The bar can cover the top of the view.
+        let (above, below) = (if has_bar(&self.doc.blocks[block]) { BAR_HEIGHT + 12.0 } else { 12.0 }, self.height - 16.0);
         let first = self.entries[0].laid.as_ref().and_then(|laid| laid.runs.first()).map_or(0.0, |run| run.y);
         if top < above && block == 0 && y < first + height {
             // The first line: show the margin above it too.
@@ -284,44 +271,9 @@ impl State {
         self.settle();
     }
 
-    /// The buttons of the table bar in the view, and the whole bar.
-    fn bar(&mut self) -> Option<(D2D_RECT_F, [D2D_RECT_F; BUTTONS.len()])> {
-        let block = self.editing.as_ref()?.block;
-        let top = self.top_of(block)?;
-        let left = self.column_x();
-        let cells = &self.entries[block].laid.as_ref()?.cells;
-        let (first, last) = (cells.first()?, cells.last()?);
-        if top + last.bottom < BAR_HEIGHT || top + first.top > self.height {
-            return None;
-        }
-        let y = (top + first.top - BAR_HEIGHT - BAR_GAP).max(0.0);
-        let least: f32 = BUTTONS.iter().map(|(_, width)| width).sum::<f32>() + 16.0;
-        let width = (last.right - first.left).max(least);
-        let bar = rect(left + first.left, y, width, BAR_HEIGHT);
-        let mut x = bar.left + 3.0;
-        let mut areas = [bar; BUTTONS.len()];
-        for (index, (_, width)) in BUTTONS.iter().enumerate() {
-            if index == BAR_MORE {
-                x = bar.right - 3.0 - BUTTONS[BAR_MORE..].iter().map(|(_, width)| width).sum::<f32>();
-            }
-            areas[index] = rect(x, y + 3.0, *width, BAR_HEIGHT - 6.0);
-            x += width;
-        }
-        Some((bar, areas))
-    }
-
-    pub(super) fn button_at(&mut self, x: f32, y: f32) -> Option<(usize, D2D_RECT_F)> {
-        let (_, areas) = self.bar()?;
-        areas.into_iter().enumerate().find(|(_, area)| holds(area, x, y))
-    }
-
-    pub(super) fn on_bar(&mut self, x: f32, y: f32) -> bool {
-        self.bar().is_some_and(|(bar, _)| holds(&bar, x, y))
-    }
-
     /// Draws the border of the cell with the caret, the caret, and the bar.
     pub(super) fn draw_editing(&mut self, target: &ID2D1HwndRenderTarget) -> Result<()> {
-        let Some(Editing { block, run, column, visible, hot, .. }) = self.editing else { return Ok(()) };
+        let Some(Editing { block, run, visible, hot, .. }) = self.editing else { return Ok(()) };
         let Some(top) = self.top_of(block) else { return Ok(()) };
         let left = self.column_x();
         self.measure(block);
@@ -351,58 +303,7 @@ impl State {
             let x = ((left + x) / pixel).round() * pixel;
             fill(self, rect(x, top + y + 1.0, (1.5 / pixel).round() * pixel, height - 2.0), theme.text);
         }
-
-        let Some((bar, areas)) = self.bar() else { return Ok(()) };
-        // It covers part of the text above the table, so it has to look like it floats.
-        let shape = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left: bar.left + 0.5, top: bar.top + 0.5, right: bar.right - 0.5, bottom: bar.bottom - 0.5 },
-            radiusX: 5.0,
-            radiusY: 5.0,
-        };
-        if let (Some(back), Some(border)) = (self.gfx.brush(theme.bar), self.gfx.brush(theme.border)) {
-            unsafe {
-                target.FillRoundedRectangle(&shape, &back);
-                target.DrawRoundedRectangle(&shape, &border, 1.0, None);
-            }
-        }
-        let align = match &self.doc.blocks[block].kind {
-            Kind::Table { align, .. } => align.get(column).copied().unwrap_or(Align::Left),
-            _ => Align::Left,
-        };
-        for (index, (icon, _)) in BUTTONS.iter().enumerate() {
-            let area = &areas[index];
-            let back = if hot == Some(index) {
-                Some(theme.hover)
-            } else {
-                (index == align as usize).then_some(theme.pressed)
-            };
-            if let Some(brush) = back.and_then(|colour| self.gfx.brush(colour)) {
-                let shape = D2D1_ROUNDED_RECT { rect: *area, radiusX: 4.0, radiusY: 4.0 };
-                unsafe { target.FillRoundedRectangle(&shape, &brush) };
-            }
-            let mut x = area.left + 7.0;
-            if index == BAR_MORE {
-                let format = self.gfx.interface(w!("Segoe UI"), 13.0)?;
-                x += self.write(target, "More actions", &format, x, area)? + 6.0;
-            }
-            let format = self.gfx.interface(self.gfx.icon_font, 15.0)?;
-            self.write(target, icon, &format, x, area)?;
-        }
-        Ok(())
-    }
-
-    /// Writes a word of the interface in the middle of `area`'s height. Returns its width.
-    fn write(
-        &self, target: &ID2D1HwndRenderTarget, text: &str, format: &IDWriteTextFormat, x: f32, area: &D2D_RECT_F,
-    ) -> Result<f32> {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let layout = unsafe { self.gfx.dwrite.CreateTextLayout(&units, format, 400.0, 100.0)? };
-        let size = metrics(&layout);
-        if let Some(brush) = self.gfx.brush(self.gfx.theme.text) {
-            let origin = Vector2 { x, y: (area.top + area.bottom - size.height) / 2.0 };
-            unsafe { target.DrawTextLayout(origin, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE) };
-        }
-        Ok(size.width)
+        self.draw_bar(target, hot)
     }
 
     /// The caret or selection, if all of it can be edited: it is in one cell, or both ends are in
@@ -426,16 +327,6 @@ impl State {
             anchor: bytes_of(first.text, anchor.offset),
             caret: bytes_of(text.text, caret.offset),
         })
-    }
-}
-
-impl Gfx {
-    fn interface(&self, font: PCWSTR, size: f32) -> Result<IDWriteTextFormat> {
-        unsafe {
-            self.dwrite.CreateTextFormat(
-                font, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""),
-            )
-        }
     }
 }
 
@@ -549,37 +440,10 @@ impl Viewer {
         });
     }
 
-    /// Notes which button of the bar the mouse is over.
-    pub(super) fn hover(&self, x: f32, y: f32) {
-        let changed = {
-            let mut state = self.state.borrow_mut();
-            let hot = state.button_at(x, y).map(|(index, _)| index);
-            match &mut state.editing {
-                Some(editing) if editing.hot != hot => {
-                    editing.hot = hot;
-                    true
-                }
-                _ => false,
-            }
-        };
-        if changed {
-            self.update(|_| ());
-        }
-    }
-
     /// To be called before a click is matched with what is shown.
     pub(super) fn about_to_press(&self) {
         unsafe {
             SendMessageW(self.owner, WM_VIEWER_PRESSING, None, None);
-        }
-    }
-
-    pub(super) fn button_pressed(&self, index: usize, area: D2D_RECT_F) {
-        let scale = self.state.borrow().gfx.dpi / 96.0;
-        let (x, y) = ((area.left * scale) as i32, (area.bottom * scale) as i32);
-        let place = LPARAM((y << 16 | x & 0xFFFF) as isize);
-        unsafe {
-            let _ = PostMessageW(Some(self.owner), WM_VIEWER_TABLE, WPARAM(index), place);
         }
     }
 
@@ -736,20 +600,6 @@ impl State {
         let pixels = |at: f32| (at * scale).round() as i32;
         Some(RECT { left: pixels(left), top: pixels(top), right: pixels(left) + 1, bottom: pixels(top + height) })
     }
-}
-
-/// The font that Windows' own icons are in; Windows 10 has it under an older name.
-pub(super) fn icon_font(dwrite: &IDWriteFactory) -> PCWSTR {
-    let mut found = windows::core::BOOL(0);
-    let mut fonts = None;
-    unsafe {
-        if dwrite.GetSystemFontCollection(&mut fonts, false).is_ok()
-            && let Some(fonts) = fonts
-        {
-            let _ = fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut 0, &mut found);
-        }
-    }
-    if found.as_bool() { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
 }
 
 #[cfg(test)]

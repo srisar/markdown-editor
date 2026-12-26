@@ -392,6 +392,9 @@ fn any_edit_changes_only_the_code() {
     assert!(count > 50_000, "{count}");
 }
 
+/// Looks at the source, its blocks and the caret after a change.
+type Check<'a> = &'a dyn Fn(&str, &[Block], Option<Point>) -> bool;
+
 #[test]
 fn other_actions_leave_the_rest_alone() {
     let mut seed = std::env::var("SEED").ok().and_then(|seed| seed.parse().ok()).unwrap_or(33u32);
@@ -421,7 +424,7 @@ fn other_actions_leave_the_rest_alone() {
             }
             let [from, to] = places.map(|offset| Point { block, offset });
             count += 1;
-            let mut check = |name: &str, change: Change, is_right: &dyn Fn(&str, &[Block], Option<Point>) -> bool| {
+            let mut check = |name: &str, change: Change, is_right: Check| {
                 let mut after = source.clone();
                 after.replace_range(change.range.clone(), &change.text);
                 let syntax = Syntax::default();

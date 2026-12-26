@@ -1,4 +1,4 @@
-//! A drop-down for choosing a font: a search box above a list that shows each font in itself.
+//! A drop-down for choosing from a long list, such as the fonts: a search box above the names.
 use std::cell::{Cell, RefCell};
 
 use mdcore::search::search;
@@ -31,12 +31,25 @@ const EDIT: i32 = 1;
 const LIST: i32 = 2;
 const GLASS: &str = "\u{E721}";
 
-/// What can be chosen: a default, then the installed fonts.
-pub struct Fonts {
+/// The row for what was typed, which is not one of the names.
+const TYPED: usize = usize::MAX;
+
+/// What can be chosen.
+pub struct List {
+    pub title: &'static str,
     /// What each choice is called.
     pub names: Vec<String>,
-    /// The font behind each choice.
-    pub families: Vec<String>,
+    /// The font to show each name in, for a list of fonts.
+    pub fonts: Vec<String>,
+    /// What to look for in the search instead of the names, if there is something else.
+    pub words: Vec<String>,
+    /// Whether something else can be typed.
+    pub can_type: bool,
+}
+
+pub enum Picked {
+    Item(usize),
+    Typed(String),
 }
 
 struct Picker<'a> {
@@ -44,16 +57,16 @@ struct Picker<'a> {
     edit: HWND,
     list: HWND,
     look: &'a Look,
-    fonts: &'a Fonts,
+    names: &'a List,
     chosen: Option<usize>,
     background: HBRUSH,
     drawing: Drawing,
-    /// The choices in the list, as places in `fonts`.
+    /// The choices in the list, as places in `names`, or `TYPED`.
     shown: RefCell<Vec<usize>>,
     /// Where the mouse was last seen, to tell real movement from the list scrolling under it.
     mouse: Cell<LPARAM>,
     done: Cell<bool>,
-    picked: Cell<Option<usize>>,
+    picked: RefCell<Option<Picked>>,
 }
 
 /// Draws names with DirectWrite, like the editor and the preview.
@@ -61,10 +74,13 @@ struct Drawing {
     dwrite: IDWriteFactory,
     fonts: IDWriteFontCollection,
     target: ID2D1DCRenderTarget,
+    /// The font of the interface, and its size.
+    plain: (HSTRING, f32),
 }
 
-/// Opens the drop-down under `field` and returns the choice, or `None` if it was closed.
-pub fn pick(field: HWND, look: &Look, fonts: &Fonts, chosen: Option<usize>) -> Result<Option<usize>> {
+/// Opens the drop-down under `field`, a part of the screen, and returns the choice, or `None` if it
+/// was closed.
+pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<usize>) -> Result<Option<Picked>> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
@@ -73,16 +89,16 @@ pub fn pick(field: HWND, look: &Look, fonts: &Fonts, chosen: Option<usize>) -> R
             lpfnWndProc: Some(procedure),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: w!("MarkdownEditorFonts"),
+            lpszClassName: w!("MarkdownEditorPicker"),
             ..Default::default()
         };
         // Fails harmlessly when the class is already there.
         RegisterClassExW(&class);
         let drawing = Drawing::new(look)?;
-        let owner = GetAncestor(field, GA_ROOT);
+        let owner = GetAncestor(owner, GA_ROOT);
         let area = place(field, look);
         let window = CreateWindowExW(
-            WS_EX_TOOLWINDOW, w!("MarkdownEditorFonts"), w!("Fonts"), WS_POPUP | WS_CLIPCHILDREN,
+            WS_EX_TOOLWINDOW, w!("MarkdownEditorPicker"), &HSTRING::from(names.title), WS_POPUP | WS_CLIPCHILDREN,
             area.left, area.top, area.right - area.left, area.bottom - area.top,
             Some(owner), None, Some(instance), None,
         )?;
@@ -113,29 +129,27 @@ pub fn pick(field: HWND, look: &Look, fonts: &Fonts, chosen: Option<usize>) -> R
             edit: child(w!("EDIT"), ES_AUTOHSCROLL, EDIT, inside)?,
             list: child(w!("LISTBOX"), list_style, LIST, below)?,
             look,
-            fonts,
+            names,
             chosen,
             background: CreateSolidBrush(COLORREF(bgr(look.theme.editor) as u32)),
             drawing,
             shown: RefCell::default(),
             mouse: Cell::new(LPARAM(-1)),
             done: Cell::new(false),
-            picked: Cell::new(None),
+            picked: RefCell::new(None),
         };
         picker.run(field);
         let _ = DestroyWindow(window);
         let _ = DeleteObject(picker.background.into());
-        Ok(picker.picked.get())
+        Ok(picker.picked.take())
     }
 }
 
 /// Under the field, or above it where there is no room below.
-unsafe fn place(field: HWND, look: &Look) -> RECT {
-    let mut around = RECT::default();
+unsafe fn place(around: RECT, look: &Look) -> RECT {
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
-        let _ = GetWindowRect(field, &mut around);
-        let _ = GetMonitorInfoW(MonitorFromWindow(field, MONITOR_DEFAULTTONEAREST), &mut monitor);
+        let _ = GetMonitorInfoW(MonitorFromRect(&around, MONITOR_DEFAULTTONEAREST), &mut monitor);
     }
     let (screen, gap) = (monitor.rcWork, look.scale(3));
     let width = look.scale(WIDTH).max(around.right - around.left);
@@ -148,13 +162,14 @@ unsafe fn place(field: HWND, look: &Look) -> RECT {
 }
 
 impl Picker<'_> {
-    unsafe fn run(&self, field: HWND) {
+    unsafe fn run(&self, field: RECT) {
         unsafe {
             let dark = self.look.theme.dark;
             let _ = SetWindowTheme(self.list, if dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
             round(self.window);
+            let cue = HSTRING::from(self.cue());
             self.ask(self.edit, WM_SETFONT, self.look.text.0 as usize, 0);
-            self.ask(self.edit, EM_SETCUEBANNER, 1, w!("Search fonts").as_ptr() as isize);
+            self.ask(self.edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
             self.ask(self.list, LB_SETITEMHEIGHT, 0, self.look.scale(ROW) as isize);
             let this = std::ptr::from_ref(self) as usize;
             SetWindowLongPtrW(self.window, GWLP_USERDATA, this as isize);
@@ -172,7 +187,8 @@ impl Picker<'_> {
                     break;
                 }
                 // A click on the field closes the list. It must not open it again as well.
-                if self.done.get() && message.hwnd == field && message.message == WM_LBUTTONDOWN {
+                let on_field = PtInRect(&field, message.pt).as_bool();
+                if self.done.get() && on_field && message.message == WM_LBUTTONDOWN {
                     break;
                 }
                 let _ = TranslateMessage(&message);
@@ -187,16 +203,35 @@ impl Picker<'_> {
         unsafe { SendMessageW(window, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))) }.0
     }
 
-    /// Lists what matches the search.
-    fn fill(&self) {
-        let query = unsafe {
+    fn cue(&self) -> String {
+        if self.names.can_type { "Search, or type another name".into() } else { format!("Search {}", self.names.title) }
+    }
+
+    /// What is in the search box.
+    fn typed(&self) -> String {
+        unsafe {
             let mut units = vec![0u16; GetWindowTextLengthW(self.edit) as usize + 1];
             let len = GetWindowTextW(self.edit, &mut units) as usize;
-            String::from_utf16_lossy(&units[..len])
-        };
-        let shown = search(&self.fonts.names, &query);
-        // Start at the current font; while searching, at the best match.
-        let current = if query.trim().is_empty() {
+            String::from_utf16_lossy(&units[..len]).trim().to_string()
+        }
+    }
+
+    /// What a row says.
+    fn name(&self, row: usize) -> String {
+        if row == TYPED { format!("Use “{}”", self.typed()) } else { self.names.names[row].clone() }
+    }
+
+    /// Lists what matches the search.
+    fn fill(&self) {
+        let query = self.typed();
+        let words = if self.names.words.is_empty() { &self.names.names } else { &self.names.words };
+        let mut shown = search(words, &query);
+        let is_name = |index: &usize| words[*index].split(' ').any(|word| word.eq_ignore_ascii_case(&query));
+        if self.names.can_type && !query.is_empty() && !shown.iter().any(is_name) {
+            shown.push(TYPED);
+        }
+        // Start at the current choice; while searching, at the best match.
+        let current = if query.is_empty() {
             shown.iter().position(|index| Some(*index) == self.chosen).unwrap_or(0)
         } else {
             0
@@ -206,7 +241,7 @@ impl Picker<'_> {
         self.ask(self.list, LB_RESETCONTENT, 0, 0);
         for index in &shown {
             // Not drawn from this text, but screen readers read it.
-            self.ask(self.list, LB_ADDSTRING, 0, HSTRING::from(&self.fonts.names[*index]).as_ptr() as isize);
+            self.ask(self.list, LB_ADDSTRING, 0, HSTRING::from(self.name(*index)).as_ptr() as isize);
         }
         self.ask(self.list, LB_SETCURSEL, current, 0);
         self.ask(self.list, LB_SETTOPINDEX, current.saturating_sub(ROWS as usize / 2), 0);
@@ -219,9 +254,9 @@ impl Picker<'_> {
         }
     }
 
-    fn close(&self, picked: Option<usize>) {
+    fn close(&self, picked: Option<Picked>) {
         if !self.done.replace(true) {
-            self.picked.set(picked);
+            self.picked.replace(picked);
             // Wakes the loop if this came from outside it.
             unsafe {
                 let _ = PostMessageW(Some(self.window), WM_NULL, WPARAM(0), LPARAM(0));
@@ -232,7 +267,7 @@ impl Picker<'_> {
     fn pick_current(&self) {
         let current = usize::try_from(self.ask(self.list, LB_GETCURSEL, 0, 0)).ok();
         if let Some(index) = current.and_then(|current| self.shown.borrow().get(current).copied()) {
-            self.close(Some(index));
+            self.close(Some(if index == TYPED { Picked::Typed(self.typed()) } else { Picked::Item(index) }));
         }
     }
 
@@ -281,7 +316,7 @@ impl Picker<'_> {
             write(GLASS, look.icons, RECT { left: look.scale(PAD), bottom: under, ..client }, DT_LEFT);
             if self.shown.borrow().is_empty() {
                 let row = RECT { top: under, bottom: under + look.scale(3 * ROW), ..client };
-                write("No fonts found", look.text, row, DT_CENTER);
+                write("Nothing found", look.text, row, DT_CENTER);
             }
             let _ = EndPaint(self.window, &paint);
         }
@@ -292,9 +327,8 @@ impl Picker<'_> {
         let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
         let theme = self.look.theme;
         let fill = if selected { theme.pressed } else { theme.editor };
-        let (name, family) = (&self.fonts.names[index], &self.fonts.families[index]);
         // Nothing useful can be done if a row can't be drawn; the others still can.
-        let _ = self.drawing.row(item, name, family, fill, theme.text);
+        let _ = self.drawing.row(item, &self.name(index), self.names.fonts.get(index), fill, theme.text);
     }
 }
 
@@ -315,7 +349,12 @@ impl Drawing {
                 dpiY: look.dpi as f32,
                 ..Default::default()
             })?;
-            Ok(Drawing { dwrite, fonts: fonts.ok_or_else(windows::core::Error::empty)?, target })
+            let mut font = LOGFONTW::default();
+            GetObjectW(look.text.into(), size_of::<LOGFONTW>() as i32, Some(&mut font as *mut _ as *mut _));
+            let end = font.lfFaceName.iter().position(|unit| *unit == 0).unwrap_or(font.lfFaceName.len());
+            let size = if font.lfHeight < 0 { -font.lfHeight as f32 * 96.0 / look.dpi as f32 } else { SAMPLE };
+            let plain = (HSTRING::from_wide(&font.lfFaceName[..end]), size);
+            Ok(Drawing { dwrite, fonts: fonts.ok_or_else(windows::core::Error::empty)?, target, plain })
         }
     }
 
@@ -342,14 +381,14 @@ impl Drawing {
         }
     }
 
-    fn row(&self, item: &DRAWITEMSTRUCT, name: &str, family: &str, fill: u32, text: u32) -> Result<()> {
-        let family = HSTRING::from(family);
-        let plain = HSTRING::from("Segoe UI");
-        let family = if self.can_write(&family, name).unwrap_or(false) { &family } else { &plain };
+    /// Writes a name, in its own font if it is one of those.
+    fn row(&self, item: &DRAWITEMSTRUCT, name: &str, font: Option<&String>, fill: u32, text: u32) -> Result<()> {
+        let own = font.map(HSTRING::from).filter(|font| self.can_write(font, name).unwrap_or(false));
+        let (family, size) = own.as_ref().map_or((&self.plain.0, self.plain.1), |own| (own, SAMPLE));
         unsafe {
             let format = self.dwrite.CreateTextFormat(
                 family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                SAMPLE, w!(""),
+                size, w!(""),
             )?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             // The same line for every font, because some claim far too much room above or below.
