@@ -243,6 +243,7 @@ impl App {
         self.viewer.forget_line_step();
         self.editor_followed();
         self.show_preview_caret();
+        self.show_open_line();
     }
 
     /// The editor may have scrolled to its caret, which must not move the preview.
@@ -295,7 +296,14 @@ impl App {
                 anchor: anchor.offset,
                 caret: at.offset,
             })),
-            None => self.leave_preview(),
+            None => {
+                self.leave_preview();
+                if self.find.from_preview.get() {
+                    // Shows at least what is around it.
+                    self.followed_to.set(-1);
+                    self.sync_viewer();
+                }
+            }
         }
     }
 

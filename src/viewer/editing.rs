@@ -408,7 +408,10 @@ impl Viewer {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), BLINK);
             if !editing {
-                let _ = DestroyCaret();
+                // With the keyboard elsewhere, the caret is that of a field.
+                if focused(self.hwnd) {
+                    let _ = DestroyCaret();
+                }
                 return;
             }
             let time = GetCaretBlinkTime();

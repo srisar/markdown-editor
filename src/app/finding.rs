@@ -131,6 +131,7 @@ impl App {
         let nearest = || self.sci.find(&needle, start, len, search).or_else(|| self.sci.find(&needle, 0, len, search));
         let found = if needle.is_empty() { None } else { nearest() };
         self.look_up();
+        self.notify("");
         if let Some(found) = found {
             self.select_found(found);
         }
@@ -147,24 +148,43 @@ impl App {
         if self.find.stale.get() {
             self.look_up();
         }
-        let search = self.search_flags();
-        let (selection, len) = (self.sci.selection(), self.sci.len());
-        let found = if down {
-            self.sci.find(&needle, selection.end, len, search).or_else(|| self.sci.find(&needle, 0, len, search))
-        } else {
-            self.sci.find(&needle, selection.start, 0, search).or_else(|| self.sci.find(&needle, len, 0, search))
-        };
-        match found {
+        match self.neighbour(&needle, down) {
             Some(range) => {
                 self.select_found(range);
-                if self.view() == View::Preview && !self.in_preview() {
-                    // It is something that only the editor shows.
-                    self.set_view(View::Split);
-                    self.sci.send(SCI_SCROLLCARET, 0, 0);
+                if !self.in_preview() {
+                    // It can be something that only the editor shows.
+                    if self.view() == View::Preview {
+                        self.set_view(View::Split);
+                        self.sci.send(SCI_SCROLLCARET, 0, 0);
+                    } else if unsafe { GetFocus() } == self.viewer.hwnd {
+                        self.focus_document();
+                    }
                 }
                 self.notify("");
             }
             None => self.notify(&format!("“{needle}” was not found")),
+        }
+    }
+
+    /// The next or previous match from the selection, and after the last one the first.
+    fn neighbour(&self, needle: &str, down: bool) -> Option<Range<usize>> {
+        let selection = self.sci.selection();
+        let matches = self.find.matches.borrow();
+        if self.find.is_open() && matches.len() <= LIMIT {
+            // Searching backwards could find others: `aa` is twice in `aaa`, but counts once.
+            let found = if down {
+                matches.get(matches.partition_point(|range| range.start < selection.end)).or(matches.first())
+            } else {
+                let before = matches.partition_point(|range| range.end <= selection.start);
+                before.checked_sub(1).map(|index| &matches[index]).or(matches.last())
+            };
+            return found.cloned();
+        }
+        let (search, len) = (self.search_flags(), self.sci.len());
+        if down {
+            self.sci.find(needle, selection.end, len, search).or_else(|| self.sci.find(needle, 0, len, search))
+        } else {
+            self.sci.find(needle, selection.start, 0, search).or_else(|| self.sci.find(needle, len, 0, search))
         }
     }
 
