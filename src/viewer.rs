@@ -1025,6 +1025,11 @@ impl State {
             }
             at += height;
         }
+        let mut left = x;
+        for width in &widths[..columns.saturating_sub(1)] {
+            left += width;
+            out.fills.push(line(rect(left, y, 1.0, at - y), theme.border));
+        }
         let border = rect(x, y, total, at - y);
         out.fills.push(Fill { rect: border, colour: theme.border, radius: 0.0, outline: true });
         Ok(at - y)
