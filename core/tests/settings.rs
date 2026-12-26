@@ -28,6 +28,7 @@ fn settings_round_trip() {
         lists: ListStyle { bullet: '+', number: ')' },
         code_numbers: true,
         code_wrap: false,
+        toolbar: false,
         code_indent: 2,
         code_language: "c++".into(),
         recent: vec![r"C:\a=b\é.md".into(), "D:/x.md".into()],

@@ -89,9 +89,9 @@ impl App {
 
     /// The caret goes to the preview, or leaves it.
     fn set_in_preview(&self, active: bool) {
-        if self.preview.active.replace(active) != active && self.view() == View::Preview {
-            // The toolbar has the text buttons only when there is something to use them on.
-            self.redraw();
+        if self.preview.active.replace(active) != active {
+            // The toolbar has buttons that only do something in the text.
+            self.update_status();
         }
     }
 
@@ -773,7 +773,7 @@ impl App {
                 }
             }
             cmd::CODE_BLOCK => self.convert_text(|| self.toggle_code_block()),
-            cmd::TABLE => self.insert_after_text(&blocks::new_table(self.eol()), blocks::TABLE_TITLE),
+            cmd::TABLE => self.insert_after_text(&self.new_table(), blocks::TABLE_TITLE),
             cmd::RULE => {
                 let (text, select) = self.new_rule();
                 self.insert_after_text(&text, select);

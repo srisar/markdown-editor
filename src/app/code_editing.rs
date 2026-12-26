@@ -97,7 +97,7 @@ impl App {
                 }
             }
             cmd::CODE_BLOCK => self.edit_code(|code, from, _| code.unwrap(from)),
-            cmd::TABLE => self.insert_after_code(&blocks::new_table(self.eol()), blocks::TABLE_TITLE),
+            cmd::TABLE => self.insert_after_code(&self.new_table(), blocks::TABLE_TITLE),
             cmd::RULE => {
                 let (text, select) = self.new_rule();
                 self.insert_after_code(&text, select);

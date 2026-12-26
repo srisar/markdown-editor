@@ -45,7 +45,9 @@ use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::sci::*;
 use crate::settings_window;
+use crate::table_grid;
 use crate::theme::{self, DARK, LIGHT, Theme, bgr};
+use crate::toolbar::{self, Toolbar};
 use crate::viewer::{
     self, Viewer, WM_VIEWER_BUTTON, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
 };
@@ -55,13 +57,10 @@ const NAME: &str = "Markdown Editor";
 const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
 
-const BAR: i32 = 40;
 const STATUS: i32 = 26;
 const SPLITTER: i32 = 6;
 /// The folder next to a document that receives its pictures.
 const PICTURES: &str = "images";
-const HEADINGS: [&str; 7] =
-    ["Normal text", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6"];
 /// What the kinds of alerts are called, and how they are written.
 const ALERTS: [(&str, &str); 5] = [
     ("Note", "NOTE"), ("Tip", "TIP"), ("Important", "IMPORTANT"), ("Warning", "WARNING"), ("Caution", "CAUTION"),
@@ -83,17 +82,6 @@ struct Parsed {
     doc: Arc<Document>,
     prefix: usize,
     suffix: usize,
-}
-
-struct Button {
-    command: u16,
-    label: &'static str,
-    icon: bool,
-    /// Has an arrow and a fixed width, because its label changes.
-    list: bool,
-    active: bool,
-    hint: &'static str,
-    area: RECT,
 }
 
 struct Fonts {
@@ -122,10 +110,9 @@ pub struct App {
     /// The default font for code in the preview.
     mono: &'static str,
     fonts: RefCell<Fonts>,
-    buttons: RefCell<Vec<Button>>,
-    hot: Cell<Option<u16>>,
-    /// The heading level of the line with the caret, 0 for normal text.
-    heading: Cell<usize>,
+    toolbar: Toolbar,
+    /// The columns and rows that a new table gets.
+    table_size: Cell<(usize, usize)>,
     /// A short message shown in the status bar until the next key press.
     notice: RefCell<String>,
     status: RefCell<String>,
@@ -208,6 +195,16 @@ pub fn run() -> Result<()> {
         let mono = viewer::mono_font(&dwrite);
         let (parser, jobs) = channel();
         start_parser(hwnd, jobs);
+        let state = toolbar::State {
+            view: settings.view,
+            heading: 0,
+            typing: settings.view != View::Preview,
+            in_table: false,
+            in_code: false,
+            undo: false,
+            redo: false,
+            second: settings.toolbar,
+        };
         let app = Rc::new(App {
             hwnd,
             sci: Sci::new(hwnd, instance)?,
@@ -219,9 +216,8 @@ pub fn run() -> Result<()> {
             theme: Cell::new(&LIGHT),
             mono,
             fonts: RefCell::new(create_fonts(GetDpiForWindow(hwnd) as i32)),
-            buttons: RefCell::default(),
-            hot: Cell::new(None),
-            heading: Cell::new(0),
+            toolbar: Toolbar::new(hwnd, state),
+            table_size: Cell::new(table_grid::USUAL),
             notice: RefCell::default(),
             status: RefCell::default(),
             dragging_splitter: Cell::new(false),
@@ -347,7 +343,7 @@ impl App {
     /// Positions the editor and the preview.
     fn arrange(&self) {
         let client = self.client();
-        let top = self.scale(BAR);
+        let top = self.toolbar.height(&self.menu_look());
         let height = (client.bottom - top - self.scale(STATUS)).max(0);
         let (editor, preview) = match self.view() {
             View::Editor => (Some((0, client.right)), None),
@@ -415,6 +411,7 @@ impl App {
             }
             set_menu_theme(dark);
         }
+        self.toolbar.set_look(&self.menu_look());
         self.redraw();
     }
 
@@ -538,15 +535,31 @@ impl App {
         }
     }
 
+    /// Shows on the toolbar what can be done at the caret, which is in a line with this heading level.
+    fn update_toolbar(&self, heading: usize) {
+        let can = |question| self.sci.send(question, 0, 0) != 0;
+        let state = toolbar::State {
+            view: self.view(),
+            heading,
+            typing: self.view() != View::Preview || self.in_preview(),
+            in_table: self.in_table(),
+            in_code: self.in_code(),
+            undo: can(SCI_CANUNDO),
+            redo: can(SCI_CANREDO),
+            second: self.settings.borrow().toolbar,
+        };
+        if self.toolbar.set_state(state) {
+            self.redraw();
+        }
+    }
+
     fn update_status(&self) {
         let caret = self.sci.send(SCI_GETCURRENTPOS, 0, 0) as usize;
         let line = self.sci.line_at(caret);
         let start = self.sci.line_range(line);
         // Only the start of the line matters, and lines can be very long.
         let heading = insert::heading_level(&self.sci.text_in(start.start..start.end.min(start.start + 7)));
-        if self.heading.replace(heading) != heading {
-            self.redraw();
-        }
+        self.update_toolbar(heading);
         let line = line + 1;
         let column = self.sci.send(SCI_GETCOLUMN, caret, 0) + 1;
         let encoding = match self.encoding.get() {
@@ -568,81 +581,11 @@ impl App {
         }
     }
 
-    fn make_buttons(&self, dc: HDC) -> Vec<Button> {
-        let view = self.view();
-        let text = |command, label, active, hint| Button {
-            command, label, icon: false, list: false, active, hint, area: RECT::default(),
-        };
-        let icon = |command, label, hint| Button {
-            command, label, icon: true, list: false, active: false, hint, area: RECT::default(),
-        };
-        let mut left = vec![
-            text(cmd::FILE_MENU, "File", false, "File menu (Alt+F)"),
-            text(cmd::EDIT_MENU, "Edit", false, "Edit menu (Alt+E)"),
-            text(cmd::INSERT_MENU, "Insert", false, "Insert menu (Alt+I)"),
-            text(cmd::VIEW_MENU, "View", false, "View menu (Alt+V)"),
-        ];
-        let headings = text(
-            cmd::HEADING_MENU, HEADINGS[self.heading.get()], false, "Heading or normal text (Ctrl+1 to Ctrl+6)",
-        );
-        let mut icons = vec![
-            Button { list: true, ..headings },
-            icon(cmd::BOLD, "\u{E8DD}", "Bold (Ctrl+B)"),
-            icon(cmd::ITALIC, "\u{E8DB}", "Italic (Ctrl+I)"),
-            icon(cmd::STRIKE, "\u{EDE0}", "Strikethrough (Ctrl+Shift+X)"),
-            icon(cmd::CODE, "\u{E943}", "Inline code (Ctrl+E)"),
-            icon(cmd::LINK, "\u{E71B}", "Link (Ctrl+K)"),
-            icon(cmd::IMAGE, "\u{E8B9}", "Picture (Ctrl+Shift+I)"),
-            icon(cmd::BULLETS, "\u{E8FD}", "Bulleted list (Ctrl+Shift+8)"),
-            icon(cmd::QUOTE, "\u{E9B2}", "Quote (Ctrl+Shift+9)"),
-        ];
-        let mut right = vec![
-            text(cmd::VIEW_EDITOR, "Editor", view == View::Editor, "Editor only (Ctrl+Shift+1)"),
-            text(cmd::VIEW_SPLIT, "Split", view == View::Split, "Editor and preview (Ctrl+Shift+2)"),
-            text(cmd::VIEW_PREVIEW, "Preview", view == View::Preview, "Preview only (Ctrl+Shift+3)"),
-        ];
-        let (margin, height) = (self.scale(6), self.scale(BAR));
-        let fonts = self.fonts.borrow();
-        let measure = |button: &Button| {
-            if button.icon {
-                return self.scale(34);
-            }
-            if button.list {
-                return self.scale(112);
-            }
-            let units: Vec<u16> = button.label.encode_utf16().collect();
-            let mut size = SIZE::default();
-            unsafe {
-                SelectObject(dc, fonts.text.into());
-                let _ = GetTextExtentPoint32W(dc, &units, &mut size);
-            }
-            size.cx + self.scale(22)
-        };
-        let place = |buttons: &mut Vec<Button>, mut x: i32| {
-            for button in buttons {
-                let width = measure(button);
-                button.area = RECT { left: x, top: margin, right: x + width, bottom: height - margin };
-                x += width + self.scale(2);
-            }
-            x
-        };
-        let after = place(&mut left, margin);
-        place(&mut icons, after + self.scale(12));
-        let total: i32 = right.iter().map(|button| measure(button) + self.scale(2)).sum();
-        let start = self.client().right - total - margin;
-        place(&mut right, start);
-        if view != View::Preview || self.in_preview() {
-            // In a narrow window, only what fits is shown.
-            left.extend(icons.into_iter().take_while(|button| button.area.right < start));
-        }
-        left.extend(right);
-        left
-    }
-
     fn paint(&self) {
         let theme = self.theme.get();
         let client = self.client();
-        let (bar, status) = (self.scale(BAR), client.bottom - self.scale(STATUS));
+        let look = self.menu_look();
+        let (bar, status) = (self.toolbar.height(&look), client.bottom - self.scale(STATUS));
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let screen = BeginPaint(self.hwnd, &mut paint);
@@ -658,8 +601,7 @@ impl App {
             let area = |left, top, right, bottom| RECT { left, top, right, bottom };
             let pixel = self.scale(1).max(1);
             fill(client, theme.page);
-            fill(area(0, 0, client.right, bar), theme.bar);
-            fill(area(0, bar - pixel, client.right, bar), theme.border);
+            self.toolbar.draw(dc, client.right, &look);
             fill(area(0, status, client.right, client.bottom), theme.bar);
             fill(area(0, status, client.right, status + pixel), theme.border);
             if self.view() == View::Split {
@@ -668,8 +610,6 @@ impl App {
             }
 
             let fonts_text = self.fonts.borrow().text;
-            let fonts_icons = self.fonts.borrow().icons;
-            let fonts_small = self.fonts.borrow().small_icons;
             let write = |text: &str, mut area: RECT, colour: u32, font: HFONT, format| {
                 if text.is_empty() {
                     return; // `DrawTextW` crashes on empty text.
@@ -679,43 +619,10 @@ impl App {
                 SetTextColor(dc, COLORREF(bgr(colour) as u32));
                 DrawTextW(dc, &mut units, &mut area, format | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             };
-            let buttons = self.make_buttons(dc);
-            let mut hint = String::new();
-            for button in &buttons {
-                let hot = self.hot.get() == Some(button.command);
-                if hot || button.active {
-                    let colour = if button.active { theme.pressed } else { theme.hover };
-                    let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
-                    let pen = GetStockObject(NULL_PEN);
-                    SelectObject(dc, brush.into());
-                    SelectObject(dc, pen);
-                    let RECT { left, top, right, bottom } = button.area;
-                    let round = self.scale(8);
-                    let _ = RoundRect(dc, left, top, right + 1, bottom + 1, round, round);
-                    SelectObject(dc, GetStockObject(NULL_BRUSH));
-                    let _ = DeleteObject(brush.into());
-                }
-                if hot {
-                    hint = button.hint.to_string();
-                }
-                let font = if button.icon { fonts_icons } else { fonts_text };
-                if button.list {
-                    let mut inside = button.area;
-                    inside.left += self.scale(10);
-                    inside.right -= self.scale(8);
-                    write(button.label, inside, theme.text, font, DT_LEFT);
-                    write("\u{E70D}", inside, theme.muted, fonts_small, DT_RIGHT);
-                } else {
-                    write(button.label, button.area, theme.text, font, DT_CENTER);
-                }
-            }
-            *self.buttons.borrow_mut() = buttons;
-
             let pad = self.scale(12);
             let line = area(pad, status + pixel, client.right - pad, client.bottom);
             write(&self.status.borrow(), line, theme.muted, fonts_text, DT_RIGHT);
-            let message = if hint.is_empty() { self.notice.borrow().clone() } else { hint };
-            write(&message, line, theme.text, fonts_text, DT_LEFT);
+            write(&self.notice.borrow(), line, theme.text, fonts_text, DT_LEFT);
 
             let _ = BitBlt(screen, 0, 0, client.right, client.bottom, Some(dc), 0, 0, SRCCOPY);
             SelectObject(dc, before);
@@ -1569,10 +1476,10 @@ impl App {
     }
 
     fn add_headings(&self, menu: &mut Menu) {
-        for (level, name) in HEADINGS.iter().enumerate() {
+        for (level, name) in toolbar::HEADINGS.iter().enumerate() {
             let shortcut = if level > 0 { format!("\tCtrl+{level}") } else { String::new() };
             let command = cmd::HEADING + level as u16;
-            menu.heading(command, &format!("{name}{shortcut}"), level, self.heading.get() == level);
+            menu.heading(command, &format!("{name}{shortcut}"), level, self.toolbar.heading() == level);
         }
     }
 
@@ -1609,9 +1516,7 @@ impl App {
         menu.item(cmd::TASKS, "Task list\tCtrl+Shift+T", editing, false);
         menu.item(cmd::QUOTE, "Quote\tCtrl+Shift+9", editing, false);
         let mut alerts = Menu::new()?;
-        for (index, (name, _)) in ALERTS.iter().enumerate() {
-            alerts.item(cmd::ALERT + index as u16, name, true, false);
-        }
+        add_alerts(&mut alerts);
         menu.submenu("Alert", alerts, editing);
         menu.item(cmd::CODE_BLOCK, "Code block\tCtrl+Shift+E", editing, false);
         Ok(())
@@ -1702,6 +1607,27 @@ impl App {
                 menu.item(cmd::EXIT, "Exit\tAlt+F4", true, false);
             }
             cmd::HEADING_MENU => self.add_headings(&mut menu),
+            cmd::ALERT_MENU => add_alerts(&mut menu),
+            cmd::MORE_MENU | cmd::MORE_INSERT_MENU => {
+                for (index, button) in self.toolbar.hidden(which).iter().enumerate() {
+                    if button.starts && index > 0 {
+                        menu.separator();
+                    }
+                    match button.command {
+                        cmd::HEADING_MENU => {
+                            let mut headings = Menu::new()?;
+                            self.add_headings(&mut headings);
+                            menu.submenu(button.name, headings, button.enabled);
+                        }
+                        cmd::ALERT_MENU => {
+                            let mut alerts = Menu::new()?;
+                            add_alerts(&mut alerts);
+                            menu.submenu(button.name, alerts, button.enabled);
+                        }
+                        command => menu.item(command, &button.label(), button.enabled, false),
+                    }
+                }
+            }
             cmd::EDIT_MENU => {
                 self.add_clipboard(&mut menu, true)?;
                 menu.separator();
@@ -1726,7 +1652,7 @@ impl App {
                 menu.separator();
                 menu.item(cmd::LINK, "Link…\tCtrl+K", editing, false);
                 menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", editing, false);
-                menu.item(cmd::TABLE, "Table", editing, false);
+                menu.item(cmd::TABLE_SIZE, "Table…", editing, false);
                 menu.item(cmd::RULE, "Horizontal line", paragraphs, false);
                 menu.item(cmd::FOOTNOTE, "Footnote", paragraphs, false);
             }
@@ -1737,6 +1663,7 @@ impl App {
                 menu.item(cmd::VIEW_SPLIT, "Editor and preview\tCtrl+Shift+2", true, view == View::Split);
                 menu.item(cmd::VIEW_PREVIEW, "Preview only\tCtrl+Shift+3", true, view == View::Preview);
                 menu.separator();
+                menu.item(cmd::TOOLBAR, "Formatting toolbar", true, settings.toolbar);
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.separator();
@@ -1750,18 +1677,42 @@ impl App {
                 menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
             }
         }
-        let buttons = self.buttons.borrow();
-        let area = buttons.iter().find(|button| button.command == which).map(|button| button.area);
-        drop(buttons);
-        let area = area.unwrap_or_default();
-        let mut point = POINT { x: area.left, y: area.bottom + self.scale(2) };
-        unsafe {
-            let _ = ClientToScreen(self.hwnd, &mut point);
-        }
-        if let Some(command) = menu.show(self.hwnd, point.x, point.y, self.theme.get()) {
+        let area = self.toolbar_place(which);
+        if let Some(command) = menu.show(self.hwnd, area.left, area.bottom + self.scale(2), self.theme.get()) {
             self.command(command);
         }
         Ok(())
+    }
+
+    /// Where on the screen a toolbar button is. For others, the left end of the toolbar.
+    fn toolbar_place(&self, command: u16) -> RECT {
+        let bottom = self.toolbar.height(&self.menu_look());
+        let start = RECT { left: self.scale(6), top: 0, right: self.scale(40), bottom };
+        let mut area = self.toolbar.place_of(command).unwrap_or(start);
+        unsafe {
+            MapWindowPoints(Some(self.hwnd), None, std::slice::from_raw_parts_mut((&raw mut area).cast(), 2));
+        }
+        area
+    }
+
+    /// Asks how large the table should be and inserts it.
+    fn ask_table_size(&self) {
+        let picked = table_grid::pick(self.hwnd, self.toolbar_place(cmd::TABLE_SIZE), &self.menu_look());
+        self.focus_document();
+        match picked {
+            Ok(Some(size)) => {
+                self.table_size.set(size);
+                self.command(cmd::TABLE);
+                self.table_size.set(table_grid::USUAL);
+            }
+            Ok(None) => {}
+            Err(error) => self.notify(&format!("Can't show the table sizes: {error}")),
+        }
+    }
+
+    fn new_table(&self) -> String {
+        let (columns, rows) = self.table_size.get();
+        blocks::new_table(columns, rows, self.eol())
     }
 
     fn command(&self, command: u16) {
@@ -1769,11 +1720,17 @@ impl App {
         let send = |message| {
             self.sci.send(message, 0, 0);
         };
+        if command == cmd::TABLE_SIZE {
+            if self.view() != View::Preview || self.in_preview() {
+                self.ask_table_size();
+            }
+            return;
+        }
         if self.preview_command(command) {
             return;
         }
         match command {
-            cmd::FILE_MENU | cmd::EDIT_MENU | cmd::INSERT_MENU | cmd::VIEW_MENU | cmd::HEADING_MENU => {
+            cmd::FILE_MENU..=cmd::MORE_INSERT_MENU => {
                 let _ = self.show_menu(command);
             }
             cmd::NEW => {
@@ -1814,6 +1771,12 @@ impl App {
                     }
                 }
                 self.apply_editor_options();
+            }
+            cmd::TOOLBAR => {
+                let shown = self.settings.borrow().toolbar;
+                self.settings.borrow_mut().toolbar = !shown;
+                self.update_status();
+                self.arrange();
             }
             cmd::ZOOM_IN => self.zoom(Some(1)),
             cmd::ZOOM_OUT => self.zoom(Some(-1)),
@@ -1858,7 +1821,7 @@ impl App {
             cmd::TASKS => self.convert_to_list(List::Tasks),
             cmd::QUOTE => self.convert_lines(|lines| edit::toggle_prefix(lines, "> ")),
             cmd::CODE_BLOCK => self.toggle_code_block(),
-            cmd::TABLE => self.insert_block(&blocks::new_table(self.eol()), blocks::TABLE_TITLE),
+            cmd::TABLE => self.insert_block(&self.new_table(), blocks::TABLE_TITLE),
             cmd::RULE => self.insert_block("---", 3..3),
             cmd::FOOTNOTE => self.insert_footnote(),
             cmd::DELETE => send(SCI_CLEAR),
@@ -1925,21 +1888,16 @@ impl App {
         }
     }
 
-    fn button_at(&self, x: i32, y: i32) -> Option<u16> {
-        let inside = |area: &RECT| x >= area.left && x < area.right && y >= area.top && y < area.bottom;
-        self.buttons.borrow().iter().find(|button| inside(&button.area)).map(|button| button.command)
-    }
-
     fn on_splitter(&self, x: i32, y: i32) -> bool {
         let left = self.splitter_x();
         self.view() == View::Split
             && (left..left + self.scale(SPLITTER)).contains(&x)
-            && y >= self.scale(BAR)
+            && y >= self.toolbar.height(&self.menu_look())
             && y < self.client().bottom - self.scale(STATUS)
     }
 
     fn set_hot(&self, command: Option<u16>) {
-        if self.hot.replace(command) != command {
+        if self.toolbar.set_hot(command) {
             self.redraw();
         }
     }
@@ -1972,6 +1930,7 @@ impl App {
             },
             WM_DPICHANGED => {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
+                self.toolbar.set_look(&self.menu_look());
                 unsafe {
                     let _ = DeleteObject(old.text.into());
                     let _ = DeleteObject(old.icons.into());
@@ -2009,7 +1968,7 @@ impl App {
                     self.settings.borrow_mut().split = (x as f32 / width as f32).clamp(0.1, 0.9);
                     self.arrange();
                 } else {
-                    self.set_hot(self.button_at(x, y));
+                    self.set_hot(self.toolbar.button_at(x, y));
                     let mut track = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -2027,7 +1986,7 @@ impl App {
                 if self.on_splitter(x, y) {
                     self.dragging_splitter.set(true);
                     unsafe { SetCapture(self.hwnd) };
-                } else if let Some(command) = self.button_at(x, y) {
+                } else if let Some(command) = self.toolbar.command_at(x, y) {
                     self.command(command);
                 }
             }
@@ -2107,6 +2066,12 @@ impl App {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
+    }
+}
+
+fn add_alerts(menu: &mut Menu) {
+    for (index, (name, _)) in ALERTS.iter().enumerate() {
+        menu.item(cmd::ALERT + index as u16, name, true, false);
     }
 }
 

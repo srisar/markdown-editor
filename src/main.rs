@@ -12,7 +12,9 @@ mod picker;
 mod sci;
 mod sci_consts;
 mod settings_window;
+mod table_grid;
 mod theme;
+mod toolbar;
 mod viewer;
 
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};

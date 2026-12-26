@@ -264,9 +264,16 @@ pub fn place(previous: &str, line: &str, next: Option<&str>, block: &str, eol: &
 /// Where the first title is in a new table, to be typed over.
 pub const TABLE_TITLE: Range<usize> = 2..10;
 
-pub fn new_table(eol: &str) -> String {
-    let empty = "|          |          |";
-    ["| Column 1 | Column 2 |", "| -------- | -------- |", empty, empty].join(eol)
+/// An empty table. `rows` counts the one with the titles.
+pub fn new_table(columns: usize, rows: usize, eol: &str) -> String {
+    let titles: Vec<String> = (1..=columns).map(|column| format!("Column {column}")).collect();
+    let line = |fill: &str| {
+        let cells = titles.iter().map(|title| format!(" {} |", fill.repeat(title.len())));
+        format!("|{}", cells.collect::<String>())
+    };
+    let mut lines = vec![format!("| {} |", titles.join(" | ")), line("-")];
+    lines.extend((1..rows).map(|_| line(" ")));
+    lines.join(eol)
 }
 
 /// The first number that no footnote has yet.

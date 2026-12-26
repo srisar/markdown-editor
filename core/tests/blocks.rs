@@ -91,7 +91,16 @@ fn blocks_get_empty_lines_around_them() {
 
 #[test]
 fn the_new_table_is_a_table() {
-    let table = new_table("\n");
+    assert_eq!(new_table(1, 1, "\r\n"), "| Column 1 |\r\n| -------- |");
+    assert_eq!(
+        new_table(3, 2, "\n"),
+        "| Column 1 | Column 2 | Column 3 |\n| -------- | -------- | -------- |\n|          |          |          |",
+    );
+    // The names stay below each other with two digits too.
+    let wide = new_table(10, 2, "\n");
+    let length = wide.lines().next().unwrap().len();
+    assert!(wide.contains("| Column 10 |\n") && wide.lines().all(|line| line.len() == length));
+    let table = new_table(2, 3, "\n");
     let doc = parse(&table);
     assert!(matches!(&doc.blocks[0].kind, Kind::Table { align, rows } if align.len() == 2 && rows.len() == 3));
     assert_eq!(&table[TABLE_TITLE], "Column 1");
