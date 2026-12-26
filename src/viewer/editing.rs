@@ -274,7 +274,8 @@ impl State {
     /// Draws the border of the cell with the caret, the caret, and the bar.
     pub(super) fn draw_editing(&mut self, target: &ID2D1HwndRenderTarget) -> Result<()> {
         let Some(Editing { block, run, visible, hot, .. }) = self.editing else { return Ok(()) };
-        let Some(top) = self.top_of(block) else { return Ok(()) };
+        // The bar can be in view when the caret isn't, above long code.
+        let Some(top) = self.top_of(block) else { return self.draw_bar(target, hot) };
         let left = self.column_x();
         self.measure(block);
         let theme = self.gfx.theme;
@@ -466,19 +467,9 @@ impl Viewer {
             return (to <= text.len() + spaces).then_some(to).map(|to| editable.snap(to, forward));
         }
         if by_word {
-            let is_word = |c: char| c.is_alphanumeric() || c == '_';
-            return if forward {
-                let rest = &text[caret.caret..];
-                let skip = |rest: &str| rest.trim_start_matches(char::is_whitespace).len();
-                let word = rest.trim_start_matches(is_word);
-                let word = if word.len() == rest.len() { rest.trim_start_matches(|c| !is_word(c)) } else { word };
-                (!rest.is_empty()).then(|| text.len() - skip(word))
-            } else {
-                let rest = text[..caret.caret].trim_end();
-                let word = rest.trim_end_matches(is_word);
-                let word = if word.len() == rest.len() { rest.trim_end_matches(|c| !is_word(c)) } else { word };
-                (caret.caret > 0).then_some(word.len())
-            };
+            let is_code = editable.rich.is_none();
+            let can_move = forward || caret.caret > 0;
+            return can_move.then(|| word_step(text, caret.caret, forward, is_code));
         }
         // Several characters can make up one letter, such as an emoji with a skin colour.
         let run = state.entries.get(caret.block)?.laid.as_ref()?.runs.get(state.selection.1.run)?;
@@ -602,6 +593,30 @@ impl State {
     }
 }
 
+/// The place a word further in a text, which must not end there. In code, a step stays in its line,
+/// and the line break is a step of its own.
+fn word_step(text: &str, at: usize, forward: bool, is_code: bool) -> usize {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if forward {
+        let end = text[at..].find('\n').filter(|_| is_code).map_or(text.len(), |len| at + len);
+        if at == end {
+            return end + 1;
+        }
+        let rest = &text[at..end];
+        let word = rest.trim_start_matches(is_word);
+        let word = if word.len() == rest.len() { rest.trim_start_matches(|c| !is_word(c)) } else { word };
+        return end - word.trim_start().len();
+    }
+    let start = text[..at].rfind('\n').filter(|_| is_code).map_or(0, |line| line + 1);
+    if at == start {
+        return at - 1;
+    }
+    let rest = text[start..at].trim_end();
+    let word = rest.trim_end_matches(is_word);
+    let word = if word.len() == rest.len() { rest.trim_end_matches(|c| !is_word(c)) } else { word };
+    start + word.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,5 +627,15 @@ mod tests {
         for (byte, units) in [(0, 0), (1, 1), (3, 2), (7, 4), (8, 5), (9, 6), (11, 8)] {
             assert_eq!((units_of(text, byte), bytes_of(text, units)), (units, byte));
         }
+    }
+
+    #[test]
+    fn words_in_code_end_with_the_line() {
+        let code = "foo()\n    bar  \nend";
+        for (at, back, on) in [(10, 6, 15), (6, 5, 10), (12, 10, 15), (15, 10, 16), (5, 3, 6), (4, 3, 5), (3, 0, 5)] {
+            assert_eq!((word_step(code, at, false, true), word_step(code, at, true, true)), (back, on), "{at}");
+        }
+        assert_eq!((word_step(code, 19, false, true), word_step(code, 16, true, true)), (16, 19));
+        assert_eq!((word_step("ab  cd", 4, false, false), word_step("ab  cd", 0, true, false)), (0, 4));
     }
 }

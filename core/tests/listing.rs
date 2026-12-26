@@ -177,6 +177,9 @@ fn the_language_changes() {
     assert_eq!(language("```rust ignore\na¦\n```\n", ""), "```\na¦\n```\n");
     assert_eq!(language("```rust¦\n```\n", "go"), "```go¦\n```\n");
     assert_eq!(language("```\na¦\n```\n", " my `lang"), "```mylang\na¦\n```\n");
+    // They would make the marks longer.
+    assert_eq!(language("~~~\na¦\n~~~\n\nb\n", "~~~js"), "~~~js\na¦\n~~~\n\nb\n");
+    assert_eq!(language("~~~c\na¦\n~~~\n\nb\n", "~"), "~~~\na¦\n~~~\n\nb\n");
 }
 
 fn leave(marked: &str) -> String {
@@ -223,6 +226,10 @@ fn code_can_become_text() {
     assert_eq!(unwrap("> ```\n> a¦\n> b\n> ```\n"), "> a¦\n> b\n");
     assert_eq!(unwrap("- ```\n  a\n  b¦\n  ```\n"), "- a\n  b¦\n");
     assert_eq!(unwrap("```\n¦\n```\n"), "¦\n");
+    // Marks in it can go together, but may not turn what is below into code.
+    assert_eq!(unwrap("````\n```\nx¦\n```\n````\n\nb\n"), "```\nx¦\n```\n\nb\n");
+    assert_eq!(unwrap("````\na\n```\nx¦\n````\n\nb\n"), "a\n\\```\nx¦\n\nb\n");
+    assert_eq!(unwrap("````\na¦\n```\nx\n````\n\nb\n"), "a¦\n\\```\nx\n\nb\n");
 }
 
 #[test]
@@ -238,6 +245,22 @@ fn typed_marks_start_a_block() {
 }
 
 #[test]
+fn starting_a_block_loses_nothing() {
+    for other in [
+        // Marks are text after the box of a task.
+        "- [ ] \\```¦\n\n  more\n\n  # head\n",
+        "\\```![a](b.png)¦\n",
+        "\\```<!-- keep me -->¦\n",
+        "<b></b>\\```¦\n",
+        "\\```[rust](http://x.y)¦\n",
+        "\\~~~ \\~~~¦\n\nb\n",
+    ] {
+        assert_eq!(start(other), other);
+    }
+    assert_eq!(start("\\```objective\\_c¦\n"), "```objective_c\n¦\n```\n");
+}
+
+#[test]
 fn backspace_goes_back_into_code() {
     let back = |marked| on_page(marked, |page, at| page.back_to_code(at.block));
     assert_eq!(back("```\na\n```\n\n¦\n"), "```\na¦\n```\n");
@@ -247,6 +270,10 @@ fn backspace_goes_back_into_code() {
     for other in ["```\na\n```\n\n¦b\n", "a\n\n¦\n", "```\na\n```\n\n<!-- c -->\n\n¦\n", "    a\n\n¦\n"] {
         assert_eq!(back(other), other);
     }
+    // Two quotes would become one.
+    let quotes = "> ```\n> a\n\n> ¦\n> ```\n> b\n> ```\n\nz\n";
+    assert_eq!(back(quotes), quotes);
+    assert_eq!(back("> ```\n> a\n\n¦\n\nb\n"), "> ```\n> a¦\n\nb\n");
 }
 
 #[test]

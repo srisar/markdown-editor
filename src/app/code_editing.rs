@@ -71,11 +71,12 @@ impl App {
         self.edit_code(|code, _, _| code.leave());
     }
 
-    /// Selects all of the code. Returns false if it is already selected.
+    /// Selects all of the code. Returns false if it is already selected, which code without a letter
+    /// never is: the next letter would take the place of the whole document.
     pub(super) fn select_code(&self) -> bool {
         let selected = self.with_code(|code, from, to| {
             let (first, last) = (Point { block: code.blocks().start, offset: 0 }, code.end());
-            (first, last, (from, to) == (first, last))
+            (first, last, (from, to) == (first, last) && from != to)
         });
         let Some((first, last, false)) = selected else { return false };
         let caret =

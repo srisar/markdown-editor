@@ -1894,6 +1894,13 @@ impl Viewer {
             WM_LBUTTONDBLCLK => {
                 self.about_to_press();
                 let (x, y) = self.point(lparam);
+                if self.state.borrow_mut().strips().iter().any(|strip| strip.holds(x, y)) {
+                    // Two quick clicks on the scroll bar of a listing.
+                    unsafe {
+                        SendMessageW(hwnd, WM_LBUTTONDOWN, Some(wparam), Some(lparam));
+                    }
+                    return Some(LRESULT(0));
+                }
                 let button = self.state.borrow_mut().button_at(x, y);
                 if let Some(index) = button {
                     self.button_pressed(index);

@@ -646,7 +646,12 @@ impl Builder<'_> {
                 }
             }
             TagEnd::CodeBlock | TagEnd::MetadataBlock(_) => {
-                if let Some(code) = self.code.take() {
+                if let Some(mut code) = self.code.take() {
+                    // The parser doesn't see where code ends in files with only these at the end of lines.
+                    let source = self.source.get(range.clone()).unwrap_or_default();
+                    if source.contains('\r') && source.replace("\r\n", "").contains('\r') {
+                        code.lines = None;
+                    }
                     self.emit_code(range, code);
                 }
             }

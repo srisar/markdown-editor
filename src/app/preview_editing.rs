@@ -149,32 +149,33 @@ impl App {
         {
             return self.go_to(self.caret_at(doc.blocks.len() - 1, rich.text.len()), false);
         }
+        let last = doc.blocks.len().checked_sub(1);
+        let change = last.and_then(|last| {
+            self.sci.with_text(|source| {
+                let code = Listing::new(source, &doc.blocks, last, self.eol())?;
+                // It goes on until the end of the document when nothing ends it.
+                (!code.is_closed()).then(|| code.leave())
+            })
+        });
+        if let Some(change) = change {
+            self.set_in_preview(true);
+            self.edit(change);
+            return self.show_open_line();
+        }
         let gap = self.sci.with_text(|text| {
             let end = text.trim_end_matches([' ', '\t', '\r', '\n']);
             let breaks = text[end.len()..].matches('\n').count();
             if end.is_empty() { 0 } else { 2usize.saturating_sub(breaks) }
         });
-        let mut text = self.eol().repeat(gap);
+        let text = self.eol().repeat(gap);
         let syntax = self.settings.borrow().syntax;
-        let is_apart = |text: &str| {
+        let is_apart = {
             let whole = self.sci.with_text(|source| format!("{source}{text}x"));
             let last = parse_with(&whole, syntax).blocks.pop();
             last.and_then(|last| text_of(&last).map(|rich| rich.text == "x")).unwrap_or(false)
         };
-        if !is_apart(&text) {
-            // Code goes on until the end of the document when nothing ends it.
-            let fence = doc.blocks.last().map(|last| {
-                let start = self.sci.text_in(last.src.clone());
-                let start = start.trim_start().to_string();
-                let mark = start.chars().next().filter(|c| matches!(c, '`' | '~')).unwrap_or(' ');
-                start.chars().take_while(|c| *c == mark).collect::<String>()
-            });
-            let ends_line = self.sci.with_text(|text| text.ends_with(['\r', '\n']));
-            let eol = self.eol();
-            text = format!("{}{}{eol}{eol}", if ends_line { "" } else { eol }, fence.unwrap_or_default().trim());
-            if !is_apart(&text) {
-                return self.leave_preview();
-            }
+        if !is_apart {
+            return self.leave_preview();
         }
         self.set_in_preview(true);
         let end = self.sci.len();
@@ -527,6 +528,13 @@ impl App {
         if !self.notice.borrow().is_empty() {
             self.notify("");
         }
+        // What a key does depends on where the caret is, and the last key may have changed that.
+        if matches!(key, VK_TAB | VK_RETURN | VK_BACK | VK_DELETE) || (alt && matches!(key, VK_LEFT | VK_RIGHT)) {
+            self.wait_for_preview();
+            if !self.in_preview() {
+                return false;
+            }
+        }
         let (in_table, in_code) = (self.in_table(), self.in_code());
         let command = match key {
             VK_LEFT if alt && !control && in_table => cmd::COLUMN_LEFT,
@@ -697,6 +705,8 @@ impl App {
             }
             return true;
         }
+        // So does what a command does.
+        self.wait_for_preview();
         if !self.in_preview() {
             return false;
         }

@@ -169,6 +169,8 @@ fn lines(parts: &[(usize, &str)]) -> Option<Vec<(usize, String)>> {
 fn lines_of_code_have_a_place() {
     assert_eq!(code("```rust\nfn a() {\n\n\tx();\n}\n```\n"), lines(&[(8, "fn a() {"), (17, ""), (18, "\tx();"), (24, "}")]));
     assert_eq!(code("```\r\na\r\n\r\nb\r\n```\r\n"), lines(&[(5, "a"), (8, ""), (10, "b")]));
+    // The parser doesn't see the end of a block that has only these at the end of its lines.
+    assert_eq!(code("```\ra\rb\r```\r\rtext\r"), None);
     assert_eq!(code("- b\n  ```\n  c\n    d\n\n  e\n  ```\n"), lines(&[(12, "c"), (16, "  d"), (20, ""), (23, "e")]));
     assert_eq!(code("> ~~~py\n> d\n>\n>e\n> ~~~\n"), lines(&[(10, "d"), (13, ""), (15, "e")]));
     assert_eq!(code("  ```\n  a\n b\n  ```\n"), lines(&[(8, "a"), (11, "b")]));

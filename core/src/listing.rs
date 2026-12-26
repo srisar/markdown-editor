@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::edit::Change;
 use crate::flow::{Page, Point, blank_out, quote_len};
-use crate::model::{Block, CodeLine, Container, Kind, Marker};
+use crate::model::{Block, CodeLine, Container, Kind, Marker, parse_with};
 use crate::typing::tighten;
 
 const BLANK: [char; 2] = [' ', '\t'];
@@ -370,13 +370,15 @@ impl<'a> Listing<'a> {
     /// Another language, or none. `caret` is where the caret is in the source.
     pub fn set_language(&self, name: &str, caret: usize) -> Change {
         let name: String = name.chars().filter(|c| !c.is_whitespace() && !matches!(c, '`' | ',' | '{')).collect();
+        // More marks would make the ones above the code longer than the ones below.
+        let name = name.trim_start_matches(self.mark);
         let mut range = self.name();
         if name.is_empty() {
             // What comes after it would be the language.
             range = self.marks.end..self.open;
         }
         let caret = if caret >= range.end { caret + name.len() - range.len() } else { caret.min(range.start) };
-        Change { range, text: name, select: caret..caret }
+        Change { range, text: name.to_string(), select: caret..caret }
     }
 
     /// What a paragraph starts with in the place of this block.
@@ -459,8 +461,13 @@ impl<'a> Listing<'a> {
             }
             out
         };
-        let before = self.between(first, at);
-        self.becomes(&write(&self.text()), write(&before).len())
+        let (mut text, mut caret) = (self.text(), self.between(first, at).len());
+        // Marks in the code that have no end would turn everything below into code.
+        while let Some(marks) = open_marks(&text) {
+            text.insert(marks, '\\');
+            caret += (caret > marks) as usize;
+        }
+        self.becomes(&write(&text), write(&text[..caret]).len())
     }
 }
 
@@ -474,15 +481,25 @@ impl Page<'_> {
         let name = rich.text.trim_start_matches(mark);
         let marks = &rich.text[..rich.text.len() - name.len()];
         let name = name.trim();
+        // What isn't shown as letters, such as a picture or a comment, would be lost.
+        let range = self.text_range(at.block)?;
+        let written = self.source.get(range.clone())?.replace('\\', "");
+        if written.trim() != rich.text.trim().replace('\\', "") {
+            return None;
+        }
         if marks.len() < 3 || at.offset < rich.text.len() || name.contains(|c: char| c.is_whitespace() || c == '`') {
             return None;
         }
         let name = if name.is_empty() { language } else { name };
-        let range = self.text_range(at.block)?;
         let line = format!("{}{}", self.eol, self.lead_of(at.block));
         let above = format!("{marks}{name}{line}");
         let caret = range.start + above.len();
-        Some(Change { range, text: format!("{above}{line}{marks}"), select: caret..caret })
+        let change = Change { range, text: format!("{above}{line}{marks}"), select: caret..caret };
+        // Marks are not always marks, for example after the box of a task.
+        let after = self.after(&change);
+        let blocks = parse_with(&after, self.syntax).blocks;
+        let block = blocks.iter().position(|block| is_code(block) && block.src.contains(&caret))?;
+        Listing::new(&after, &blocks, block, self.eol)?.is_closed().then_some(change)
     }
 
     /// Takes an empty paragraph below a code block away. The caret goes to the end of the code.
@@ -497,13 +514,29 @@ impl Page<'_> {
         }
         let text = if end == self.source.len() { self.eol } else { "" };
         let caret = code.to_source(code.end());
-        Some(Change { range: start..end, text: text.to_string(), select: caret..caret })
+        let change = Change { range: start..end, text: text.to_string(), select: caret..caret };
+        // What is below could become part of code that has no marks at its end.
+        let is_apart = || parse_with(&self.after(&change), self.syntax).blocks.len() + 1 == self.blocks.len();
+        (code.is_closed() || is_apart()).then_some(change)
+    }
+
+    /// The source after a change.
+    fn after(&self, change: &Change) -> String {
+        let Range { start, end } = change.range;
+        [&self.source[..start], &change.text, &self.source[end..]].concat()
     }
 
     /// Where the text of a paragraph is, to the end of its last line.
     fn text_range(&self, block: usize) -> Option<Range<usize>> {
         Some(self.target(block)?.all().start..self.end(block))
     }
+}
+
+/// Where the marks of a code block are that has none at its end.
+fn open_marks(text: &str) -> Option<usize> {
+    let blocks = parse_with(text, Default::default()).blocks;
+    let last = Listing::new(text, &blocks, blocks.len().checked_sub(1)?, "\n")?;
+    (!last.is_closed()).then_some(last.marks.start)
 }
 
 /// Finds the place in the code that a byte of the source belongs to.
