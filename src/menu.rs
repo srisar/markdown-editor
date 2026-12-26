@@ -67,6 +67,34 @@ impl Look {
         }
     }
 
+    pub fn text_width(&self, text: &str) -> i32 {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut size = SIZE::default();
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let before = SelectObject(dc, self.text.into());
+            let _ = GetTextExtentPoint32W(dc, &units, &mut size);
+            SelectObject(dc, before);
+            let _ = DeleteDC(dc);
+        }
+        size.cx
+    }
+
+    /// Fills a rounded box with a one pixel border.
+    pub fn frame(&self, dc: HDC, area: RECT, fill: u32, border: u32) {
+        unsafe {
+            let brush = CreateSolidBrush(COLORREF(bgr(fill) as u32));
+            let pen = CreatePen(PS_SOLID, self.scale(1).max(1), COLORREF(bgr(border) as u32));
+            let (old_brush, old_pen) = (SelectObject(dc, brush.into()), SelectObject(dc, pen.into()));
+            let round = self.scale(8);
+            let _ = RoundRect(dc, area.left, area.top, area.right, area.bottom, round, round);
+            SelectObject(dc, old_brush);
+            SelectObject(dc, old_pen);
+            let _ = DeleteObject(brush.into());
+            let _ = DeleteObject(pen.into());
+        }
+    }
+
     /// Calls `body` with the font for a menu label.
     fn with_label_font<T>(&self, item: &Item, body: impl FnOnce(HFONT) -> T) -> T {
         if item.heading == 0 {

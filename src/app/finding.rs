@@ -1,0 +1,250 @@
+//! Find and Replace: what the bar's fields, buttons and keys do.
+use std::ops::Range;
+
+use super::*;
+use crate::find_bar::{LIMIT, Shown};
+
+/// The timer that looks up the matches again after a change to the text.
+pub(super) const LOOK_UP: usize = 1;
+const PAUSE: u32 = 150;
+/// A longer selection isn't what somebody wants to look for.
+const LONGEST: usize = 500;
+
+impl App {
+    pub(super) fn show_find(&self, replace: bool) {
+        if self.view() == View::Preview {
+            self.set_view(View::Split);
+        }
+        let bar = &self.find;
+        if bar.focused().is_none() {
+            let selection = self.sci.selection();
+            if !selection.is_empty() && selection.len() <= LONGEST {
+                let selected = self.sci.text_in(selection);
+                if !selected.contains(['\r', '\n']) {
+                    bar.fill(&selected);
+                }
+            }
+        }
+        bar.shown.set(if replace { Shown::Replace } else { Shown::Find });
+        self.look_up();
+        self.arrange();
+        bar.focus(bar.needle);
+    }
+
+    pub(super) fn hide_find(&self) {
+        let had_focus = self.find.focused().is_some();
+        self.find.shown.set(Shown::Closed);
+        self.look_up();
+        self.arrange();
+        if had_focus {
+            self.focus_document();
+        }
+    }
+
+    /// Finds and marks all matches, if the bar is open.
+    pub(super) fn look_up(&self) {
+        let bar = &self.find;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), LOOK_UP);
+        }
+        bar.stale.set(false);
+        bar.current.set(None);
+        self.sci.unmark(0..self.sci.len());
+        let mut matches = Vec::new();
+        let needle = bar.text();
+        if bar.is_open() && !needle.is_empty() {
+            let (search, len) = (self.search_flags(), self.sci.len());
+            let mut at = 0;
+            while matches.len() <= LIMIT
+                && let Some(range) = self.sci.find(&needle, at, len, search)
+            {
+                at = range.end.max(at + 1);
+                matches.push(range);
+            }
+        }
+        for range in matches.iter().take(LIMIT) {
+            self.sci.mark(range.clone());
+        }
+        bar.matches.replace(matches);
+        self.show_current();
+        self.show_count();
+    }
+
+    /// Takes the mark from the match that is selected, so that it looks different from the others.
+    pub(super) fn show_current(&self) {
+        let bar = &self.find;
+        if !bar.is_open() || bar.stale.get() {
+            return;
+        }
+        let selection = self.sci.selection();
+        let matches = bar.matches.borrow();
+        let current = matches.binary_search_by_key(&selection.start, |range| range.start).ok();
+        let current = current.filter(|index| *index < LIMIT && matches[*index] == selection);
+        let before = bar.current.replace(current);
+        if before == current {
+            return;
+        }
+        if let Some(before) = before {
+            self.sci.mark(matches[before].clone());
+        }
+        if let Some(current) = current {
+            self.sci.unmark(matches[current].clone());
+        }
+        drop(matches);
+        self.show_count();
+    }
+
+    fn show_count(&self) {
+        self.arrange_find();
+        self.update_status();
+        self.redraw();
+    }
+
+    /// The text has changed: looks for the matches again when typing pauses.
+    pub(super) fn matches_changed(&self) {
+        if self.find.is_open() {
+            self.find.stale.set(true);
+            unsafe { SetTimer(Some(self.hwnd), LOOK_UP, PAUSE, None) };
+        }
+    }
+
+    fn search_flags(&self) -> u32 {
+        let flag = |on: bool, flag| if on { flag } else { 0 };
+        flag(self.find.case.get(), SCFIND_MATCHCASE) | flag(self.find.word.get(), SCFIND_WHOLEWORD)
+    }
+
+    fn select_found(&self, found: Range<usize>) {
+        self.sci.select(found);
+        if self.in_preview() {
+            self.show_preview_caret();
+        }
+        self.show_current();
+    }
+
+    /// What to look for is different: goes to the nearest match from where the selection starts.
+    pub(super) fn search_changed(&self) {
+        let (needle, search) = (self.find.text(), self.search_flags());
+        let (start, len) = (self.sci.selection().start, self.sci.len());
+        let nearest = || self.sci.find(&needle, start, len, search).or_else(|| self.sci.find(&needle, 0, len, search));
+        let found = if needle.is_empty() { None } else { nearest() };
+        self.look_up();
+        if let Some(found) = found {
+            self.select_found(found);
+        }
+    }
+
+    pub(super) fn find_next(&self, down: bool) {
+        let needle = self.find.text();
+        if needle.is_empty() {
+            return self.show_find(false);
+        }
+        if self.view() == View::Preview && !self.in_preview() {
+            self.set_view(View::Split);
+        }
+        if self.find.stale.get() {
+            self.look_up();
+        }
+        let search = self.search_flags();
+        let (selection, len) = (self.sci.selection(), self.sci.len());
+        let found = if down {
+            self.sci.find(&needle, selection.end, len, search).or_else(|| self.sci.find(&needle, 0, len, search))
+        } else {
+            self.sci.find(&needle, selection.start, 0, search).or_else(|| self.sci.find(&needle, len, 0, search))
+        };
+        match found {
+            Some(range) => {
+                self.select_found(range);
+                self.notify("");
+            }
+            None => self.notify(&format!("“{needle}” was not found")),
+        }
+    }
+
+    pub(super) fn replace_one(&self) {
+        let (needle, replacement) = (self.find.text(), Dialog::text_of(self.find.replacement));
+        if needle.is_empty() {
+            return;
+        }
+        let selection = self.sci.selection();
+        if self.sci.find(&needle, selection.start, selection.end, self.search_flags()) == Some(selection.clone()) {
+            let end = selection.start + replacement.len();
+            self.change(selection, &replacement, end..end);
+        }
+        self.find_next(true);
+    }
+
+    pub(super) fn replace_all(&self) {
+        let (needle, replacement) = (self.find.text(), Dialog::text_of(self.find.replacement));
+        if needle.is_empty() {
+            return;
+        }
+        let search = self.search_flags();
+        let (mut count, mut at) = (0, 0);
+        self.sci.send(SCI_BEGINUNDOACTION, 0, 0);
+        while let Some(range) = self.sci.find(&needle, at, self.sci.len(), search) {
+            self.sci.send(SCI_REPLACETARGET, replacement.len(), replacement.as_ptr() as isize);
+            at = range.start + replacement.len();
+            count += 1;
+        }
+        self.sci.send(SCI_ENDUNDOACTION, 0, 0);
+        self.look_up();
+        self.notify(&format!("Replaced {count}"));
+    }
+
+    /// Switches one of the two options.
+    pub(super) fn switch_option(&self, command: u16) {
+        let option = if command == cmd::FIND_CASE { &self.find.case } else { &self.find.word };
+        option.set(!option.get());
+        self.search_changed();
+    }
+
+    /// Handles a key in one of the fields. Returns true if it did.
+    pub(super) fn find_key(&self, message: &MSG) -> bool {
+        let field = message.hwnd;
+        if !matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) || !self.find.is_field(field) {
+            return false;
+        }
+        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+        let (control, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
+        let both = self.find.shown.get() == Shown::Replace;
+        match VIRTUAL_KEY(message.wParam.0 as u16) {
+            VK_ESCAPE => self.hide_find(),
+            VK_RETURN if control && alt => {
+                if both {
+                    self.replace_all();
+                }
+            }
+            VK_RETURN if field == self.find.replacement && !shift => self.replace_one(),
+            VK_RETURN => self.find_next(!shift),
+            VK_TAB if !control && !alt => {
+                let other = if field == self.find.needle { self.find.replacement } else { self.find.needle };
+                if both {
+                    self.find.focus(other);
+                }
+            }
+            VK_C if alt && !control => self.switch_option(cmd::FIND_CASE),
+            VK_W if alt && !control => self.switch_option(cmd::FIND_WORD),
+            VK_A if control && !alt => self.find.focus(field),
+            VK_BACK if control && !alt => self.find.delete_word(field),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Does a command of the Edit menu in the field with the keyboard. Returns true if it did.
+    pub(super) fn field_command(&self, command: u16) -> bool {
+        let Some(field) = self.find.focused() else { return false };
+        let send = |message, start, end| unsafe {
+            SendMessageW(field, message, Some(WPARAM(start)), Some(LPARAM(end)));
+        };
+        match command {
+            cmd::CUT => send(WM_CUT, 0, 0),
+            cmd::COPY => send(WM_COPY, 0, 0),
+            cmd::PASTE => send(WM_PASTE, 0, 0),
+            cmd::DELETE => send(WM_CLEAR, 0, 0),
+            cmd::SELECT_ALL => send(EM_SETSEL, 0, -1),
+            _ => return false,
+        }
+        true
+    }
+}

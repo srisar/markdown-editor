@@ -12,6 +12,20 @@ Buttons that don't fit are behind the "…" at the end of their row.
 Alt+F, Alt+E and Alt+V open the menus, and Alt+I a menu with what is in the second row. **View > Formatting toolbar**
 hides that row.
 
+## Find and Replace
+
+Ctrl+F opens a bar below the toolbar, and Ctrl+H the same bar with a line for the new text. While you type, all matches
+are marked in the editor and the nearest one is selected, in the preview too if the caret is there.
+
+| Key | Does |
+| --- | --- |
+| Enter, Shift+Enter | Next or previous match; in the second field, Enter replaces |
+| F3, Shift+F3 | The same from anywhere, also when the bar is closed |
+| Alt+C, Alt+W | Match case, whole word |
+| Ctrl+Alt+Enter | Replaces all |
+| Tab | The other field |
+| Esc | Closes the bar |
+
 ## Typing in the preview
 
 Click anywhere in the preview's text to type there, as in a word processor. Clicking below the last line, or in an
@@ -94,7 +108,8 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 - `core/`: everything that doesn't need a window: parsing, editing rules, encodings, links, settings.
 - `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus.
   `src/clipboard.rs`: copying and pasting.
-- `src/toolbar.rs`: the toolbar. `src/table_grid.rs`: the squares for the size of a new table.
+- `src/toolbar.rs`: the toolbar. `src/find_bar.rs`: the bar for Find and Replace; `src/app/finding.rs` has what it does.
+  `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
   `src/settings_window.rs`. `src/picker.rs`: the searchable list of fonts and languages.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.
@@ -102,7 +117,7 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
   `core/src/cells.rs` and `core/src/table.rs` those of tables, and `core/src/listing.rs` those of code.
   `src/viewer/editing.rs` has the caret and `src/viewer/bar.rs` the bar. The keys and commands are in
   `src/app/preview_editing.rs`, `src/app/table_editing.rs` and `src/app/code_editing.rs`.
-- `vendor/`: Scintilla's source code.
+- `vendor/`: Scintilla's source code, and the font with the icons.
 
 Settings are kept in `%APPDATA%\Markdown Editor\settings.txt`; set `MARKDOWN_EDITOR_CONFIG` to use another folder.
 `--measure-startup <report> [file]` writes the milliseconds until the editor and the preview were drawn, then closes.

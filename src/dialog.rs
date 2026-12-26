@@ -244,21 +244,6 @@ impl Dialog {
         }
     }
 
-    /// Fills a rounded box with a one pixel border.
-    fn rounded(&self, dc: HDC, area: RECT, fill: u32, border: u32) {
-        unsafe {
-            let brush = CreateSolidBrush(COLORREF(bgr(fill) as u32));
-            let pen = CreatePen(PS_SOLID, self.look.scale(1).max(1), COLORREF(bgr(border) as u32));
-            let (old_brush, old_pen) = (SelectObject(dc, brush.into()), SelectObject(dc, pen.into()));
-            let round = self.look.scale(8);
-            let _ = RoundRect(dc, area.left, area.top, area.right, area.bottom, round, round);
-            SelectObject(dc, old_brush);
-            SelectObject(dc, old_pen);
-            let _ = DeleteObject(brush.into());
-            let _ = DeleteObject(pen.into());
-        }
-    }
-
     fn write(&self, dc: HDC, text: &str, mut area: RECT, font: HFONT, colour: u32, align: DRAW_TEXT_FORMAT) {
         let mut units: Vec<u16> = text.encode_utf16().collect();
         if units.is_empty() {
@@ -283,7 +268,7 @@ impl Dialog {
             content.paint(self, dc);
             let focus = GetFocus();
             for (edit, frame) in &*self.fields.borrow() {
-                self.rounded(dc, *frame, theme.editor, if focus == *edit { theme.accent } else { theme.border });
+                self.look.frame(dc, *frame, theme.editor, if focus == *edit { theme.accent } else { theme.border });
             }
             let _ = EndPaint(self.window, &paint);
         }
@@ -307,7 +292,7 @@ impl Dialog {
         };
         self.fill(item.hDC, area, behind);
         let fill = if has(ODS_SELECTED) { theme.hover } else { fill };
-        self.rounded(item.hDC, area, fill, if focus { theme.accent } else { border });
+        self.look.frame(item.hDC, area, fill, if focus { theme.accent } else { border });
         if align == DT_LEFT {
             area.left += self.look.scale(12);
         }
@@ -320,7 +305,7 @@ impl Dialog {
         let on = unsafe { SendMessageW(item.hdr.hwndFrom, BM_GETCHECK, None, None) }.0 != 0;
         self.fill(dc, area, theme.editor);
         if has(CDIS_FOCUS) && has(CDIS_SHOWKEYBOARDCUES) {
-            self.rounded(dc, area, theme.editor, theme.accent);
+            self.look.frame(dc, area, theme.editor, theme.accent);
         }
         let side = self.look.scale(18);
         let (left, top) = (area.left + self.look.scale(6), (area.top + area.bottom - side) / 2);
@@ -330,7 +315,7 @@ impl Dialog {
             (false, true) => theme.hover,
             (false, false) => theme.editor,
         };
-        self.rounded(dc, square, fill, if on { theme.accent } else { theme.faint });
+        self.look.frame(dc, square, fill, if on { theme.accent } else { theme.faint });
         if on {
             self.write(dc, icons::CHECK, square, self.look.small_icons, theme.editor, DT_CENTER);
         }
@@ -371,7 +356,7 @@ impl Dialog {
     fn draw_field(&self, dc: HDC, mut area: RECT, control: HWND, focus: bool) {
         let theme = self.look.theme;
         self.fill(dc, area, theme.editor);
-        self.rounded(dc, area, theme.editor, if focus { theme.accent } else { theme.border });
+        self.look.frame(dc, area, theme.editor, if focus { theme.accent } else { theme.border });
         area.left += self.look.scale(9);
         area.right -= self.look.scale(9);
         self.write(dc, icons::DOWN, area, self.look.small_icons, theme.muted, DT_RIGHT);

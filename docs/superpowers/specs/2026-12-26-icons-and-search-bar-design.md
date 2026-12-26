@@ -31,6 +31,7 @@ A bar below the toolbar, as wide as the window. The panes move down while it is 
   all in the Edit menu are for the field.
 - Counting and marking stop at 10,000 matches and the field says "10,000+". Next, previous and Replace all have no
   limit. After a change to the text the matches are looked up again when typing pauses.
+- With the caret in the preview, what is found is selected there as well, and Esc goes back to it.
 - From Preview only, searching switches to the split view, as before. Switching to Preview only closes the bar.
 
 ## Other ways

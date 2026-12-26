@@ -98,6 +98,13 @@ impl Sci {
         self.send(SCI_SETUNDOSELECTIONHISTORY, SC_UNDO_SELECTION_HISTORY_ENABLED as usize, 0);
         self.send(SCI_AUTOCSETSEPARATOR, '\n' as usize, 0);
         self.send(SCI_AUTOCSETMAXHEIGHT, 8, 0);
+        // The marks on what was found. They are the only thing here that uses an indicator.
+        let mark = INDICATOR_CONTAINER as usize;
+        self.send(SCI_SETINDICATORCURRENT, mark, 0);
+        self.send(SCI_INDICSETSTYLE, mark, INDIC_STRAIGHTBOX as isize);
+        self.send(SCI_INDICSETUNDER, mark, 1);
+        self.send(SCI_INDICSETALPHA, mark, 255);
+        self.send(SCI_INDICSETOUTLINEALPHA, mark, 255);
     }
 
     pub fn set_look(&self, theme: &Theme, font: &str, size: i32) {
@@ -128,6 +135,7 @@ impl Sci {
         self.send(SCI_STYLESETBACK, STYLE_LINENUMBER as usize, bgr(theme.editor));
         self.send(SCI_SETCARETFORE, bgr(theme.text) as usize, 0);
         self.send(SCI_SETCARETWIDTH, 2, 0);
+        self.send(SCI_INDICSETFORE, INDICATOR_CONTAINER as usize, bgr(theme.mark));
         let opaque = |colour| bgr(colour) | 0xFF00_0000;
         for element in [
             SC_ELEMENT_SELECTION_BACK,
@@ -205,6 +213,15 @@ impl Sci {
 
     pub fn line_at(&self, position: usize) -> usize {
         self.send(SCI_LINEFROMPOSITION, position, 0) as usize
+    }
+
+    /// Marks a place as found.
+    pub fn mark(&self, range: Range<usize>) {
+        self.send(SCI_INDICATORFILLRANGE, range.start, range.len() as isize);
+    }
+
+    pub fn unmark(&self, range: Range<usize>) {
+        self.send(SCI_INDICATORCLEARRANGE, range.start, range.len() as isize);
     }
 
     /// Finds text and returns where it is. Searches backwards when `range` is reversed.

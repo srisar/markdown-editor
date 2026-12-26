@@ -755,11 +755,9 @@ impl App {
                 }
             }
             cmd::IMAGE => self.choose_picture(),
-            // Searching selects what it finds in the editor.
-            cmd::FIND | cmd::REPLACE | cmd::FIND_NEXT | cmd::FIND_PREVIOUS => {
-                self.leave_preview();
-                return false;
-            }
+            // What is found is selected here too.
+            cmd::FIND | cmd::REPLACE | cmd::FIND_NEXT | cmd::FIND_PREVIOUS => return false,
+            cmd::FIND_CASE | cmd::FIND_WORD | cmd::FIND_CLOSE | cmd::REPLACE_ONE | cmd::REPLACE_ALL => return false,
             _ if self.in_table() => return self.table_command(command),
             // These are about lines, and a paragraph can have several.
             cmd::DUPLICATE | cmd::MOVE_UP | cmd::MOVE_DOWN => {}

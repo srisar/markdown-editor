@@ -26,7 +26,7 @@ use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreci
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, SetWindowTheme, WM_MOUSELEAVE,
+    DRAWITEMSTRUCT, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, SetWindowTheme, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -35,12 +35,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
 mod code_editing;
+mod finding;
 mod preview_editing;
 mod table_editing;
 
 use crate::clipboard::{self, Content};
 use crate::commands as cmd;
+use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
+use crate::find_bar::{FindBar, Shown};
 use crate::icons;
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
@@ -91,13 +94,6 @@ struct Fonts {
     small_icons: HFONT,
 }
 
-struct Find {
-    dialog: HWND,
-    request: FINDREPLACEW,
-    needle: [u16; 512],
-    replacement: [u16; 512],
-}
-
 pub struct App {
     hwnd: HWND,
     sci: Sci,
@@ -129,9 +125,7 @@ pub struct App {
     /// Where the editor was put to follow the preview; that scroll must not echo back.
     followed_to: Cell<isize>,
     preview: preview_editing::PreviewEditing,
-    find: RefCell<Find>,
-    /// The message number the find dialog uses.
-    find_event: u32,
+    find: FindBar,
     measure: Option<PathBuf>,
     editor_painted: Cell<Option<f64>>,
 }
@@ -206,6 +200,10 @@ pub fn run() -> Result<()> {
             undo: false,
             redo: false,
             second: settings.toolbar,
+            find: Shown::Closed,
+            case: false,
+            word: false,
+            found: false,
         };
         let app = Rc::new(App {
             hwnd,
@@ -231,13 +229,7 @@ pub fn run() -> Result<()> {
             viewer_leads: Cell::new(false),
             followed_to: Cell::new(-1),
             preview: Default::default(),
-            find_event: RegisterWindowMessageW(FINDMSGSTRINGW),
-            find: RefCell::new(Find {
-                dialog: HWND::default(),
-                request: FINDREPLACEW::default(),
-                needle: [0; 512],
-                replacement: [0; 512],
-            }),
+            find: FindBar::new(hwnd, instance)?,
             measure,
             editor_painted: Cell::new(None),
             settings: RefCell::new(settings),
@@ -246,18 +238,16 @@ pub fn run() -> Result<()> {
         save_text_on_crash();
         app.start(file)?;
 
-        let accelerators = cmd::accelerators()?;
+        let (accelerators, searching) = (cmd::accelerators(true)?, cmd::accelerators(false)?);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            let dialog = app.find.borrow().dialog;
-            if !dialog.is_invalid() && IsDialogMessageW(dialog, &message).as_bool() {
-                continue;
-            }
             if message.message == WM_DROPFILES {
                 app.dropped(HDROP(message.wParam.0 as _));
                 continue;
             }
-            if TranslateAcceleratorW(hwnd, accelerators, &message) != 0 
+            let accelerators = if app.find.is_field(message.hwnd) { searching } else { accelerators };
+            if app.find_key(&message)
+                || TranslateAcceleratorW(hwnd, accelerators, &message) != 0
                 || app.key_pressed(&message)
                 || app.preview_key(&message)
                 || app.typed(&message)
@@ -373,7 +363,14 @@ impl App {
         place(self.sci.hwnd, editor, self.scale(10));
         // Until there is something to show, the window's own background looks calmer.
         place(self.viewer.hwnd, preview.filter(|_| self.viewer_ready.get()), 0);
+        self.arrange_find();
         self.redraw();
+    }
+
+    /// Positions the fields of the bar for Find and Replace.
+    fn arrange_find(&self) {
+        let look = self.menu_look();
+        self.find.arrange(self.toolbar.find_places(self.client().right, &look).as_ref(), &look);
     }
 
     fn redraw(&self) {
@@ -414,6 +411,7 @@ impl App {
             set_menu_theme(dark);
         }
         self.toolbar.set_look(&self.menu_look());
+        self.find.set_look(&self.menu_look());
         self.redraw();
     }
 
@@ -549,6 +547,10 @@ impl App {
             undo: can(SCI_CANUNDO),
             redo: can(SCI_CANREDO),
             second: self.settings.borrow().toolbar,
+            find: self.find.shown.get(),
+            case: self.find.case.get(),
+            word: self.find.word.get(),
+            found: !self.find.matches.borrow().is_empty(),
         };
         if self.toolbar.set_state(state) {
             self.redraw();
@@ -604,6 +606,9 @@ impl App {
             let pixel = self.scale(1).max(1);
             fill(client, theme.page);
             self.toolbar.draw(dc, client.right, &look);
+            if let Some(places) = self.toolbar.find_places(client.right, &look) {
+                self.find.draw(dc, &places, &look);
+            }
             fill(area(0, status, client.right, client.bottom), theme.bar);
             fill(area(0, status, client.right, status + pixel), theme.border);
             if self.view() == View::Split {
@@ -956,6 +961,10 @@ impl App {
         }
         if self.sci.send(SCI_AUTOCACTIVE, 0, 0) != 0 {
             return false;
+        }
+        if key == VK_ESCAPE && self.find.is_open() {
+            self.hide_find();
+            return true;
         }
         let selection = self.sci.selection();
         let line = self.sci.line_at(selection.start);
@@ -1350,126 +1359,14 @@ impl App {
         true
     }
 
-    // ---- Find and replace
-
-    fn show_find(&self, replace: bool) {
-        if self.view() == View::Preview {
-            self.set_view(View::Split);
-        }
-        let selection = self.sci.selection();
-        let selected = self.sci.text_in(selection.start..selection.end.min(selection.start + 200));
-        let open = self.find.borrow().dialog;
-        if !open.is_invalid() {
-            unsafe {
-                let _ = SetFocus(Some(open));
-            }
-            return;
-        }
-        let mut find = self.find.borrow_mut();
-        if !selected.is_empty() && !selected.contains(['\r', '\n']) {
-            find.needle = [0; 512];
-            for (slot, unit) in find.needle.iter_mut().zip(selected.encode_utf16()) {
-                *slot = unit;
-            }
-        }
-        let flags = find.request.Flags & (FR_MATCHCASE | FR_WHOLEWORD);
-        // These pointers stay valid: `find` lives inside `App`, which never moves.
-        find.request = FINDREPLACEW {
-            lStructSize: size_of::<FINDREPLACEW>() as u32,
-            hwndOwner: self.hwnd,
-            Flags: FR_DOWN | flags,
-            lpstrFindWhat: PWSTR(find.needle.as_mut_ptr()),
-            wFindWhatLen: size_of_val(&find.needle) as u16,
-            lpstrReplaceWith: PWSTR(find.replacement.as_mut_ptr()),
-            wReplaceWithLen: size_of_val(&find.replacement) as u16,
-            ..Default::default()
-        };
-        let request: *mut FINDREPLACEW = &mut find.request;
-        drop(find);
-        let dialog = unsafe { if replace { ReplaceTextW(request) } else { FindTextW(request) } };
-        self.find.borrow_mut().dialog = dialog;
-    }
-
-    fn find_text(&self) -> (String, String, u32, bool) {
-        let find = self.find.borrow();
-        let read = |units: &[u16]| {
-            let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
-            String::from_utf16_lossy(&units[..end])
-        };
-        let flags = find.request.Flags;
-        let mut search = 0;
-        if flags.contains(FR_MATCHCASE) {
-            search |= SCFIND_MATCHCASE;
-        }
-        if flags.contains(FR_WHOLEWORD) {
-            search |= SCFIND_WHOLEWORD;
-        }
-        (read(&find.needle), read(&find.replacement), search, flags.contains(FR_DOWN))
-    }
-
-    fn find_message(&self, lparam: LPARAM) {
-        let flags = unsafe { (*(lparam.0 as *const FINDREPLACEW)).Flags };
-        if flags.contains(FR_DIALOGTERM) {
-            self.find.borrow_mut().dialog = HWND::default();
-            self.focus_document();
-        } else if flags.contains(FR_FINDNEXT) {
-            self.find_next(flags.contains(FR_DOWN));
-        } else if flags.contains(FR_REPLACE) {
-            let (needle, replacement, search, _) = self.find_text();
-            let selection = self.sci.selection();
-            if self.sci.find(&needle, selection.start, selection.end, search) == Some(selection.clone()) {
-                let end = selection.start + replacement.len();
-                self.change(selection, &replacement, end..end);
-            }
-            self.find_next(true);
-        } else if flags.contains(FR_REPLACEALL) {
-            self.replace_all();
-        }
-    }
-
-    fn find_next(&self, down: bool) {
-        let (needle, _, search, _) = self.find_text();
-        if needle.is_empty() {
-            return self.show_find(false);
-        }
-        let selection = self.sci.selection();
-        let len = self.sci.len();
-        let found = if down {
-            self.sci.find(&needle, selection.end, len, search).or_else(|| self.sci.find(&needle, 0, len, search))
-        } else {
-            self.sci.find(&needle, selection.start, 0, search).or_else(|| self.sci.find(&needle, len, 0, search))
-        };
-        match found {
-            Some(range) => {
-                self.sci.select(range);
-                self.notify("");
-            }
-            None => self.notify(&format!("“{needle}” was not found")),
-        }
-    }
-
-    fn replace_all(&self) {
-        let (needle, replacement, search, _) = self.find_text();
-        if needle.is_empty() {
-            return;
-        }
-        let mut count = 0;
-        let mut at = 0;
-        self.sci.send(SCI_BEGINUNDOACTION, 0, 0);
-        while let Some(range) = self.sci.find(&needle, at, self.sci.len(), search) {
-            self.sci.send(SCI_REPLACETARGET, replacement.len(), replacement.as_ptr() as isize);
-            at = range.start + replacement.len();
-            count += 1;
-        }
-        self.sci.send(SCI_ENDUNDOACTION, 0, 0);
-        self.notify(&format!("Replaced {count}"));
-    }
-
     // ---- Commands
 
     fn set_view(&self, view: View) {
         if view == View::Editor {
             self.leave_preview();
+        }
+        if view == View::Preview && self.find.is_open() {
+            self.hide_find();
         }
         self.settings.borrow_mut().view = view;
         self.arrange();
@@ -1502,6 +1399,8 @@ impl App {
         let in_preview = self.in_preview();
         let editing = self.view() != View::Preview || in_preview;
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
+        // These are for the text in the bar for Find and Replace while the keyboard is there.
+        let in_field = with_undo && self.find.focused().is_some();
         let can = |message| self.sci.send(message, 0, 0) != 0;
         let selected = if in_viewer { self.viewer.has_selection() } else { !self.sci.selection().is_empty() };
         let can_cut = !self.sci.selection().is_empty() || (self.settings.borrow().copy_line && !in_preview);
@@ -1509,12 +1408,12 @@ impl App {
             menu.item(cmd::UNDO, "Undo\tCtrl+Z", can(SCI_CANUNDO), false);
             menu.item(cmd::REDO, "Redo\tCtrl+Y", can(SCI_CANREDO), false);
             menu.separator();
-            menu.item(cmd::CUT, "Cut\tCtrl+X", editing && can_cut, false);
+            menu.item(cmd::CUT, "Cut\tCtrl+X", in_field || (editing && can_cut), false);
         }
-        menu.item(cmd::COPY, "Copy\tCtrl+C", selected || (!in_viewer && can_cut), false);
+        menu.item(cmd::COPY, "Copy\tCtrl+C", in_field || selected || (!in_viewer && can_cut), false);
         if with_undo {
             menu.item(cmd::PASTE, "Paste\tCtrl+V", editing && clipboard::can_paste(), false);
-            menu.item(cmd::DELETE, "Delete\tDel", editing && !self.sci.selection().is_empty(), false);
+            menu.item(cmd::DELETE, "Delete\tDel", in_field || (editing && !self.sci.selection().is_empty()), false);
         }
         menu.item(cmd::SELECT_ALL, "Select all\tCtrl+A", true, false);
         Ok(())
@@ -1744,7 +1643,7 @@ impl App {
             }
             return;
         }
-        if self.preview_command(command) {
+        if self.field_command(command) || self.preview_command(command) {
             return;
         }
         match command {
@@ -1776,6 +1675,10 @@ impl App {
             cmd::REPLACE => self.show_find(true),
             cmd::FIND_NEXT => self.find_next(true),
             cmd::FIND_PREVIOUS => self.find_next(false),
+            cmd::FIND_CASE | cmd::FIND_WORD => self.switch_option(command),
+            cmd::FIND_CLOSE => self.hide_find(),
+            cmd::REPLACE_ONE => self.replace_one(),
+            cmd::REPLACE_ALL => self.replace_all(),
             cmd::VIEW_EDITOR => self.set_view(View::Editor),
             cmd::VIEW_SPLIT => self.set_view(View::Split),
             cmd::VIEW_PREVIEW => self.set_view(View::Preview),
@@ -1867,6 +1770,7 @@ impl App {
             SCN_MODIFIED => {
                 self.viewer_leads.set(self.in_preview());
                 self.text_changed();
+                self.matches_changed();
                 if notification.lines_added != 0 {
                     self.size_margins();
                 }
@@ -1882,6 +1786,7 @@ impl App {
             SCN_SAVEPOINTREACHED | SCN_SAVEPOINTLEFT => self.update_title(),
             SCN_UPDATEUI => {
                 self.update_status();
+                self.show_current();
                 if notification.updated as u32 & SC_UPDATE_V_SCROLL != 0 {
                     let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
                     if self.followed_to.replace(-1) != first {
@@ -1948,6 +1853,7 @@ impl App {
             WM_DPICHANGED => {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
                 self.toolbar.set_look(&self.menu_look());
+                self.find.set_look(&self.menu_look());
                 unsafe {
                     let _ = DeleteObject(old.text.into());
                     let _ = DeleteObject(old.icons.into());
@@ -1960,12 +1866,26 @@ impl App {
                 }
                 self.size_margins();
             }
-            WM_SETFOCUS => self.focus_document(),
+            WM_SETFOCUS => {
+                if !self.find.restore_focus() {
+                    self.focus_document();
+                }
+            }
+            WM_ACTIVATE if wparam.0 & 0xFFFF == 0 => {
+                self.find.remember_focus();
+                return None;
+            }
             WM_ACTIVATE if wparam.0 & 0xFFFF != 0 => unsafe {
                 // Asking a question from here would interfere with activation.
                 let _ = PostMessageW(Some(self.hwnd), WM_CHECK_FILE, WPARAM(0), LPARAM(0));
                 return None;
             },
+            WM_CTLCOLOREDIT if self.find.is_field(HWND(lparam.0 as _)) => {
+                return Some(self.find.colours(HDC(wparam.0 as _), &self.menu_look()));
+            }
+            WM_CONTEXTMENU if self.find.is_field(HWND(wparam.0 as _)) => {
+                let _ = menu::show_for_text_box(HWND(wparam.0 as _), self.hwnd, &self.menu_look(), lparam);
+            }
             WM_CONTEXTMENU => {
                 if !self.show_context_menu(HWND(wparam.0 as _), lparam).unwrap_or(false) {
                     return None;
@@ -1977,6 +1897,12 @@ impl App {
                     self.notified(&*(lparam.0 as *const Notification));
                 }
             },
+            WM_COMMAND if self.find.is_field(HWND(lparam.0 as _)) => match (wparam.0 >> 16) as u32 {
+                EN_CHANGE if lparam.0 == self.find.needle.0 as isize && !self.find.is_filling() => self.search_changed(),
+                EN_SETFOCUS | EN_KILLFOCUS => self.redraw(),
+                _ => {}
+            },
+            WM_TIMER if wparam.0 == finding::LOOK_UP => self.look_up(),
             WM_COMMAND if lparam.0 == 0 => self.command((wparam.0 & 0xFFFF) as u16),
             WM_MOUSEMOVE => {
                 let (x, y) = point();
@@ -2004,7 +1930,9 @@ impl App {
                     self.dragging_splitter.set(true);
                     unsafe { SetCapture(self.hwnd) };
                 } else if let Some(command) = self.toolbar.command_at(x, y) {
-                    self.command(command);
+                    // The button that opened the bar for Find and Replace closes it again.
+                    let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
+                    self.command(if closes { cmd::FIND_CLOSE } else { command });
                 }
             }
             WM_LBUTTONUP => {
@@ -2066,7 +1994,6 @@ impl App {
                 }
             }
             WM_DESTROY => unsafe { PostQuitMessage(0) },
-            other if other == self.find_event => self.find_message(lparam),
             _ => return None,
         }
         Some(LRESULT(0))
