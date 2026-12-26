@@ -1,6 +1,6 @@
 # Editing code blocks in the preview
 
-Status: waiting for approval.
+Status: approved on 2026-12-26.
 
 Step 3, the last one, of [editing in the preview](2026-12-25-edit-in-preview-design.md). Step 2 is
 [editing text](2026-12-25-edit-text-in-preview-design.md). The test for failure is the same: an edit in the preview must
