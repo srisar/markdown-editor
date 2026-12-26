@@ -115,8 +115,11 @@ impl App {
 
     fn select_found(&self, found: Range<usize>) {
         self.sci.select(found);
-        if self.in_preview() {
-            self.show_preview_caret();
+        if self.view() != View::Editor && (self.in_preview() || self.find.from_preview.get()) {
+            // The preview can't show all matches, such as one in a comment. After one of those the
+            // caret is in the editor, but the next match can be in the preview again.
+            self.find.from_preview.set(true);
+            self.go_to_selection();
         }
         self.show_current();
     }
@@ -154,6 +157,11 @@ impl App {
         match found {
             Some(range) => {
                 self.select_found(range);
+                if self.view() == View::Preview && !self.in_preview() {
+                    // It is something that only the editor shows.
+                    self.set_view(View::Split);
+                    self.sci.send(SCI_SCROLLCARET, 0, 0);
+                }
                 self.notify("");
             }
             None => self.notify(&format!("“{needle}” was not found")),

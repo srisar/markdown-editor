@@ -429,7 +429,8 @@ impl Toolbar {
         let hidden: Vec<Vec<Button>> = hidden.collect();
         shown.extend(right);
         if let Some(places) = self.find_places(width, look) {
-            shown.extend(find_buttons(&state).into_iter().zip(places.buttons).map(|(button, area)| Button { area, ..button }));
+            let buttons = find_buttons(&state).into_iter().zip(places.buttons);
+            shown.extend(buttons.map(|(button, area)| Button { area, ..button }));
             lines.push(places.line);
         }
         self.hidden.replace(hidden.try_into().unwrap_or_default());

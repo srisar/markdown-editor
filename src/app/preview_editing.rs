@@ -235,6 +235,16 @@ impl App {
         self.update_status();
     }
 
+    /// Puts the caret where it is in the source. If the preview can't show that, it leaves it.
+    pub(super) fn go_to_selection(&self) {
+        self.set_in_preview(true);
+        self.preview.all.set(false);
+        self.preview.missing.set(None);
+        self.viewer.forget_line_step();
+        self.editor_followed();
+        self.show_preview_caret();
+    }
+
     /// The editor may have scrolled to its caret, which must not move the preview.
     fn editor_followed(&self) {
         self.followed_to.set(self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0));
@@ -252,7 +262,7 @@ impl App {
         {
             return self.viewer.set_caret(Some(caret));
         }
-        if self.stale.get() {
+        if self.stale.get() || self.parsing.get() {
             // The text has changed since, and that version is on its way. Until then the preview
             // keeps the caret where it was.
             return;

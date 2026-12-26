@@ -117,6 +117,8 @@ pub struct FindBar {
     pub current: Cell<Option<usize>>,
     /// Whether the text has changed since the matches were looked up.
     pub stale: Cell<bool>,
+    /// Whether the search began in the preview, so that what is found is selected there too.
+    pub from_preview: Cell<bool>,
     /// Set while the program itself fills in a field.
     filling: Cell<bool>,
     /// The field that gets the keyboard back when the window becomes active again.
@@ -129,8 +131,9 @@ impl FindBar {
         let field = |hint: PCWSTR| unsafe {
             let style = WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
             let class = w!("EDIT");
+            let none = WINDOW_EX_STYLE(0);
             let edit =
-                CreateWindowExW(WINDOW_EX_STYLE(0), class, None, style, 0, 0, 0, 0, Some(owner), None, Some(instance), None)?;
+                CreateWindowExW(none, class, None, style, 0, 0, 0, 0, Some(owner), None, Some(instance), None)?;
             SendMessageW(edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(hint.0 as isize)));
             let _ = SetWindowSubclass(edit, Some(field_procedure), 1, 0);
             Result::Ok(edit)
@@ -144,6 +147,7 @@ impl FindBar {
             matches: RefCell::default(),
             current: Cell::default(),
             stale: Cell::default(),
+            from_preview: Cell::default(),
             filling: Cell::default(),
             back: Cell::default(),
             background: Cell::default(),

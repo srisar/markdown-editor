@@ -474,6 +474,7 @@ impl App {
     }
 
     fn show_settings(&self) {
+        let field = self.find.focused();
         let shown = viewer::font_families().and_then(|families| {
             let settings = self.settings.borrow().clone();
             let defaults = [EDITOR_FONT, SANS, self.mono];
@@ -481,7 +482,10 @@ impl App {
                 self.apply_settings(settings);
             })
         });
-        self.focus_document();
+        match field {
+            Some(field) => self.find.focus(field),
+            None => self.focus_document(),
+        }
         match shown {
             Ok(()) => self.save_settings(),
             Err(error) => self.notify(&format!("Can't show the settings: {error}")),
@@ -1376,7 +1380,9 @@ impl App {
             self.viewer_leads.set(false);
             self.sync_viewer();
         }
-        self.focus_document();
+        if self.find.focused().is_none() {
+            self.focus_document();
+        }
         self.update_status();
     }
 
@@ -1766,7 +1772,10 @@ impl App {
     fn notified(&self, notification: &Notification) {
         match notification.header.code {
             SCN_STYLENEEDED => self.sci.style_to(notification.position as usize),
-            SCN_FOCUSIN => self.leave_preview(),
+            SCN_FOCUSIN => {
+                self.find.from_preview.set(false);
+                self.leave_preview();
+            }
             SCN_MODIFIED => {
                 self.viewer_leads.set(self.in_preview());
                 self.text_changed();

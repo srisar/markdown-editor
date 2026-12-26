@@ -859,8 +859,8 @@ fn text_of(source: &str, block: &Block, rich: &Rich, is_heading: bool) -> Option
     let blank = [' ', '\t'];
     let line_end = |at: usize| source[at..].find(['\r', '\n']).map_or(source.len(), |end| at + end);
     let skip = |at: usize| at + source[at..].len() - source[at..].trim_start_matches(blank).len();
-    let start = skip(block.src.start);
     source.get(block.src.clone())?;
+    let start = skip(block.src.start);
     // Trailing spaces are not always part of the block.
     let last = source[start..block.src.end.max(start)].trim_end_matches(['\r', '\n']).len() + start;
     let pieces_end = rich.pieces.last().map_or(0, |piece| block.src.start + piece.src.end);
