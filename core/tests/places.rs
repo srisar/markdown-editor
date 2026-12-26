@@ -228,3 +228,16 @@ fn places_of_code_hold_for_any_document() {
     }
     assert!(editable > 5000, "{editable}");
 }
+
+#[test]
+fn the_caret_does_not_split_code() {
+    for source in ["- ```\n  a\n¦\n  b\n  ```\n\nc\n", "- ```\n¦\n", "- ```\n  a\n¦\n", "> - ```\n>   a\n>¦\n>   ```\n", "[^1]: ```\n    a\n¦\n    ```\n"] {
+        let at = source.find('¦').unwrap();
+        let source = source.replace('¦', "");
+        let blocks = parse_open(&source, Syntax::default(), open_place(&source, at)).blocks;
+        assert_eq!(blocks, parse(&source).blocks, "{source:?}");
+    }
+    // Below the code it is a new paragraph.
+    let source = "- ```\n  a\n  ```\n\n\n\n";
+    assert_eq!(parse_open(source, Syntax::default(), open_place(source, 17)).blocks.len(), 2);
+}

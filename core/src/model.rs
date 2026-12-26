@@ -307,7 +307,10 @@ pub fn parse_open(source: &str, syntax: Syntax, open: Option<usize>) -> Document
     let len = PLACEHOLDER.len_utf8();
     let moved = |at: usize| if at > open { (at - len).max(open) } else { at };
     let mut is_shown = false;
-    for block in doc.blocks.iter_mut().rev() {
+    let mut after_code = false;
+    for index in (0..doc.blocks.len()).rev() {
+        let is_after_code = index > 0 && matches!(doc.blocks[index - 1].kind, Kind::Code { .. });
+        let block = &mut doc.blocks[index];
         if block.src.end <= open {
             break;
         }
@@ -320,9 +323,29 @@ pub fn parse_open(source: &str, syntax: Syntax, open: Option<usize>) -> Document
             break;
         };
         is_shown = rich.without(PLACEHOLDER, |at| moved(at + src.start) - block.src.start);
+        after_code = is_after_code;
     }
     // Inside code, for example, an empty line is just that.
-    if is_shown { doc } else { parse_with(source, syntax) }
+    if !is_shown {
+        return parse_with(source, syntax);
+    }
+    // A list goes on after an empty line but not after a letter there, and the code in it with it.
+    if after_code {
+        let whole = parse_with(source, syntax);
+        if has_line_of_code(&whole.blocks, source, open) {
+            return whole;
+        }
+    }
+    doc
+}
+
+/// Whether the line with a byte of the source is one of code.
+fn has_line_of_code(blocks: &[Block], source: &str, byte: usize) -> bool {
+    let Some((index, _)) = block_at(blocks, byte) else { return false };
+    let Kind::Code { lines: Some(lines), .. } = &blocks[index].kind else { return false };
+    let start = source[..byte].rfind(['\n', '\r']).map_or(0, |at| at + 1);
+    let end = source[byte..].find(['\n', '\r']).map_or(source.len(), |at| at + byte);
+    lines.iter().any(|line| (start..=end).contains(&(blocks[index].src.start + line.at)))
 }
 
 impl Rich {

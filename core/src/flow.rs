@@ -29,12 +29,20 @@ pub struct Page<'a> {
 const BLANK: [char; 2] = [' ', '\t'];
 
 /// The same width, but only with the marks that each line needs.
-fn blank_out(lead: &str) -> String {
-    lead.chars().map(|c| if matches!(c, '>' | '\t') { c } else { ' ' }).collect()
+pub(crate) fn blank_out(lead: &str) -> String {
+    let mut out = String::new();
+    for c in lead.chars() {
+        if out.ends_with('>') && !matches!(c, '>' | ' ' | '\t') {
+            // The space after the mark of a quote is a part of it. For `>-` there has to be one more.
+            out.push(' ');
+        }
+        out.push(if matches!(c, '>' | '\t') { c } else { ' ' });
+    }
+    out
 }
 
 /// How long the marks of quotes are at the start of a line.
-fn quote_len(lead: &str) -> usize {
+pub(crate) fn quote_len(lead: &str) -> usize {
     lead.rfind('>').map_or(0, |at| at + 1 + lead[at + 1..].starts_with(' ') as usize)
 }
 
@@ -80,7 +88,7 @@ fn meet(target: &Target, left: (&str, &str), right: (&str, &str)) -> (String, St
 }
 
 impl<'a> Page<'a> {
-    fn target(&self, block: usize) -> Option<Target<'a>> {
+    pub(crate) fn target(&self, block: usize) -> Option<Target<'a>> {
         let block = self.blocks.get(block)?;
         if matches!(block.kind, Kind::Table { .. }) {
             return None;
@@ -133,7 +141,7 @@ impl<'a> Page<'a> {
     }
 
     /// Where the last line of a block ends.
-    fn end(&self, block: usize) -> usize {
+    pub(crate) fn end(&self, block: usize) -> usize {
         let src = &self.blocks[block].src;
         let mut end = src.start + self.source[src.clone()].trim_end_matches(['\n', '\r']).len();
         if let Some(target) = self.target(block) {
@@ -211,14 +219,14 @@ impl<'a> Page<'a> {
             let is_note = matches!(container, Container::Item { marker: Some(Marker::Footnote(_)) });
             if is_note && !level.is_empty() && level.end <= end {
                 out += &blank_out(&self.source[at..level.start]);
-                out += "    ";
+                out += if out.ends_with('>') { "     " } else { "    " };
                 at = level.end;
             }
         }
         out + &blank_out(&self.source[at..end.max(at)])
     }
 
-    fn lead_of(&self, block: usize) -> String {
+    pub(crate) fn lead_of(&self, block: usize) -> String {
         let mut lead = self.lead(block, self.blocks[block].containers.len());
         if !matches!(self.blocks[block].containers.last(), Some(Container::Item { .. })) {
             // Text can start with a few spaces that mean nothing.
@@ -243,7 +251,7 @@ impl<'a> Page<'a> {
     }
 
     /// Where to start and what to put there so that a block is apart from the line above.
-    fn apart(&self, at: usize, lead: &str) -> (usize, String) {
+    pub(crate) fn apart(&self, at: usize, lead: &str) -> (usize, String) {
         if !self.touches_above(at) {
             return (at, String::new());
         }
@@ -251,8 +259,13 @@ impl<'a> Page<'a> {
     }
 
     /// Whether there is text on the line after the one that ends at `end`.
-    fn touches_below(&self, end: usize) -> bool {
-        self.next_line(end).is_some_and(|start| !is_empty_line(&self.source[start..self.line_end(start)]))
+    pub(crate) fn touches_below(&self, end: usize) -> bool {
+        self.next_line(end).is_some_and(|start| {
+            let line = &self.source[start..self.line_end(start)];
+            // Far to the right, the mark of a quote is just a letter.
+            let is_far = line.starts_with('\t') || line.starts_with("    ");
+            !is_empty_line(line) || (is_far && !line.trim_matches(BLANK).is_empty())
+        })
     }
 
     /// The level of the list that a block is in, if that is the innermost thing.

@@ -1,4 +1,5 @@
 //! The cells of a table, and what fits in them.
+use crate::listing;
 use crate::model::{Block, Kind, Syntax, block_at};
 use crate::typing::Target;
 
@@ -15,6 +16,9 @@ pub struct Place {
 /// Finds the text or cell that holds a byte of the source.
 pub fn find(source: &str, blocks: &[Block], byte: usize, syntax: Syntax) -> Option<Place> {
     let (mut block, _) = block_at(blocks, byte)?;
+    if let Some(at) = listing::find(source, blocks, block, byte) {
+        return Some(Place { block: at.block, row: 0, column: 0, offset: at.offset });
+    }
     // Marks at the start of a line are before the block that they are for.
     if byte >= blocks[block].src.end || blocks[block].src.start > byte || !is_text(&blocks[block]) {
         let next = blocks.get(block + 1).filter(|next| {
