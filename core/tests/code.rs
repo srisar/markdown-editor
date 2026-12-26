@@ -53,3 +53,15 @@ fn every_language_offered_is_known() {
     }
     assert!(!is_known("nonsense"));
 }
+
+#[test]
+fn languages_have_names() {
+    assert_eq!(language_name("cpp"), Some("C++"));
+    assert_eq!(language_name("Rust"), Some("Rust"));
+    assert_eq!(language_name("js"), Some("JavaScript"));
+    assert_eq!((language_name("mermaid"), language_name("")), (None, None));
+    for (short, tag) in SHORT_NAMES {
+        assert!(LANGUAGES.iter().any(|language| language.1 == tag), "{tag}");
+        assert!(LANGUAGES.iter().all(|language| language.1 != short), "{short}");
+    }
+}

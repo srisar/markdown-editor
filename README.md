@@ -18,7 +18,7 @@ empty document, starts a new paragraph. The toolbar and the Edit and Insert menu
 | Esc | Leaves the text, so that the arrow keys scroll |
 
 Markdown that is typed works: `# `, `- `, `1. `, `> ` and `[ ] ` at the start of a paragraph, and `**bold**`. Anything
-else is kept as the letters that were typed. Code blocks and HTML are changed in the editor.
+else is kept as the letters that were typed. HTML and front matter are changed in the editor.
 
 Text that is copied from the preview keeps its look when it is pasted there, and is plain text for other programs.
 Comments and the addresses of links that are elsewhere in the document stay when the paragraphs around them are joined.
@@ -35,6 +35,20 @@ shows as well.
 | Shift+Enter | A line break in the cell |
 | Ctrl+Enter | Adds a row below |
 | Alt+arrows | Moves the row or column |
+
+### Code blocks
+
+Type three backticks, a language if you like, and Enter. The bar above the block changes the language and copies the
+code. Everything that is typed or pasted in code stays as it is. Code that is only marked by four spaces is changed in
+the editor.
+
+| Key | Does |
+| --- | --- |
+| Enter | A new line, indented like the one above |
+| Tab, Shift+Tab | Adds or removes an indent, for all selected lines |
+| Ctrl+Enter, or Down at the end | A paragraph below the block |
+| Backspace in an empty block | Removes the block |
+| Ctrl+A | Selects the code; pressed again, the whole document |
 
 ## Build
 
@@ -72,11 +86,12 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 - `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus.
   `src/clipboard.rs`: copying and pasting.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
-  `src/settings_window.rs`. `src/font_picker.rs`: the searchable list of fonts.
+  `src/settings_window.rs`. `src/picker.rs`: the searchable list of fonts and languages.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.
 - Typing in the preview: `core/src/typing.rs` has the rules within a text, `core/src/flow.rs` those between paragraphs,
-  and `core/src/cells.rs` and `core/src/table.rs` those of tables. `src/viewer/editing.rs` has the caret and the bar,
-  `src/app/preview_editing.rs` and `src/app/table_editing.rs` the keys and commands.
+  `core/src/cells.rs` and `core/src/table.rs` those of tables, and `core/src/listing.rs` those of code.
+  `src/viewer/editing.rs` has the caret and `src/viewer/bar.rs` the bar. The keys and commands are in
+  `src/app/preview_editing.rs`, `src/app/table_editing.rs` and `src/app/code_editing.rs`.
 - `vendor/`: Scintilla's source code.
 
 Settings are kept in `%APPDATA%\Markdown Editor\settings.txt`; set `MARKDOWN_EDITOR_CONFIG` to use another folder.

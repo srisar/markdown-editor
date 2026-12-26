@@ -34,6 +34,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
+mod code_editing;
 mod preview_editing;
 mod table_editing;
 
@@ -46,7 +47,7 @@ use crate::sci::*;
 use crate::settings_window;
 use crate::theme::{self, DARK, LIGHT, Theme, bgr};
 use crate::viewer::{
-    self, Viewer, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TABLE, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
+    self, Viewer, WM_VIEWER_BUTTON, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
 };
 
 const NAME: &str = "Markdown Editor";
@@ -982,7 +983,7 @@ impl App {
             if path.is_file() && self.may_discard() {
                 self.load(path);
             }
-        } else if self.view() == View::Preview && !self.in_preview() {
+        } else if self.in_code() || (self.view() == View::Preview && !self.in_preview()) {
             self.notify("Click where the picture should go, then drop it again");
         } else if !pictures.is_empty()
             && let Some(base) = self.picture_base()
@@ -1654,6 +1655,11 @@ impl App {
         if in_viewer && self.in_table() {
             menu.separator();
             self.add_table_items(&mut menu);
+        } else if in_viewer && self.in_code() {
+            menu.separator();
+            menu.item(cmd::CODE_LANGUAGE, "Language…", true, false);
+            menu.item(cmd::CODE_COPY, "Copy all of the code", true, false);
+            menu.item(cmd::CODE_BLOCK, "Turn into text\tCtrl+Shift+E", true, false);
         } else if !in_viewer || self.in_preview() {
             menu.separator();
             self.add_blocks(&mut menu, true)?;
@@ -2062,7 +2068,8 @@ impl App {
             WM_VIEWER_LINK => self.follow_link(&unsafe { Box::from_raw(lparam.0 as *mut String) }),
             WM_VIEWER_PRESSING => self.prepare_press(),
             WM_VIEWER_PRESSED => self.preview_pressed(wparam.0),
-            WM_VIEWER_TABLE => self.table_button(wparam.0, lparam),
+            WM_VIEWER_BUTTON if self.in_code() => self.code_button(wparam.0),
+            WM_VIEWER_BUTTON => self.table_button(wparam.0),
             WM_VIEWER_TYPED => self.typed_in_preview(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
             WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard() as isize)),

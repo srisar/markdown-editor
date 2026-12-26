@@ -1,47 +1,38 @@
-//! The caret in the text and the tables, and the bar above a table.
+//! The caret in the text, the tables and the code.
 //!
 //! The text itself is changed elsewhere: this shows where typing goes and reports clicks.
+use super::bar::{BAR_HEIGHT, has_bar};
 use super::*;
+use mdcore::listing::is_code;
 
 /// Sent to the owner after a click or a selection; `wparam` is one of `PRESSED_…`.
 pub const WM_VIEWER_PRESSED: u32 = WM_APP + 13;
 /// On something that can't be edited.
 pub const PRESSED_OTHER: usize = 0;
-/// On text, or in a cell of a table.
+/// On text or code, or in a cell of a table.
 pub const PRESSED_TEXT: usize = 1;
 /// Below the last block, or in an empty document.
 pub const PRESSED_BELOW: usize = 2;
 /// Sent to the owner before a click is handled, so that it can bring the preview up to date.
 pub const WM_VIEWER_PRESSING: u32 = WM_APP + 16;
-/// Sent to the owner for a button of the table bar: `wparam` is its number in `BUTTONS`, and
-/// `lparam` the place for a menu below it, in window coordinates.
-pub const WM_VIEWER_TABLE: u32 = WM_APP + 14;
-
 /// Sent to the owner for each character typed in the preview; `wparam` is a UTF-16 unit.
 pub const WM_VIEWER_TYPED: u32 = WM_APP + 15;
 
-pub const BAR_MORE: usize = 3;
-pub const BAR_DELETE: usize = 4;
-/// Icons from Windows' icon font, and widths. "More actions" has text as well.
-const BUTTONS: [(&str, f32); 5] =
-    [("\u{E8E4}", 30.0), ("\u{E8E3}", 30.0), ("\u{E8E2}", 30.0), ("\u{E712}", 118.0), ("\u{E74D}", 30.0)];
-const BAR_HEIGHT: f32 = 32.0;
-/// Room between the bar and the table.
-const BAR_GAP: f32 = 4.0;
-pub(super) const BAR_ROOM: f32 = BAR_HEIGHT + BAR_GAP;
 pub(super) const BLINK: usize = 2;
+/// How much code to show beside the caret after scrolling sideways.
+const CARET_ROOM: f32 = 48.0;
 
 pub(super) struct Editing {
     pub block: usize,
     pub run: usize,
     /// Spaces after the text, which markdown leaves out but typing needs.
     pub spaces: usize,
-    column: usize,
+    pub column: usize,
     visible: bool,
     /// Where the caret started when moving up and down.
     goal: Option<f32>,
     /// The button of the bar under the mouse.
-    hot: Option<usize>,
+    pub hot: Option<usize>,
 }
 
 /// Where the caret and the other end of the selection are: in a cell, or in other text, which only
@@ -63,12 +54,39 @@ impl Caret {
     }
 }
 
-/// The text of a paragraph or heading that can be edited, or of a cell. HTML can't.
-pub fn text_at(block: &Block, row: usize, column: usize) -> Option<&Rich> {
-    match &block.kind {
-        Kind::Table { rows, .. } => Some(&rows.get(row)?.get(column)?.rich),
-        _ => text_of(block),
+/// Text that the caret can go through.
+#[derive(Clone, Copy)]
+pub struct Editable<'a> {
+    pub text: &'a str,
+    /// Not for code, where every letter is one in the source.
+    rich: Option<&'a Rich>,
+}
+
+impl Editable<'_> {
+    /// Moves out of the middle of something that counts as one letter.
+    pub fn snap(&self, offset: usize, forward: bool) -> usize {
+        self.rich.map_or(offset, |rich| rich.snap(offset, forward))
     }
+}
+
+/// The text of a paragraph, heading or code block that can be edited, or of a cell. HTML can't.
+pub fn text_at(block: &Block, row: usize, column: usize) -> Option<Editable<'_>> {
+    let rich = match &block.kind {
+        Kind::Table { rows, .. } => &rows.get(row)?.get(column)?.rich,
+        Kind::Code { text, .. } if is_code(block) => return Some(Editable { text, rich: None }),
+        _ => text_of(block)?,
+    };
+    Some(Editable { text: &rich.text, rich: Some(rich) })
+}
+
+/// Whether a selection can go from one block to another: text outside of tables, or parts of the same
+/// code. A block is joined with itself unless it is a table.
+pub fn joined(doc: &Document, a: usize, b: usize) -> bool {
+    if is_code(&doc.blocks[a]) {
+        let is_part = |block: usize| matches!(doc.blocks[block].kind, Kind::Code { first: false, .. });
+        return (a.min(b) + 1..=a.max(b)).all(is_part);
+    }
+    text_of(&doc.blocks[a]).is_some() && text_of(&doc.blocks[b]).is_some()
 }
 
 /// The text of a paragraph or heading that can be edited.
@@ -82,7 +100,7 @@ pub fn text_of(block: &Block) -> Option<&Rich> {
 }
 
 /// The text of a run, with its row and column.
-fn run_of(doc: &Document, block: usize, run: usize) -> Option<(&Rich, usize, usize)> {
+fn run_of(doc: &Document, block: usize, run: usize) -> Option<(Editable<'_>, usize, usize)> {
     let block = doc.blocks.get(block)?;
     let (row, column) = match &block.kind {
         Kind::Table { align, .. } => (run / align.len().max(1), run % align.len().max(1)),
@@ -100,7 +118,7 @@ fn bytes_of(text: &str, units: usize) -> usize {
     byte_offset(text, units) + units.saturating_sub(text.encode_utf16().count())
 }
 
-fn holds(area: &D2D_RECT_F, x: f32, y: f32) -> bool {
+pub(super) fn holds(area: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= area.left && x < area.right && y >= area.top && y < area.bottom
 }
 
@@ -139,7 +157,8 @@ impl State {
         }
         self.cell_at(x, y).or_else(|| {
             let (pos, _) = self.locate(x, y)?;
-            text_of(&self.doc.blocks[pos.block]).map(|_| (pos.block, 0))
+            let block = &self.doc.blocks[pos.block];
+            (text_of(block).is_some() || is_code(block)).then_some((pos.block, 0))
         })
     }
 
@@ -184,7 +203,7 @@ impl State {
     }
 
     /// The top of a block in the view. Only for blocks that are on screen or just above.
-    fn top_of(&mut self, block: usize) -> Option<f32> {
+    pub(super) fn top_of(&mut self, block: usize) -> Option<f32> {
         let mut top = -self.offset;
         if block < self.anchor {
             for index in block..self.anchor {
@@ -201,8 +220,31 @@ impl State {
         Some(top)
     }
 
+    /// The part of the page that code is shown in, if its lines aren't wrapped.
+    fn clip_of(&self, block: usize) -> Option<D2D_RECT_F> {
+        self.entries[block].laid.as_ref()?.clip
+    }
+
+    /// Scrolls code sideways if the caret is out of view.
+    fn reveal_across(&mut self) {
+        let pos = self.selection.1;
+        let Some((x, ..)) = self.caret_area(pos) else { return };
+        let Some(clip) = self.clip_of(pos.block) else { return };
+        let (at, view, across) = (x - clip.left, clip.right - clip.left, self.across_of(pos.block));
+        let room = CARET_ROOM.min(view / 3.0);
+        let to = if at < across {
+            (at - room).max(0.0)
+        } else if at + 2.0 > across + view {
+            at + room - view
+        } else {
+            return;
+        };
+        self.across.insert(self.listing(pos.block), to);
+    }
+
     /// Scrolls just enough to show the caret.
     fn reveal(&mut self) {
+        self.reveal_across();
         let Some(Editing { block, .. }) = self.editing else { return };
         let Some((_, y, height)) = self.caret_area(self.selection.1) else { return };
         if block + 50 < self.anchor || self.top_of(block).is_none() {
@@ -210,9 +252,8 @@ impl State {
             return self.settle();
         }
         let top = self.top_of(block).unwrap_or(0.0) + y;
-        // The bar of a table can cover the top of the view.
-        let is_table = matches!(self.doc.blocks[block].kind, Kind::Table { .. });
-        let (above, below) = (if is_table { BAR_HEIGHT + 12.0 } else { 12.0 }, self.height - 16.0);
+        // The bar can cover the top of the view.
+        let (above, below) = (if has_bar(&self.doc.blocks[block]) { BAR_HEIGHT + 12.0 } else { 12.0 }, self.height - 16.0);
         let first = self.entries[0].laid.as_ref().and_then(|laid| laid.runs.first()).map_or(0.0, |run| run.y);
         if top < above && block == 0 && y < first + height {
             // The first line: show the margin above it too.
@@ -224,48 +265,17 @@ impl State {
         } else {
             return;
         }
+        // Whole pixels, so that there is no line between the parts of long code.
+        let pixel = 96.0 / self.gfx.dpi;
+        self.offset = (self.offset / pixel).round() * pixel;
         self.settle();
-    }
-
-    /// The buttons of the table bar in the view, and the whole bar.
-    fn bar(&mut self) -> Option<(D2D_RECT_F, [D2D_RECT_F; BUTTONS.len()])> {
-        let block = self.editing.as_ref()?.block;
-        let top = self.top_of(block)?;
-        let left = self.column_x();
-        let cells = &self.entries[block].laid.as_ref()?.cells;
-        let (first, last) = (cells.first()?, cells.last()?);
-        if top + last.bottom < BAR_HEIGHT || top + first.top > self.height {
-            return None;
-        }
-        let y = (top + first.top - BAR_HEIGHT - BAR_GAP).max(0.0);
-        let least: f32 = BUTTONS.iter().map(|(_, width)| width).sum::<f32>() + 16.0;
-        let width = (last.right - first.left).max(least);
-        let bar = rect(left + first.left, y, width, BAR_HEIGHT);
-        let mut x = bar.left + 3.0;
-        let mut areas = [bar; BUTTONS.len()];
-        for (index, (_, width)) in BUTTONS.iter().enumerate() {
-            if index == BAR_MORE {
-                x = bar.right - 3.0 - BUTTONS[BAR_MORE..].iter().map(|(_, width)| width).sum::<f32>();
-            }
-            areas[index] = rect(x, y + 3.0, *width, BAR_HEIGHT - 6.0);
-            x += width;
-        }
-        Some((bar, areas))
-    }
-
-    pub(super) fn button_at(&mut self, x: f32, y: f32) -> Option<(usize, D2D_RECT_F)> {
-        let (_, areas) = self.bar()?;
-        areas.into_iter().enumerate().find(|(_, area)| holds(area, x, y))
-    }
-
-    pub(super) fn on_bar(&mut self, x: f32, y: f32) -> bool {
-        self.bar().is_some_and(|(bar, _)| holds(&bar, x, y))
     }
 
     /// Draws the border of the cell with the caret, the caret, and the bar.
     pub(super) fn draw_editing(&mut self, target: &ID2D1HwndRenderTarget) -> Result<()> {
-        let Some(Editing { block, run, column, visible, hot, .. }) = self.editing else { return Ok(()) };
-        let Some(top) = self.top_of(block) else { return Ok(()) };
+        let Some(Editing { block, run, visible, hot, .. }) = self.editing else { return Ok(()) };
+        // The bar can be in view when the caret isn't, above long code.
+        let Some(top) = self.top_of(block) else { return self.draw_bar(target, hot) };
         let left = self.column_x();
         self.measure(block);
         let theme = self.gfx.theme;
@@ -287,63 +297,14 @@ impl State {
         if visible
             && focused(self.hwnd)
             && let Some((x, y, height)) = self.caret_area(self.selection.1)
+            && let x = x - self.across_of(block)
+            && self.clip_of(block).is_none_or(|clip| x > clip.left - 2.0 && x < clip.right + 2.0)
         {
             let pixel = 96.0 / self.gfx.dpi;
             let x = ((left + x) / pixel).round() * pixel;
             fill(self, rect(x, top + y + 1.0, (1.5 / pixel).round() * pixel, height - 2.0), theme.text);
         }
-
-        let Some((bar, areas)) = self.bar() else { return Ok(()) };
-        // It covers part of the text above the table, so it has to look like it floats.
-        let shape = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left: bar.left + 0.5, top: bar.top + 0.5, right: bar.right - 0.5, bottom: bar.bottom - 0.5 },
-            radiusX: 5.0,
-            radiusY: 5.0,
-        };
-        if let (Some(back), Some(border)) = (self.gfx.brush(theme.bar), self.gfx.brush(theme.border)) {
-            unsafe {
-                target.FillRoundedRectangle(&shape, &back);
-                target.DrawRoundedRectangle(&shape, &border, 1.0, None);
-            }
-        }
-        let align = match &self.doc.blocks[block].kind {
-            Kind::Table { align, .. } => align.get(column).copied().unwrap_or(Align::Left),
-            _ => Align::Left,
-        };
-        for (index, (icon, _)) in BUTTONS.iter().enumerate() {
-            let area = &areas[index];
-            let back = if hot == Some(index) {
-                Some(theme.hover)
-            } else {
-                (index == align as usize).then_some(theme.pressed)
-            };
-            if let Some(brush) = back.and_then(|colour| self.gfx.brush(colour)) {
-                let shape = D2D1_ROUNDED_RECT { rect: *area, radiusX: 4.0, radiusY: 4.0 };
-                unsafe { target.FillRoundedRectangle(&shape, &brush) };
-            }
-            let mut x = area.left + 7.0;
-            if index == BAR_MORE {
-                let format = self.gfx.interface(w!("Segoe UI"), 13.0)?;
-                x += self.write(target, "More actions", &format, x, area)? + 6.0;
-            }
-            let format = self.gfx.interface(self.gfx.icon_font, 15.0)?;
-            self.write(target, icon, &format, x, area)?;
-        }
-        Ok(())
-    }
-
-    /// Writes a word of the interface in the middle of `area`'s height. Returns its width.
-    fn write(
-        &self, target: &ID2D1HwndRenderTarget, text: &str, format: &IDWriteTextFormat, x: f32, area: &D2D_RECT_F,
-    ) -> Result<f32> {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let layout = unsafe { self.gfx.dwrite.CreateTextLayout(&units, format, 400.0, 100.0)? };
-        let size = metrics(&layout);
-        if let Some(brush) = self.gfx.brush(self.gfx.theme.text) {
-            let origin = Vector2 { x, y: (area.top + area.bottom - size.height) / 2.0 };
-            unsafe { target.DrawTextLayout(origin, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE) };
-        }
-        Ok(size.width)
+        self.draw_bar(target, hot)
     }
 
     /// The caret or selection, if all of it can be edited: it is in one cell, or both ends are in
@@ -351,29 +312,22 @@ impl State {
     fn caret(&self) -> Option<Caret> {
         let (anchor, caret) = self.selection;
         if (anchor.block, anchor.run) != (caret.block, caret.run) {
-            text_of(self.doc.blocks.get(anchor.block)?)?;
-            text_of(self.doc.blocks.get(caret.block)?)?;
+            let count = self.doc.blocks.len();
+            let is_joined = anchor.block.max(caret.block) < count && joined(&self.doc, anchor.block, caret.block);
+            if anchor.block == caret.block || !is_joined {
+                return None;
+            }
         }
-        let (rich, row, column) = run_of(&self.doc, caret.block, caret.run)?;
+        let (text, row, column) = run_of(&self.doc, caret.block, caret.run)?;
         let (first, ..) = run_of(&self.doc, anchor.block, anchor.run)?;
         Some(Caret {
             from: anchor.block,
             block: caret.block,
             row,
             column,
-            anchor: bytes_of(&first.text, anchor.offset),
-            caret: bytes_of(&rich.text, caret.offset),
+            anchor: bytes_of(first.text, anchor.offset),
+            caret: bytes_of(text.text, caret.offset),
         })
-    }
-}
-
-impl Gfx {
-    fn interface(&self, font: PCWSTR, size: f32) -> Result<IDWriteTextFormat> {
-        unsafe {
-            self.dwrite.CreateTextFormat(
-                font, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""),
-            )
-        }
     }
 }
 
@@ -396,22 +350,29 @@ impl Viewer {
 
     /// Shows the caret, or stops editing.
     pub fn set_caret(&self, caret: Option<Caret>) {
-        let goal = self.state.borrow_mut().editing.as_mut().and_then(|editing| editing.goal.take());
+        let goal = self.state.borrow().editing.as_ref().and_then(|editing| editing.goal);
         self.show_caret(caret, goal);
+    }
+
+    /// The caret moved by itself or something was typed: moving up and down starts from the new place.
+    pub fn forget_line_step(&self) {
+        if let Some(editing) = &mut self.state.borrow_mut().editing {
+            editing.goal = None;
+        }
     }
 
     fn show_caret(&self, caret: Option<Caret>, goal: Option<f32>) {
         let caret = caret.and_then(|caret| {
             let state = self.state.borrow();
             let block = state.doc.blocks.get(caret.block)?;
-            let text = &text_at(block, caret.row, caret.column)?.text;
+            let text = text_at(block, caret.row, caret.column)?.text;
             let columns = if let Kind::Table { align, .. } = &block.kind { align.len() } else { 0 };
             let run = caret.row * columns + caret.column;
             let at = Pos { block: caret.block, run, offset: units_of(text, caret.caret) };
             let anchor = if caret.from == caret.block {
                 Pos { offset: units_of(text, caret.anchor), ..at }
             } else {
-                let text = &text_of(state.doc.blocks.get(caret.from)?)?.text;
+                let text = text_at(state.doc.blocks.get(caret.from)?, 0, 0)?.text;
                 Pos { block: caret.from, run: 0, offset: units_of(text, caret.anchor.min(text.len())) }
             };
             let most = if caret.from == caret.block { caret.anchor.max(caret.caret) } else { caret.caret };
@@ -480,37 +441,10 @@ impl Viewer {
         });
     }
 
-    /// Notes which button of the bar the mouse is over.
-    pub(super) fn hover(&self, x: f32, y: f32) {
-        let changed = {
-            let mut state = self.state.borrow_mut();
-            let hot = state.button_at(x, y).map(|(index, _)| index);
-            match &mut state.editing {
-                Some(editing) if editing.hot != hot => {
-                    editing.hot = hot;
-                    true
-                }
-                _ => false,
-            }
-        };
-        if changed {
-            self.update(|_| ());
-        }
-    }
-
     /// To be called before a click is matched with what is shown.
     pub(super) fn about_to_press(&self) {
         unsafe {
             SendMessageW(self.owner, WM_VIEWER_PRESSING, None, None);
-        }
-    }
-
-    pub(super) fn button_pressed(&self, index: usize, area: D2D_RECT_F) {
-        let scale = self.state.borrow().gfx.dpi / 96.0;
-        let (x, y) = ((area.left * scale) as i32, (area.bottom * scale) as i32);
-        let place = LPARAM((y << 16 | x & 0xFFFF) as isize);
-        unsafe {
-            let _ = PostMessageW(Some(self.owner), WM_VIEWER_TABLE, WPARAM(index), place);
         }
     }
 
@@ -524,28 +458,18 @@ impl Viewer {
     pub fn step(&self, forward: bool, by_word: bool) -> Option<usize> {
         let state = self.state.borrow();
         let caret = state.caret()?;
-        let (rich, ..) = run_of(&state.doc, caret.block, state.selection.1.run)?;
-        let text = &rich.text;
+        let (editable, ..) = run_of(&state.doc, caret.block, state.selection.1.run)?;
+        let text = editable.text;
         if caret.caret > text.len() || (forward && caret.caret == text.len()) {
             // Among the spaces after the text.
             let spaces = state.editing.as_ref().map_or(0, |editing| editing.spaces);
             let to = if forward { caret.caret + 1 } else { caret.caret - 1 };
-            return (to <= text.len() + spaces).then_some(to).map(|to| rich.snap(to, forward));
+            return (to <= text.len() + spaces).then_some(to).map(|to| editable.snap(to, forward));
         }
         if by_word {
-            let is_word = |c: char| c.is_alphanumeric() || c == '_';
-            return if forward {
-                let rest = &text[caret.caret..];
-                let skip = |rest: &str| rest.trim_start_matches(char::is_whitespace).len();
-                let word = rest.trim_start_matches(is_word);
-                let word = if word.len() == rest.len() { rest.trim_start_matches(|c| !is_word(c)) } else { word };
-                (!rest.is_empty()).then(|| text.len() - skip(word))
-            } else {
-                let rest = text[..caret.caret].trim_end();
-                let word = rest.trim_end_matches(is_word);
-                let word = if word.len() == rest.len() { rest.trim_end_matches(|c| !is_word(c)) } else { word };
-                (caret.caret > 0).then_some(word.len())
-            };
+            let is_code = editable.rich.is_none();
+            let can_move = forward || caret.caret > 0;
+            return can_move.then(|| word_step(text, caret.caret, forward, is_code));
         }
         // Several characters can make up one letter, such as an emoji with a skin colour.
         let run = state.entries.get(caret.block)?.laid.as_ref()?.runs.get(state.selection.1.run)?;
@@ -566,7 +490,7 @@ impl Viewer {
             }
             start = end;
         }
-        found.map(|units| rich.snap(bytes_of(text, units), forward))
+        found.map(|units| editable.snap(bytes_of(text, units), forward))
     }
 
     /// The place a line below or above the caret: in the same text, the next cell, or the next block
@@ -611,7 +535,7 @@ impl Viewer {
     pub fn line_edge(&self, end: bool) -> Option<usize> {
         let state = self.state.borrow();
         let pos = state.selection.1;
-        let (rich, ..) = run_of(&state.doc, pos.block, pos.run)?;
+        let (editable, ..) = run_of(&state.doc, pos.block, pos.run)?;
         let layout = &state.entries.get(pos.block)?.laid.as_ref()?.runs.get(pos.run)?.layout;
         let mut count = 0;
         let mut lines = vec![DWRITE_LINE_METRICS::default(); metrics(layout).lineCount as usize];
@@ -623,25 +547,19 @@ impl Viewer {
                 // The space where a line wraps is at its end, and going past it is on the next line.
                 let rest = if index == last { 0 } else { line.trailingWhitespaceLength.max(line.newlineLength) };
                 let at = if end { next - rest as usize } else { start };
-                return Some(rich.snap(bytes_of(&rich.text, at), end));
+                return Some(editable.snap(bytes_of(editable.text, at), end));
             }
             start = next;
         }
         None
     }
 
-    /// As `set_caret`, but remembers where moving up and down started.
-    pub fn set_caret_after_line_step(&self, caret: Caret) {
-        let goal = self.state.borrow().editing.as_ref().and_then(|editing| editing.goal);
-        self.show_caret(Some(caret), goal);
-    }
 }
 
-/// The next block above or below that has text to edit.
+/// The next block above or below that has text to edit. A selection (`in_text`) can't go to all of them.
 pub fn neighbour(doc: &Document, block: usize, down: bool, in_text: bool) -> Option<usize> {
     let has_text = |index: &usize| {
-        let block = &doc.blocks[*index];
-        text_of(block).is_some() || (!in_text && text_at(block, 0, 0).is_some())
+        if in_text { joined(doc, block, *index) } else { text_at(&doc.blocks[*index], 0, 0).is_some() }
     };
     if down { (block + 1..doc.blocks.len()).find(has_text) } else { (0..block).rev().find(has_text) }
 }
@@ -654,8 +572,8 @@ impl State {
         let mut hit = DWRITE_HIT_TEST_METRICS::default();
         unsafe { layout.HitTestPoint(x - left, y, &mut trailing, &mut inside, &mut hit).ok()? };
         let offset = hit.textPosition as usize + if trailing.as_bool() { hit.length as usize } else { 0 };
-        let (rich, row, column) = run_of(&self.doc, block, run)?;
-        let caret = bytes_of(&rich.text, offset).min(rich.text.len());
+        let (Editable { text, .. }, row, column) = run_of(&self.doc, block, run)?;
+        let caret = bytes_of(text, offset).min(text.len());
         Some(Caret { from: block, block, row, column, anchor: caret, caret })
     }
 
@@ -668,25 +586,35 @@ impl State {
     fn caret_in_view(&mut self, pos: Pos) -> Option<RECT> {
         let (x, y, height) = self.caret_area(pos)?;
         let top = self.top_of(pos.block)? + y;
-        let left = self.column_x() + x;
+        let left = self.column_x() + x - self.across_of(pos.block);
         let scale = self.gfx.dpi / 96.0;
         let pixels = |at: f32| (at * scale).round() as i32;
         Some(RECT { left: pixels(left), top: pixels(top), right: pixels(left) + 1, bottom: pixels(top + height) })
     }
 }
 
-/// The font that Windows' own icons are in; Windows 10 has it under an older name.
-pub(super) fn icon_font(dwrite: &IDWriteFactory) -> PCWSTR {
-    let mut found = windows::core::BOOL(0);
-    let mut fonts = None;
-    unsafe {
-        if dwrite.GetSystemFontCollection(&mut fonts, false).is_ok()
-            && let Some(fonts) = fonts
-        {
-            let _ = fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut 0, &mut found);
+/// The place a word further in a text, which must not end there. In code, a step stays in its line,
+/// and the line break is a step of its own.
+fn word_step(text: &str, at: usize, forward: bool, is_code: bool) -> usize {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if forward {
+        let end = text[at..].find('\n').filter(|_| is_code).map_or(text.len(), |len| at + len);
+        if at == end {
+            return end + 1;
         }
+        let rest = &text[at..end];
+        let word = rest.trim_start_matches(is_word);
+        let word = if word.len() == rest.len() { rest.trim_start_matches(|c| !is_word(c)) } else { word };
+        return end - word.trim_start().len();
     }
-    if found.as_bool() { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
+    let start = text[..at].rfind('\n').filter(|_| is_code).map_or(0, |line| line + 1);
+    if at == start {
+        return at - 1;
+    }
+    let rest = text[start..at].trim_end();
+    let word = rest.trim_end_matches(is_word);
+    let word = if word.len() == rest.len() { rest.trim_end_matches(|c| !is_word(c)) } else { word };
+    start + word.len()
 }
 
 #[cfg(test)]
@@ -699,5 +627,15 @@ mod tests {
         for (byte, units) in [(0, 0), (1, 1), (3, 2), (7, 4), (8, 5), (9, 6), (11, 8)] {
             assert_eq!((units_of(text, byte), bytes_of(text, units)), (units, byte));
         }
+    }
+
+    #[test]
+    fn words_in_code_end_with_the_line() {
+        let code = "foo()\n    bar  \nend";
+        for (at, back, on) in [(10, 6, 15), (6, 5, 10), (12, 10, 15), (15, 10, 16), (5, 3, 6), (4, 3, 5), (3, 0, 5)] {
+            assert_eq!((word_step(code, at, false, true), word_step(code, at, true, true)), (back, on), "{at}");
+        }
+        assert_eq!((word_step(code, 19, false, true), word_step(code, 16, true, true)), (16, 19));
+        assert_eq!((word_step("ab  cd", 4, false, false), word_step("ab  cd", 0, true, false)), (0, 4));
     }
 }

@@ -30,10 +30,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, Ref, Result, implement, w};
 use windows_numerics::Vector2;
 
+mod bar;
 mod editing;
+pub use bar::{BAR_DELETE, BAR_LANGUAGE, BAR_MORE, WM_VIEWER_BUTTON};
 pub use editing::{
-    BAR_DELETE, BAR_MORE, Caret, PRESSED_BELOW, PRESSED_TEXT, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TABLE,
-    WM_VIEWER_TYPED, neighbour, text_at, text_of,
+    Caret, PRESSED_BELOW, PRESSED_TEXT, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TYPED, joined, neighbour,
+    text_at, text_of,
 };
 use editing::{BLINK, Editing};
 
@@ -434,8 +436,8 @@ fn range_rects(layout: &IDWriteTextLayout, start: u32, len: u32) -> Vec<DWRITE_H
 
 fn gap(previous: Option<&Block>, block: &Block) -> f32 {
     let Some(previous) = previous else {
-        // The bar of a table goes above it.
-        return if matches!(block.kind, Kind::Table { .. }) { editing::BAR_ROOM } else { TOP };
+        // The bar goes above it.
+        return if bar::has_bar(block) { bar::BAR_ROOM } else { TOP };
     };
     match (&previous.kind, &block.kind) {
         (_, Kind::Code { first: false, .. }) => 0.0,
@@ -654,7 +656,7 @@ impl State {
                 }
                 bottom
             }
-            Kind::Code { lang, text, first, last, line, digits } => {
+            Kind::Code { lang, text, first, last, line, digits, .. } => {
                 let above = if *first { top + CODE_PAD } else { 0.0 };
                 let size = self.gfx.fonts.code_size * self.gfx.zoom;
                 let look = self.gfx.code;
@@ -1448,7 +1450,7 @@ impl Viewer {
                 WINDOW_EX_STYLE(0), w!("MarkdownViewer"), w!(""), style, 0, 0, 0, 0,
                 Some(owner), None, Some(instance), None,
             )?;
-            let icon_font = editing::icon_font(&dwrite);
+            let icon_font = bar::icon_font(&dwrite);
             let state = State {
                 hwnd,
                 gfx: Gfx {
@@ -1851,11 +1853,11 @@ impl Viewer {
                 let (x, y) = self.point(lparam);
                 let extend = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 let button = self.state.borrow_mut().button_at(x, y);
-                if let Some((index, area)) = button {
+                if let Some(index) = button {
                     unsafe {
                         let _ = ReleaseCapture();
                     }
-                    self.button_pressed(index, area);
+                    self.button_pressed(index);
                     return Some(LRESULT(0));
                 }
                 if self.state.borrow_mut().on_bar(x, y) {
@@ -1884,14 +1886,24 @@ impl Viewer {
                         state.selecting = true;
                     }
                 });
-                self.pressed(on);
+                // The scroll bar of a listing doesn't move the caret.
+                if self.state.borrow().dragging.is_none() {
+                    self.pressed(on);
+                }
             }
             WM_LBUTTONDBLCLK => {
                 self.about_to_press();
                 let (x, y) = self.point(lparam);
+                if self.state.borrow_mut().strips().iter().any(|strip| strip.holds(x, y)) {
+                    // Two quick clicks on the scroll bar of a listing.
+                    unsafe {
+                        SendMessageW(hwnd, WM_LBUTTONDOWN, Some(wparam), Some(lparam));
+                    }
+                    return Some(LRESULT(0));
+                }
                 let button = self.state.borrow_mut().button_at(x, y);
-                if let Some((index, area)) = button {
-                    self.button_pressed(index, area);
+                if let Some(index) = button {
+                    self.button_pressed(index);
                     return Some(LRESULT(0));
                 }
                 if self.state.borrow_mut().on_bar(x, y) {

@@ -71,6 +71,8 @@ pub const COLUMN_DELETE: u16 = 192;
 pub const TABLE_COPY: u16 = 193;
 pub const TABLE_TIDY: u16 = 194;
 pub const TABLE_DELETE: u16 = 195;
+pub const CODE_LANGUAGE: u16 = 196;
+pub const CODE_COPY: u16 = 197;
 /// `RECENT + index`.
 pub const RECENT: u16 = 200;
 

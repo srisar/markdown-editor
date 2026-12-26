@@ -11,8 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result};
 
 use crate::dialog::{Content, Dialog, FIELD, Role};
-use crate::font_picker::{self, Fonts};
 use crate::menu::Look;
+use crate::picker::{self, List, Picked};
 
 const WIDTH: i32 = 610;
 const HEIGHT: i32 = 360;
@@ -71,7 +71,7 @@ struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
     apply: &'a dyn Fn(&Settings),
     /// The choices for each font: its default first, then the installed fonts.
-    choices: [Fonts; 3],
+    choices: [List; 3],
     sizes: [Vec<i32>; 3],
     page: Cell<usize>,
     /// What is written for each choice of a language.
@@ -99,7 +99,13 @@ pub fn show(
     let mut sizes = [const { Vec::new() }; 3];
     let choices = defaults.map(|default| {
         let with = |first: String| std::iter::once(first).chain(families.iter().cloned()).collect();
-        Fonts { names: with(format!("Default ({default})")), families: with(default.to_string()) }
+        List {
+            title: "fonts",
+            names: with(format!("Default ({default})")),
+            fonts: with(default.to_string()),
+            words: Vec::new(),
+            can_type: false,
+        }
     });
     for (index, (name, font)) in FONTS.iter().enumerate() {
         let font = font(&mut settings);
@@ -206,7 +212,12 @@ impl SettingsWindow<'_> {
             name => choices.names.iter().position(|other| other.eq_ignore_ascii_case(name)),
         };
         // If the list can't be shown, the font stays as it is.
-        let Ok(Some(picked)) = font_picker::pick(field, &dialog.look, choices, chosen) else { return };
+        let mut area = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(field, &mut area);
+        }
+        let picked = picker::pick(field, area, &dialog.look, choices, chosen);
+        let Ok(Some(Picked::Item(picked))) = picked else { return };
         unsafe {
             let _ = SetWindowTextW(field, &HSTRING::from(&choices.names[picked]));
             let _ = InvalidateRect(Some(field), None, false);

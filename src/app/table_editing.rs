@@ -158,20 +158,17 @@ impl App {
     }
 
     /// A button of the bar above the table was pressed.
-    pub(super) fn table_button(&self, button: usize, place: LPARAM) {
+    pub(super) fn table_button(&self, button: usize) {
         if !self.in_table() {
             return;
         }
         match button {
             BAR_MORE => {
                 self.wait_for_preview();
-                let mut point = POINT { x: place.0 as i16 as i32, y: (place.0 >> 16) as i16 as i32 };
-                unsafe {
-                    let _ = ClientToScreen(self.viewer.hwnd, &mut point);
-                }
+                let Some(place) = self.viewer.button_place(button) else { return };
                 let Ok(mut menu) = Menu::new() else { return };
                 self.add_table_items(&mut menu);
-                if let Some(command) = menu.show(self.hwnd, point.x, point.y, self.theme.get()) {
+                if let Some(command) = menu.show(self.hwnd, place.left, place.bottom, self.theme.get()) {
                     self.command(command);
                 }
             }

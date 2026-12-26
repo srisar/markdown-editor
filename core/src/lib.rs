@@ -7,6 +7,7 @@ pub mod emoji;
 pub mod flow;
 pub mod insert;
 pub mod links;
+pub mod listing;
 pub mod model;
 pub mod pairs;
 pub mod search;
