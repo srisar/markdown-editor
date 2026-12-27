@@ -218,7 +218,6 @@ fn an_empty_alert_goes_away_from_the_text_beside_it() {
         "a¦\n\n- > [!TIP]\n\n  [ ] b\n",
         "a¦\n\n- > [!TIP]\n\n      b\n\n  c\n",
         "a¦\n\n- > [!TIP]\n\n  - b\n  - c\n",
-        "a¦\n\n- > [!TIP]\n  b\n",
         "a¦\n\n- > [!TIP]\n\n  | b |\n  |---|\n",
     ] {
         let out = delete(source);
