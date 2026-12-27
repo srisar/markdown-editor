@@ -45,6 +45,8 @@ pub trait Content {
     }
     /// The button that Enter presses unless another button has the focus.
     fn default_button(&self) -> i32;
+    /// The user came back to the dialog, from another program perhaps.
+    fn activated(&self, _dialog: &Dialog) {}
     /// The control `id` reports `code`. Buttons only report being pressed.
     fn command(&self, dialog: &Dialog, id: i32, code: u32);
 }
@@ -59,6 +61,8 @@ pub struct Dialog {
     glossy_background: HBRUSH,
     /// Text fields, with the frames drawn around them.
     fields: RefCell<Vec<(HWND, RECT)>>,
+    /// The control that had the keyboard when another window was last active.
+    back: Cell<HWND>,
     done: Cell<bool>,
 }
 
@@ -109,6 +113,7 @@ impl Dialog {
                 window,
                 instance,
                 fields: RefCell::default(),
+                back: Cell::default(),
                 done: Cell::new(false),
             })
         }
@@ -136,6 +141,10 @@ impl Dialog {
             }
             SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
         }
+    }
+
+    pub fn window(&self) -> HWND {
+        self.window
     }
 
     pub fn close(&self) {
@@ -582,6 +591,17 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 return LRESULT(((DC_HASDEFID << 16) | id as u32) as isize);
             }
             WM_CLOSE => dialog.close(),
+            WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => {
+                let focus = GetFocus();
+                if IsChild(window, focus).as_bool() {
+                    dialog.back.set(focus);
+                }
+            }
+            WM_ACTIVATE => {
+                // Windows would give the keyboard to the dialog, and not to the control that had it.
+                let _ = SetFocus(Some(dialog.back.get()).filter(|back| !back.is_invalid()).or(Some(window)));
+                content.activated(dialog);
+            }
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
         LRESULT(0)

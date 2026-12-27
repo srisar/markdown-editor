@@ -22,12 +22,19 @@ function Invoke-Quietly([string]$file) {
 function Test-OpenWith {
     (Test-Path $openWith) -and ((Get-Item $openWith).Property -contains 'MarkdownEditor.Document')
 }
+# The way that Windows' default apps find the program.
+function Get-Associations {
+    $path = (Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -ErrorAction Ignore).'Markdown Editor'
+    if ($path -and (Test-Path "HKCU:\$path\FileAssociations")) { Get-ItemProperty "HKCU:\$path\FileAssociations" }
+}
 
 Invoke-Quietly $Setup
 Check 'program installed' (Test-Path $exe)
 Check 'Start menu entry' (Test-Path $shortcut)
 Check 'opens files' ((Get-ItemProperty $command).'(default)' -eq "`"$exe`" `"%1`"")
 Check 'offered under Open with' (Test-OpenWith)
+$types = Get-Associations
+Check 'offered as default app' ($types.'.md' -eq 'MarkdownEditor.Document' -and $types.'.txt' -eq 'MarkdownEditor.Text')
 
 $running = Start-Process $exe -PassThru
 $null = $running.Handle # Keeps the exit code available.
@@ -42,3 +49,4 @@ for ($i = 0; $i -lt 50 -and (Test-Path $app); $i++) { Start-Sleep -Milliseconds 
 Check 'program removed' (-not (Test-Path $app))
 Check 'Start menu entry removed' (-not (Test-Path $shortcut))
 Check 'file type removed' (-not (Test-Path $command) -and -not (Test-OpenWith))
+Check 'default app removed' (-not (Get-Associations) -and -not (Test-Path 'HKCU:\Software\MarkdownEditor'))

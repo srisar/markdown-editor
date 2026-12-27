@@ -96,6 +96,12 @@ The result is a single `.exe` that also runs without being installed.
 cargo test
 ```
 
+## Opening files with it
+
+**File > Settings > Files** shows which program opens `.md`, `.markdown` and `.txt` files. Only the user can change
+that, in the settings of Windows, and the button there shows the page for it. It also works for a copy that isn't
+installed, if there is no other one: Windows then starts it from where it is.
+
 ## Installer
 
 Every pull request builds an installer, which you can download from the run's page on GitHub.
@@ -117,6 +123,7 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
   `src/clipboard.rs`: copying and pasting.
 - `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glossy menus, lists and buttons. `src/find_bar.rs`: the bar for Find and Replace; `src/app/finding.rs` has what it does.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
+- `src/default_app.rs`: what Windows has to know to open files with the program.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
   `src/settings_window.rs`. `src/picker.rs`: the searchable list of fonts and languages.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.
