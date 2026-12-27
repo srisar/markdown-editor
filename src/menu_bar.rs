@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::ptr::null;
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, PtInRect};
+use windows::Win32::Graphics::Gdi::PtInRect;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -81,11 +81,8 @@ impl MenuBar {
         let (open, menu) = self.open.get();
         match message.message {
             WM_MOUSEMOVE | WM_LBUTTONDOWN => {
-                let (x, y) = (message.lParam.0 as i16 as i32, (message.lParam.0 >> 16) as i16 as i32);
-                let mut point = POINT { x, y };
-                unsafe {
-                    let _ = ClientToScreen(message.hwnd, &mut point);
-                }
+                // For a menu, this is a point of the screen and not of the window.
+                let point = POINT { x: message.lParam.0 as i16 as i32, y: (message.lParam.0 >> 16) as i16 as i32 };
                 let has_moved = self.mouse.replace(point) != point;
                 // Near the bottom of the screen a menu can cover the buttons.
                 let Some(button) = self.button_at(point).filter(|_| !unsafe { covers(menu, point) }) else {
@@ -190,6 +187,17 @@ mod tests {
     fn the_mouse_finds_a_button() {
         let at = |x, y| bar(50).button_at(POINT { x, y });
         assert_eq!([at(9, 5), at(10, 5), at(30, 5), at(5, 10)], [Some(50), Some(51), None, None]);
+    }
+
+    #[test]
+    fn the_mouse_goes_to_another_menu_by_its_place_on_the_screen() {
+        let bar = bar(50);
+        bar.mouse.set(POINT { x: 5, y: 5 });
+        let mouse = |message, x: i32| MSG { message, lParam: LPARAM((5 << 16 | x) as isize), ..Default::default() };
+        // Not moved, moved on the button of the open menu, and moved beside the buttons.
+        assert_eq!([5, 6, 40].map(|x| bar.handle(&mouse(WM_MOUSEMOVE, x))), [false; 3]);
+        assert_eq!((bar.handle(&mouse(WM_MOUSEMOVE, 25)), bar.next.take()), (true, Some(52)));
+        assert_eq!((bar.handle(&mouse(WM_LBUTTONDOWN, 5)), bar.next.take()), (true, None));
     }
 
     #[test]
