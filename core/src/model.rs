@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::edit::list_marker;
+use crate::flow::blank_out;
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd,
 };
@@ -249,6 +250,38 @@ pub fn parse_with(source: &str, syntax: Syntax) -> Document {
     Document { blocks: builder.blocks, words }
 }
 
+/// The line with the kind of an alert, such as `> [!TIP]`, if a byte is on one: where it ends, and what the
+/// next line of the alert starts with. This only looks at the line itself.
+pub fn alert_title(source: &str, at: usize) -> Option<(usize, String)> {
+    let start = source.get(..at)?.rfind(['\n', '\r']).map_or(0, |at| at + 1);
+    let end = source[at..].find(['\n', '\r']).map_or(source.len(), |len| at + len);
+    let line = &source[start..end];
+    let kind = line.find("[!")?;
+    let label = line[kind + 2..].trim_end().strip_suffix(']')?;
+    let labels = [Alert::Note, Alert::Tip, Alert::Important, Alert::Warning, Alert::Caution].map(Alert::label);
+    let before = line[..kind].trim_end_matches([' ', '\t']).strip_suffix('>')?;
+    // However long the mark of a footnote is, its other lines start with four spaces.
+    let before = if before.starts_with("[^") { "    ".to_string() } else { blank_out(before) };
+    let is_kind = labels.iter().any(|known| known.eq_ignore_ascii_case(label));
+    is_kind.then(|| (end, format!("{before}> ")))
+}
+
+/// Whether a block is the title of an alert that shows nothing else.
+pub fn is_empty_alert(blocks: &[Block], title: usize) -> bool {
+    let is_title = |block: &Block| matches!(block.kind, Kind::AlertTitle(_));
+    let Some(block) = blocks.get(title).filter(|block| is_title(block)) else { return false };
+    let goes_on = |next: &Block| {
+        let is_same = |(one, other): (&Container, &Container)| match other {
+            Container::Item { marker } => marker.is_none() && matches!(one, Container::Item { .. }),
+            quote => one == quote,
+        };
+        next.containers.len() >= block.containers.len()
+            && block.containers.iter().zip(&next.containers).all(is_same)
+            && !(is_title(next) && next.containers.len() == block.containers.len())
+    };
+    !blocks.get(title + 1).is_some_and(goes_on)
+}
+
 /// Takes the place of what is about to be typed. It can't be seen, and markdown knows it as a letter.
 const PLACEHOLDER: char = '\u{2060}';
 
@@ -274,6 +307,10 @@ pub fn open_place(source: &str, caret: usize) -> Option<usize> {
             None => note.unwrap_or(0),
         };
         if len == 0 {
+            if at > 0 && !in_item && rest.starts_with("[!") && alert_title(source, caret).is_some() {
+                // An alert without text gets a line for it.
+                return Some(end);
+            }
             let hashes = rest.len() - rest.trim_start_matches('#').len();
             let (first, only) = (rest.chars().next(), rest.trim_end());
             let digits = only.len() - only.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -299,24 +336,37 @@ pub fn parse_open(source: &str, syntax: Syntax, open: Option<usize>) -> Document
     let Some(open) = open.filter(|at| source.is_char_boundary(*at)) else {
         return parse_with(source, syntax);
     };
-    let mut changed = String::with_capacity(source.len() + PLACEHOLDER.len_utf8());
+    let mut added = String::new();
+    if let Some((_, lead)) = alert_title(source, open).filter(|(end, _)| *end == open) {
+        let whole = parse_with(source, syntax);
+        let line = source[..open].rfind(['\n', '\r']).map_or(0, |at| at + 1)..open;
+        let is_here = |block: &Block| matches!(block.kind, Kind::AlertTitle(_)) && line.contains(&block.src.start);
+        let title = whole.blocks.iter().rposition(is_here);
+        if !title.is_some_and(|title| is_empty_alert(&whole.blocks, title)) {
+            return whole;
+        }
+        added = format!("\n{lead}");
+    }
+    let place = open + added.len();
+    added.push(PLACEHOLDER);
+    let mut changed = String::with_capacity(source.len() + added.len());
     changed.push_str(&source[..open]);
-    changed.push(PLACEHOLDER);
+    changed.push_str(&added);
     changed.push_str(&source[open..]);
     let mut doc = parse_with(&changed, syntax);
-    let len = PLACEHOLDER.len_utf8();
+    let len = added.len();
     let moved = |at: usize| if at > open { (at - len).max(open) } else { at };
     let mut is_shown = false;
     let mut after_code = false;
     for index in (0..doc.blocks.len()).rev() {
         let is_after_code = index > 0 && matches!(doc.blocks[index - 1].kind, Kind::Code { .. });
         let block = &mut doc.blocks[index];
-        if block.src.end <= open {
+        if block.src.end <= place {
             break;
         }
         let src = block.src.clone();
         block.src = moved(src.start)..moved(src.end);
-        if src.start > open {
+        if src.start > place {
             continue;
         }
         let (Kind::Paragraph(rich) | Kind::Heading { text: rich, .. }) = &mut block.kind else {

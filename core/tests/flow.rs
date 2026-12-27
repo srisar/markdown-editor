@@ -2,7 +2,7 @@
 //! `»` a selection.
 use mdcore::cells;
 use mdcore::edit::Change;
-use mdcore::flow::{Page, Point};
+use mdcore::flow::{Page, Point, fill_alert};
 use mdcore::model::*;
 
 fn read(marked: &str) -> (String, std::ops::Range<usize>) {
@@ -133,7 +133,21 @@ fn fill(source: &str, title: usize) -> Option<String> {
     let blocks = parse(source).blocks;
     assert!(matches!(blocks[title].kind, Kind::AlertTitle(_)), "{source:?}");
     let eol = if source.contains("\r\n") { "\r\n" } else { "\n" };
-    let change = Page { source, blocks: &blocks, syntax: Syntax::default(), eol }.fill_alert(title)?;
+    if !is_empty_alert(&blocks, title) {
+        return None;
+    }
+    // While the caret is there, the line is shown although the source doesn't have it.
+    let end = alert_title(source, blocks[title].src.start).unwrap().0;
+    assert_eq!(open_place(source, end), Some(end), "{source:?}");
+    let open = parse_open(source, Syntax::default(), Some(end)).blocks;
+    assert_eq!(open.len(), blocks.len() + 1, "{source:?}");
+    let Kind::Paragraph(rich) = &open[title + 1].kind else { panic!("{source:?}") };
+    assert_eq!((rich.text.as_str(), open[title + 1].src.start), ("", end), "{source:?}");
+    let without: Vec<Block> = [&open[..=title], &open[title + 2..]].concat();
+    assert!(without.iter().map(|block| &block.kind).eq(blocks.iter().map(|block| &block.kind)), "{source:?}");
+    let found = cells::find(source, &open, end, Syntax::default()).unwrap();
+    assert_eq!((found.block, found.offset), (title + 1, 0), "{source:?}");
+    let change = fill_alert(source, end, eol)?;
     let mut out = source.to_string();
     out.replace_range(change.range, &change.text);
     out.insert(change.select.end, '¦');

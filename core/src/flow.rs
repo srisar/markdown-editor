@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use crate::edit::{Change, list_marker};
-use crate::model::{Block, Container, Kind, Marker, Rich, Style, Syntax, parse_with};
+use crate::model::{Block, Container, Kind, Marker, Rich, Style, Syntax, alert_title, is_empty_alert, parse_with};
 use crate::typing::{
     Target, as_letter, is_marker, is_rule, lines, quotes, settle, settle_closed, settle_start, straight, tighten,
 };
@@ -53,6 +53,24 @@ fn is_task(text: &str) -> bool {
 /// Whether a line has nothing but the marks of quotes.
 fn is_empty_line(line: &str) -> bool {
     line.trim_matches([' ', '\t', '>', '\r', '\n']).is_empty()
+}
+
+/// Makes a line to type in for an alert without text, or finds the empty one that is there. The title of
+/// the alert, such as `> [!TIP]`, is on the line with the byte `at`.
+pub fn fill_alert(source: &str, at: usize, eol: &str) -> Option<Change> {
+    let (end, lead) = alert_title(source, at)?;
+    let start = end + if source[end..].starts_with("\r\n") { 2 } else { 1 };
+    let below = source.get(start..).unwrap_or("");
+    let line = &below[..below.find(['\n', '\r']).unwrap_or(below.len())];
+    if is_empty_line(line) && line.trim_end() == lead.trim_end() {
+        let end = start + line.len();
+        let space = if line.ends_with('>') { " " } else { "" };
+        let at = end + space.len();
+        return Some(Change { range: end..end, text: space.to_string(), select: at..at });
+    }
+    let text = format!("{eol}{lead}");
+    let at = end + text.len();
+    Some(Change { range: end..end, text, select: at..at })
 }
 
 /// Whether markdown shows two pieces of text next to each other.
@@ -558,50 +576,9 @@ impl<'a> Page<'a> {
         Some(line + self.source[line..kind].rfind('>')?)
     }
 
-    /// Whether a block is the title of an alert that shows nothing else.
-    fn is_empty_alert(&self, title: usize) -> bool {
-        let is_title = |block: &Block| matches!(block.kind, Kind::AlertTitle(_));
-        let Some(block) = self.blocks.get(title).filter(|block| is_title(block)) else { return false };
-        let goes_on = |next: &Block| {
-            let is_same = |(one, other): (&Container, &Container)| match other {
-                Container::Item { marker } => marker.is_none() && matches!(one, Container::Item { .. }),
-                quote => one == quote,
-            };
-            next.containers.len() >= block.containers.len()
-                && block.containers.iter().zip(&next.containers).all(is_same)
-                && !(is_title(next) && next.containers.len() == block.containers.len())
-        };
-        !self.blocks.get(title + 1).is_some_and(goes_on)
-    }
-
-    /// Makes a line to type in for an alert that has only its title, or finds the empty one that is there.
-    pub fn fill_alert(&self, title: usize) -> Option<Change> {
-        if !self.is_empty_alert(title) {
-            return None;
-        }
-        let mark = self.alert_mark(title)?;
-        let end = self.line_end(mark);
-        if let Some(start) = self.next_line(end) {
-            let line = start..self.line_end(start);
-            let quotes = |text: &str| text.matches('>').count();
-            let text = &self.source[line.clone()];
-            if is_empty_line(text) && quotes(text) == quotes(&self.source[self.line_start(mark)..=mark]) {
-                let space = if text.ends_with('>') { " " } else { "" };
-                let at = line.end + space.len();
-                return Some(Change { range: line.end..line.end, text: space.to_string(), select: at..at });
-            }
-        }
-        let before = &self.source[self.line_start(mark)..mark];
-        // However long the mark of a footnote is, its other lines start with four spaces.
-        let lead = if before.starts_with("[^") { "    ".to_string() } else { blank_out(before) };
-        let text = format!("{}{lead}> ", self.eol);
-        let at = end + text.len();
-        Some(Change { range: end..end, text, select: at..at })
-    }
-
     /// Takes an alert away that has only its title. What isn't shown in it stays.
     fn without_alert(&self, title: usize) -> Option<Change> {
-        if !self.is_empty_alert(title) {
+        if !is_empty_alert(self.blocks, title) {
             return None;
         }
         let mark = self.alert_mark(title)?;

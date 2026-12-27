@@ -38,7 +38,7 @@ empty document, starts a new paragraph. The toolbar and the Edit menu work there
 | Shift+Enter | A line break in the same paragraph |
 | Tab, Shift+Tab | Moves a list item in or out |
 | Backspace at the start | Turns a heading, item or quote into normal text; joins paragraphs |
-| Click on the title of a note or tip | Goes into it, also when it is empty; Backspace there removes it |
+| Click on the title of a note or tip | Goes into it, also when it is empty, as the arrow keys do; Backspace there removes it |
 | Ctrl+click | Opens a link |
 | Esc | Leaves the text, so that the arrow keys scroll |
 

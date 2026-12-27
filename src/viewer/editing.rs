@@ -4,6 +4,7 @@
 use super::bar::{BAR_HEIGHT, has_bar};
 use super::*;
 use mdcore::listing::is_code;
+use mdcore::model::is_empty_alert;
 
 /// Sent to the owner after a click or a selection; `wparam` is one of `PRESSED_…`.
 pub const WM_VIEWER_PRESSED: u32 = WM_APP + 13;
@@ -79,6 +80,11 @@ pub fn text_at(block: &Block, row: usize, column: usize) -> Option<Editable<'_>>
         _ => text_of(block)?,
     };
     Some(Editable { text: &rich.text, rich: Some(rich) })
+}
+
+/// Whether the caret can go to a block: to its text, or into an alert that has only its title.
+pub fn can_type(doc: &Document, block: usize) -> bool {
+    text_at(&doc.blocks[block], 0, 0).is_some() || is_empty_alert(&doc.blocks, block)
 }
 
 /// Whether a selection can go from one block to another: text outside of tables, or parts of the same
@@ -536,6 +542,9 @@ impl Viewer {
             }
         }
         let block = neighbour(&state.doc, pos.block, down, in_text)?;
+        if state.is_title(block) {
+            return Some(Caret { from: block, block, row: 0, column: 0, anchor: 0, caret: 0 });
+        }
         state.measure(block);
         let run = match &state.doc.blocks[block].kind {
             Kind::Table { align, rows } => {
@@ -574,10 +583,11 @@ impl Viewer {
 
 }
 
-/// The next block above or below that has text to edit. A selection (`in_text`) can't go to all of them.
+/// The next block above or below that has text to edit, or is an alert without any. A selection (`in_text`)
+/// can't go to all of them.
 pub fn neighbour(doc: &Document, block: usize, down: bool, in_text: bool) -> Option<usize> {
     let has_text = |index: &usize| {
-        if in_text { joined(doc, block, *index) } else { text_at(&doc.blocks[*index], 0, 0).is_some() }
+        if in_text { joined(doc, block, *index) } else { can_type(doc, *index) }
     };
     if down { (block + 1..doc.blocks.len()).find(has_text) } else { (0..block).rev().find(has_text) }
 }

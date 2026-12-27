@@ -35,8 +35,7 @@ mod editing;
 pub use bar::{BAR_DELETE, BAR_LANGUAGE, BAR_MORE, WM_VIEWER_BUTTON};
 pub use editing::{
     Caret, PRESSED_BELOW, PRESSED_TEXT, PRESSED_TITLE, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TYPED,
-    joined, neighbour,
-    text_at, text_of,
+    can_type, joined, neighbour, text_at, text_of,
 };
 use editing::{BLINK, Editing};
 
