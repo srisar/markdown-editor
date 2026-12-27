@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::canvas::{Canvas, Round};
-use crate::gloss::{Behind, EDGE, Gloss};
+use crate::gloss::{self, Behind, EDGE, Gloss};
 use crate::icons;
 use crate::menu::{self, Look};
 use crate::theme::bgr;
@@ -325,6 +325,9 @@ impl Dialog {
         }
         let mut area = item.rcItem;
         let focus = has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT);
+        if self.look.glossy.get() {
+            return self.draw_glossy_button(item, role, has(ODS_SELECTED), focus);
+        }
         let (behind, fill, border, align) = match role {
             Role::Page(shown) => {
                 let fill = if shown { theme.pressed } else { theme.bar };
@@ -340,6 +343,37 @@ impl Dialog {
             area.left += self.look.scale(12);
         }
         self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.text, theme.text, align);
+    }
+
+    fn draw_glossy_button(&self, item: &DRAWITEMSTRUCT, role: Role, pressed: bool, focus: bool) {
+        let (theme, area) = (self.look.theme, item.rcItem);
+        let gloss = Gloss::of(theme);
+        let is_page = matches!(role, Role::Page(_));
+        let blue = matches!(role, Role::Main | Role::Page(true));
+        let mut canvas = if is_page {
+            // It is part of the side, which has the shades of a menu.
+            let (mut client, mut corner) = (RECT::default(), [POINT::default()]);
+            unsafe {
+                let _ = GetClientRect(self.window, &mut client);
+                MapWindowPoints(Some(item.hwndItem), Some(self.window), &mut corner);
+            }
+            gloss.surface(area.right, area.bottom, corner[0].y, client.bottom)
+        } else {
+            let mut canvas = Canvas::new(area.right, area.bottom);
+            canvas.fill(area, &[theme.editor]);
+            canvas
+        };
+        if !is_page || blue || pressed || focus {
+            let button = gloss::Button { blue, pressed, focus, round: 6 };
+            gloss.draw_button(&mut canvas, area, button, theme.accent, self.look.dpi);
+        }
+        canvas.show(item.hDC);
+        let mut words = area;
+        if is_page {
+            words.left += self.look.scale(12);
+        }
+        let (colour, align) = (if blue { 0xFFFFFF } else { theme.text }, if is_page { DT_LEFT } else { DT_CENTER });
+        self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.text, colour, align);
     }
 
     unsafe fn draw_check_box(&self, item: &NMCUSTOMDRAW) {
@@ -358,9 +392,20 @@ impl Dialog {
             (false, true) => theme.hover,
             (false, false) => theme.editor,
         };
-        self.look.frame(dc, square, fill, if on { theme.accent } else { theme.faint });
+        let glossy = self.look.glossy.get();
+        if glossy {
+            let mut canvas = Canvas::new(side, side);
+            let whole = RECT { left: 0, top: 0, right: side, bottom: side };
+            canvas.fill(whole, &[theme.editor]);
+            let button = gloss::Button { blue: on, pressed: has(CDIS_SELECTED), focus: false, round: 4 };
+            Gloss::of(theme).draw_button(&mut canvas, whole, button, theme.accent, self.look.dpi);
+            canvas.show_at(dc, left, top);
+        } else {
+            self.look.frame(dc, square, fill, if on { theme.accent } else { theme.faint });
+        }
         if on {
-            self.write(dc, icons::CHECK, square, self.look.small_icons, theme.editor, DT_CENTER);
+            let colour = if glossy { 0xFFFFFF } else { theme.editor };
+            self.write(dc, icons::CHECK, square, self.look.small_icons, colour, DT_CENTER);
         }
         let words = RECT { left: square.right + self.look.scale(9), ..area };
         self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.text, theme.text, DT_LEFT);

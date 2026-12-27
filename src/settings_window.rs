@@ -12,6 +12,7 @@ use windows::core::{HSTRING, Result};
 
 use crate::dialog::{Content, Dialog, FIELD, Role};
 use crate::menu::Look;
+use crate::gloss::Gloss;
 use crate::picker::{self, List, Picked};
 
 const WIDTH: i32 = 610;
@@ -254,7 +255,11 @@ impl Content for SettingsWindow<'_> {
     fn paint(&self, dialog: &Dialog, dc: HDC) {
         let (side, height) = (dialog.look.scale(SIDE), dialog.look.scale(HEIGHT));
         let line = dialog.look.scale(1).max(1);
-        dialog.fill(dc, RECT { left: 0, top: 0, right: side, bottom: height }, dialog.look.theme.bar);
+        if dialog.look.glossy.get() {
+            Gloss::of(dialog.look.theme).surface(side, height, 0, height).show(dc);
+        } else {
+            dialog.fill(dc, RECT { left: 0, top: 0, right: side, bottom: height }, dialog.look.theme.bar);
+        }
         let edge = RECT { left: side - line, top: 0, right: side, bottom: height };
         dialog.fill(dc, edge, dialog.look.theme.border);
     }

@@ -1,7 +1,7 @@
 //! The glossy look of menus and lists, which goes with the glossy toolbar.
 use windows::Win32::Foundation::RECT;
 
-use crate::canvas::{Canvas, Round, mix};
+use crate::canvas::{Canvas, Round, inside, mix};
 use crate::theme::Theme;
 
 /// Colours. Several shades go from top to bottom.
@@ -54,6 +54,17 @@ pub enum Behind {
     Line,
 }
 
+/// A button or check box.
+#[derive(Clone, Copy)]
+pub struct Button {
+    /// Blue, like a chosen item.
+    pub blue: bool,
+    pub pressed: bool,
+    pub focus: bool,
+    /// How round it is, at 96 dots per inch.
+    pub round: i32,
+}
+
 impl Gloss {
     pub fn of(theme: &Theme) -> &'static Gloss {
         if theme.dark { &DARK } else { &LIGHT }
@@ -69,6 +80,23 @@ impl Gloss {
     /// The colour of a surface that scrolls, where shades would move along.
     pub fn flat(&self) -> u32 {
         mix(self.shades[0], self.shades[1], 128)
+    }
+
+    pub fn draw_button(&self, canvas: &mut Canvas, area: RECT, button: Button, accent: u32, dpi: i32) {
+        let pixel = (dpi / 96).max(1);
+        let mut round = Round::all(button.round * dpi / 96);
+        let (mut shades, border) = if button.blue { CHOSEN } else { (self.raised, self.border) };
+        if button.pressed {
+            shades.reverse();
+        }
+        if button.blue && button.focus {
+            // The accent colour doesn't stand out against blue, but a white line inside the border does.
+            canvas.shape(area, round, &[border], 256);
+            round.radius -= pixel;
+            canvas.framed(inside(area, pixel), round, pixel, 0xFFFFFF, &shades);
+        } else {
+            canvas.framed(area, round, pixel, if button.focus { accent } else { border }, &shades);
+        }
     }
 
     /// Draws what is behind the text of an item in this area.
@@ -117,6 +145,23 @@ mod tests {
         assert_eq!([canvas.at(4, 0), canvas.at(100, 0)], [plain.at(4, 0), CHOSEN.1]);
         assert_eq!([canvas.at(100, 1), canvas.at(100, 26)], [CHOSEN.0[0], CHOSEN.0[2]]);
         assert_eq!(canvas.at(1, 14), plain.at(1, 14));
+    }
+
+    #[test]
+    fn buttons_show_that_they_are_pressed_or_have_the_focus() {
+        const ACCENT: u32 = 0x123456;
+        let column = |blue, pressed, focus| {
+            let mut canvas = Canvas::new(60, 30);
+            let button = Button { blue, pressed, focus, round: 6 };
+            DARK.draw_button(&mut canvas, area(60, 30), button, ACCENT, 96);
+            [0, 1, 28].map(|y| canvas.at(30, y))
+        };
+        let raised = DARK.raised;
+        assert_eq!(column(false, false, false), [DARK.border, raised[0], raised[2]]);
+        assert_eq!(column(false, true, false), [DARK.border, raised[2], raised[0]]);
+        assert_eq!(column(false, false, true), [ACCENT, raised[0], raised[2]]);
+        assert_eq!(column(true, false, false), [CHOSEN.1, CHOSEN.0[0], CHOSEN.0[2]]);
+        assert_eq!(column(true, false, true), [CHOSEN.1, 0xFFFFFF, 0xFFFFFF]);
     }
 
     #[test]
