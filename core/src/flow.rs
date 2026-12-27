@@ -608,6 +608,8 @@ impl<'a> Page<'a> {
             // Or `- [ ] a`, which would be a task.
             letters.map(|end| to(end, "\\")),
         ];
+        // An item gets an empty paragraph for its mark if what is first in it isn't shown.
+        let is_shown = |block: &&Block| !matches!(&block.kind, Kind::Paragraph(rich) if rich.text.is_empty());
         let looks = |block: &Block| {
             let text = match &block.kind {
                 Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => rich.text.clone(),
@@ -618,11 +620,11 @@ impl<'a> Page<'a> {
         };
         let alert = self.blocks[title].src.start;
         let now = parse_with(self.source, self.syntax).blocks;
-        let now: Vec<_> = now.iter().filter(|block| block.src.start != alert).map(looks).collect();
+        let now: Vec<_> = now.iter().filter(|block| block.src.start != alert).filter(is_shown).map(looks).collect();
         let reads_the_same = |change: &Change| {
             let mut source = self.source.to_string();
             source.replace_range(change.range.clone(), &change.text);
-            parse_with(&source, self.syntax).blocks.iter().map(looks).eq(now.iter().cloned())
+            parse_with(&source, self.syntax).blocks.iter().filter(is_shown).map(looks).eq(now.iter().cloned())
         };
         ways.into_iter().flatten().find(reads_the_same).unwrap_or(plain)
     }

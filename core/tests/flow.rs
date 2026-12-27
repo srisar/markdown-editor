@@ -199,6 +199,8 @@ fn an_empty_alert_goes_away_from_the_text_beside_it() {
     assert_eq!(backspace("- > [!TIP]\r\n  >\r\n\r\n  ¦b\r\n  c\r\n"), "- ¦b\r\n  c\r\n");
     assert_eq!(delete("a¦\n\n1. > [!TIP]\n\n   b\n\n   c\n"), "a¦\n\n1. b\n\n   c\n");
     assert_eq!(backspace("> - > [!TIP]\n>\n>   ¦b\n"), "> - ¦b\n");
+    let hidden = "a¦\n\n- > [!TIP]\n\n  <!-- n -->\n\n  b\n";
+    assert_eq!(delete(hidden), "a¦\n\n- <!-- n -->\n\n  b\n");
     // But not the text of another quote.
     assert_eq!(delete("a¦\n\n> - > [!TIP]\n\n>   b\n"), "a¦\n\n> - \n\n>   b\n");
     // Whatever it is, and however far in it is.

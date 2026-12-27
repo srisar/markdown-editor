@@ -872,7 +872,8 @@ impl App {
             cmd::QUOTE => {
                 let remove = |lines: &str| blocks::remove_alert(lines, self.eol());
                 if !self.convert_alert(remove) {
-                    self.convert_text(|| self.convert_lines(|lines| edit::toggle_prefix(lines, "> ")));
+                    // An alert in a list goes into the quote with its title.
+                    self.convert_shown(|| self.convert_lines(|lines| edit::toggle_prefix(lines, "> ")));
                 }
             }
             cmd::CODE_BLOCK => self.convert_text(|| self.toggle_code_block()),
@@ -966,11 +967,17 @@ impl App {
 
     /// Runs something that turns whole lines into something else, on whole paragraphs.
     fn convert_text(&self, convert: impl FnOnce()) {
+        let is_inside = self.viewer.caret().is_some_and(|caret| caret.from == caret.block);
+        if is_inside && !self.preview.all.get() {
+            // The title of an alert without text stays what it is.
+            return self.in_alert_line(|| self.convert_shown(convert));
+        }
+        self.convert_shown(convert);
+    }
+
+    fn convert_shown(&self, convert: impl FnOnce()) {
         self.as_one_step(|| {
             let all = self.preview.all.get();
-            if self.needs_alert_line() {
-                self.add_alert_line();
-            }
             self.edit_page(|page, from, to| page.unwrap(from.block, to.block));
             if all {
                 self.sci.send(SCI_SELECTALL, 0, 0);
