@@ -119,6 +119,8 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
   `core/src/cells.rs` and `core/src/table.rs` those of tables, and `core/src/listing.rs` those of code.
   `src/viewer/editing.rs` has the caret and `src/viewer/bar.rs` the bar. The keys and commands are in
   `src/app/preview_editing.rs`, `src/app/table_editing.rs` and `src/app/code_editing.rs`.
+- `assets/`: the program's icon. `icon.svg` is the drawing; `app.ico` has every size, with the small ones drawn
+  separately so that they are sharp. `build.rs` puts it into the program.
 - `vendor/`: Scintilla's source code, and the font with the icons.
 
 Settings are kept in `%APPDATA%\Markdown Editor\settings.txt`; set `MARKDOWN_EDITOR_CONFIG` to use another folder.

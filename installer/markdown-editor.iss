@@ -27,6 +27,7 @@ ChangesAssociations=yes
 WizardStyle=modern
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
+SetupIconFile=..\assets\app.ico
 OutputDir=..\target\installer
 OutputBaseFilename=markdown-editor-{#AppVersion}-setup
 

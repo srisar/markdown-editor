@@ -28,7 +28,7 @@ use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::{
     DRAWITEMSTRUCT, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, SetWindowTheme, WM_MOUSELEAVE,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -171,7 +171,6 @@ pub fn run() -> Result<()> {
             lpfnWndProc: Some(window_procedure),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
             lpszClassName: w!("MarkdownEditor"),
             ..Default::default()
         };
@@ -181,6 +180,7 @@ pub fn run() -> Result<()> {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1200, 800,
             None, None, Some(instance), None,
         )?;
+        set_window_icons(hwnd, GetDpiForWindow(hwnd));
 
         let config = config_folder();
         let settings = config
@@ -1873,6 +1873,7 @@ impl App {
                         self.hwnd, None, area.left, area.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
+                set_window_icons(self.hwnd, (wparam.0 & 0xFFFF) as u32);
                 self.size_margins();
             }
             WM_SETFOCUS => {
@@ -2104,6 +2105,25 @@ fn save_text_on_crash() {
         }
         app.ask(&message, MB_ICONERROR);
     }));
+}
+
+/// Shows the program's icon in the title bar and the taskbar, in the sizes for the screen the window is on.
+fn set_window_icons(hwnd: HWND, dpi: u32) {
+    // The number that `build.rs` gives it.
+    let name = PCWSTR(1 as *const u16);
+    for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+        unsafe {
+            let Ok(module) = GetModuleHandleW(None) else { return };
+            let size = GetSystemMetricsForDpi(metric, dpi);
+            let Ok(icon) = LoadImageW(Some(module.into()), name, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) else {
+                continue;
+            };
+            let old = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+            if old.0 != 0 {
+                let _ = DestroyIcon(HICON(old.0 as *mut _));
+            }
+        }
+    }
 }
 
 fn create_fonts(dpi: i32) -> Fonts {
