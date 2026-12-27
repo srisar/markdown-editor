@@ -1,13 +1,18 @@
 #![windows_subsystem = "windows"]
 //! A fast, native markdown editor for Windows.
 mod app;
+mod canvas;
 mod clipboard;
 mod commands;
 mod dialog;
 mod files;
+mod find_bar;
+mod gloss;
+mod icons;
 mod images;
 mod link_box;
 mod menu;
+mod menu_bar;
 mod picker;
 mod sci;
 mod sci_consts;

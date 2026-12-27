@@ -1,4 +1,6 @@
 //! Popup menus, drawn by us because Windows ignores the program's font and colours in its own.
+use std::cell::Cell;
+
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -11,19 +13,33 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, Result, w};
 
+use crate::canvas::Canvas;
+use crate::gloss::{Behind, EDGE, Gloss};
+use crate::icons;
 use crate::theme::{Theme, bgr};
-
-const CHECK: &str = "\u{E73E}";
-const ARROW: &str = "\u{E76C}";
 
 /// Sizes at 96 dots per inch.
 const ITEM_HEIGHT: i32 = 28;
 const SEPARATOR_HEIGHT: i32 = 9;
-/// Room for the check mark on the left, and for the arrow on the right.
+/// Room for check marks or icons on the left, and for the arrow on the right.
 const SIDE: i32 = 32;
+/// Room for check marks beside icons.
+const CHECKS: i32 = 26;
 const GAP: i32 = 32;
 /// Text sizes for the heading levels in the heading menu.
 const HEADING_POINTS: [i32; 6] = [19, 16, 14, 12, 11, 10];
+
+/// Where the items of a menu are on the screen, all together. `None` if it isn't shown.
+pub unsafe fn items_area(menu: HMENU) -> Option<RECT> {
+    let (mut first, mut last) = (RECT::default(), RECT::default());
+    unsafe {
+        let count = GetMenuItemCount(Some(menu));
+        let found = count > 0
+            && GetMenuItemRect(None, menu, 0, &mut first).is_ok()
+            && GetMenuItemRect(None, menu, count as u32 - 1, &mut last).is_ok();
+        found.then_some(RECT { bottom: last.bottom, ..first })
+    }
+}
 
 /// What an item shows. Windows hands back a pointer to it when the item is measured or drawn.
 struct Item {
@@ -33,6 +49,27 @@ struct Item {
     submenu: bool,
     /// Shows the label as a heading of this level looks; 0 for normal text.
     heading: usize,
+    icon: Option<&'static str>,
+    /// Whether there are check marks and icons in its menu, which then have a column of their own.
+    columns: [bool; 2],
+    /// Whether it is the first or the last of its menu. Those are higher, for the room at the edge.
+    first: bool,
+    last: bool,
+}
+
+impl Item {
+    /// How far the check mark, the icon and the label are from the left, at 96 dots per inch.
+    fn lefts(&self) -> [i32; 3] {
+        match self.columns {
+            [true, true] => [0, CHECKS, CHECKS + SIDE],
+            _ => [0, 0, SIDE],
+        }
+    }
+
+    /// How much room there is above and below the item, inside its area.
+    fn edges(&self, look: &Look) -> [i32; 2] {
+        [self.first, self.last].map(|is_there| if is_there && look.glossy.get() { look.scale(EDGE) } else { 0 })
+    }
 }
 
 pub struct Menu {
@@ -40,6 +77,9 @@ pub struct Menu {
     // Boxed, so that the pointers given to Windows stay valid.
     #[allow(clippy::vec_box)]
     items: Vec<Box<Item>>,
+    /// The places in `items` of those that aren't of a submenu.
+    own: Vec<usize>,
+    has_checks: bool,
 }
 
 pub struct Look {
@@ -48,6 +88,10 @@ pub struct Look {
     pub icons: HFONT,
     pub small_icons: HFONT,
     pub dpi: i32,
+    /// Whether menus and lists have the glossy look of the toolbar.
+    pub glossy: Cell<bool>,
+    /// Whether icons have colours.
+    pub coloured: bool,
 }
 
 impl Look {
@@ -65,6 +109,34 @@ impl Look {
             SelectObject(dc, before);
             let _ = DeleteDC(dc);
             metrics.tmHeight
+        }
+    }
+
+    pub fn text_width(&self, text: &str) -> i32 {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut size = SIZE::default();
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let before = SelectObject(dc, self.text.into());
+            let _ = GetTextExtentPoint32W(dc, &units, &mut size);
+            SelectObject(dc, before);
+            let _ = DeleteDC(dc);
+        }
+        size.cx
+    }
+
+    /// Fills a rounded box with a one pixel border.
+    pub fn frame(&self, dc: HDC, area: RECT, fill: u32, border: u32) {
+        unsafe {
+            let brush = CreateSolidBrush(COLORREF(bgr(fill) as u32));
+            let pen = CreatePen(PS_SOLID, self.scale(1).max(1), COLORREF(bgr(border) as u32));
+            let (old_brush, old_pen) = (SelectObject(dc, brush.into()), SelectObject(dc, pen.into()));
+            let round = self.scale(8);
+            let _ = RoundRect(dc, area.left, area.top, area.right, area.bottom, round, round);
+            SelectObject(dc, old_brush);
+            SelectObject(dc, old_pen);
+            let _ = DeleteObject(brush.into());
+            let _ = DeleteObject(pen.into());
         }
     }
 
@@ -88,12 +160,12 @@ impl Look {
 
 impl Menu {
     pub fn new() -> Result<Menu> {
-        Ok(Menu { handle: unsafe { CreatePopupMenu()? }, items: Vec::new() })
+        Ok(Menu { handle: unsafe { CreatePopupMenu()? }, items: Vec::new(), own: Vec::new(), has_checks: false })
     }
 
     /// `text` may hold a shortcut after a tab.
     pub fn item(&mut self, command: u16, text: &str, enabled: bool, checked: bool) {
-        self.add(text, MFT_OWNERDRAW, command, enabled, checked, None);
+        self.add(icons::of(command), text, MFT_OWNERDRAW, command, enabled, checked, None);
     }
 
     /// An item that looks like the heading it makes.
@@ -105,19 +177,36 @@ impl Menu {
     }
 
     pub fn separator(&mut self) {
-        self.add("", MFT_OWNERDRAW | MFT_SEPARATOR, 0, true, false, None);
+        self.add(None, "", MFT_OWNERDRAW | MFT_SEPARATOR, 0, true, false, None);
     }
 
     /// Adds `menu` as a submenu, which then owns it.
-    pub fn submenu(&mut self, text: &str, mut menu: Menu, enabled: bool) {
+    pub fn submenu(&mut self, icon: &'static str, text: &str, mut menu: Menu, enabled: bool) {
+        menu.finish();
         self.items.append(&mut menu.items);
-        self.add(text, MFT_OWNERDRAW, 0, enabled, false, Some(menu.handle));
+        self.add(Some(icon), text, MFT_OWNERDRAW, 0, enabled, false, Some(menu.handle));
         std::mem::forget(menu);
     }
 
+    pub fn handle(&self) -> HMENU {
+        self.handle
+    }
+
+    /// Tells the items what they need to know about the others.
+    fn finish(&mut self) {
+        let columns = [self.has_checks, self.own.iter().any(|index| self.items[*index].icon.is_some())];
+        for index in &self.own {
+            let item = &mut self.items[*index];
+            item.columns = columns;
+            item.first = Some(index) == self.own.first();
+            item.last = Some(index) == self.own.last();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn add(
-        &mut self, text: &str, kind: MENU_ITEM_TYPE, command: u16, enabled: bool, checked: bool,
-        submenu: Option<HMENU>,
+        &mut self, icon: Option<&'static str>, text: &str, kind: MENU_ITEM_TYPE, command: u16, enabled: bool,
+        checked: bool, submenu: Option<HMENU>,
     ) {
         let (label, shortcut) = text.split_once('\t').unwrap_or((text, ""));
         let item = Box::new(Item {
@@ -126,7 +215,13 @@ impl Menu {
             separator: kind.contains(MFT_SEPARATOR),
             submenu: submenu.is_some(),
             heading: 0,
+            icon,
+            columns: [false; 2],
+            first: false,
+            last: false,
         });
+        self.own.push(self.items.len());
+        self.has_checks |= checked;
         let mut state = MENU_ITEM_STATE(0);
         if !enabled {
             state |= MFS_DISABLED;
@@ -154,11 +249,13 @@ impl Menu {
     }
 
     /// Shows the menu and returns the chosen command, if any.
-    pub fn show(&self, owner: HWND, x: i32, y: i32, theme: &Theme) -> Option<u16> {
+    pub fn show(&mut self, owner: HWND, x: i32, y: i32, look: &Look) -> Option<u16> {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| unsafe { drop_old_shadow() });
+        self.finish();
         unsafe {
-            let background = CreateSolidBrush(COLORREF(bgr(theme.bar) as u32));
+            let colour = if look.glossy.get() { Gloss::of(look.theme).shades[1] } else { look.theme.bar };
+            let background = CreateSolidBrush(COLORREF(bgr(colour) as u32));
             let info = MENUINFO {
                 cbSize: size_of::<MENUINFO>() as u32,
                 fMask: MIM_BACKGROUND | MIM_APPLYTOSUBMENUS,
@@ -192,14 +289,17 @@ pub fn show_for_text_box(edit: HWND, owner: HWND, look: &Look, lparam: LPARAM) -
     let can_paste = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32) }.is_ok();
     let actions = [WM_UNDO, WM_CUT, WM_COPY, WM_PASTE, WM_CLEAR, EM_SETSEL];
     let mut menu = Menu::new()?;
-    menu.item(1, "Undo\tCtrl+Z", ask(EM_CANUNDO, 0, 0) != 0, false);
+    let item = |menu: &mut Menu, number, icon, text, enabled| {
+        menu.add(Some(icon), text, MFT_OWNERDRAW, number, enabled, false, None);
+    };
+    item(&mut menu, 1, icons::UNDO, "Undo\tCtrl+Z", ask(EM_CANUNDO, 0, 0) != 0);
     menu.separator();
-    menu.item(2, "Cut\tCtrl+X", selected, false);
-    menu.item(3, "Copy\tCtrl+C", selected, false);
-    menu.item(4, "Paste\tCtrl+V", can_paste, false);
-    menu.item(5, "Delete\tDel", selected, false);
+    item(&mut menu, 2, icons::CUT, "Cut\tCtrl+X", selected);
+    item(&mut menu, 3, icons::COPY, "Copy\tCtrl+C", selected);
+    item(&mut menu, 4, icons::PASTE, "Paste\tCtrl+V", can_paste);
+    item(&mut menu, 5, icons::DELETE, "Delete\tDel", selected);
     menu.separator();
-    menu.item(6, "Select all\tCtrl+A", len > 0, false);
+    item(&mut menu, 6, icons::SELECT_ALL, "Select all\tCtrl+A", len > 0);
     let point = clicked(lparam).unwrap_or_else(|| {
         // Opened with the keyboard: show it under the box.
         let mut area = RECT::default();
@@ -208,7 +308,7 @@ pub fn show_for_text_box(edit: HWND, owner: HWND, look: &Look, lparam: LPARAM) -
         }
         POINT { x: area.left, y: area.bottom }
     });
-    if let Some(command) = menu.show(owner, point.x, point.y, look.theme) {
+    if let Some(command) = menu.show(owner, point.x, point.y, look) {
         // Only selecting everything looks at the last number.
         ask(actions[command as usize - 1], 0, -1);
     }
@@ -223,11 +323,12 @@ pub fn clicked(lparam: LPARAM) -> Option<POINT> {
 /// Answers `WM_MEASUREITEM`. The item must come from a `Menu` that is being shown.
 pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
     let item = unsafe { &*(request.itemData as *const Item) };
+    let edges = item.edges(look).iter().sum::<i32>();
     if item.separator {
         request.itemHeight = look.scale(SEPARATOR_HEIGHT) as u32;
         return;
     }
-    let mut width = look.scale(2 * SIDE);
+    let mut width = look.scale(item.lefts()[2] + SIDE);
     let mut height = look.scale(ITEM_HEIGHT);
     unsafe {
         let dc = CreateCompatibleDC(None);
@@ -250,13 +351,15 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
         width += look.scale(GAP);
     }
     request.itemWidth = width.max(0) as u32;
-    request.itemHeight = height as u32;
+    request.itemHeight = (height + edges) as u32;
 }
 
 /// Answers `WM_DRAWITEM`. The item must come from a `Menu` that is being shown.
 pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     let item = unsafe { &*(request.itemData as *const Item) };
-    let (dc, area, theme) = (request.hDC, request.rcItem, look.theme);
+    let (dc, whole_area, theme, glossy) = (request.hDC, request.rcItem, look.theme, look.glossy.get());
+    let [above, below] = item.edges(look);
+    let area = RECT { top: whole_area.top + above, bottom: whole_area.bottom - below, ..whole_area };
     let fill = |area: RECT, colour: u32| unsafe {
         let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
         FillRect(dc, &area, brush);
@@ -276,50 +379,101 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     let has = |state: ODS_FLAGS| request.itemState.0 & state.0 != 0;
     let grayed = has(ODS_GRAYED);
     let selected = has(ODS_SELECTED) && !grayed && !item.separator;
-    fill(area, if selected { theme.hover } else { theme.bar });
-    if item.separator {
+    if glossy {
+        let behind = match (item.separator, selected) {
+            (true, _) => Behind::Line,
+            (_, true) => Behind::Chosen,
+            _ => Behind::Nothing,
+        };
+        let (width, height) = (area.right - area.left, whole_area.bottom - whole_area.top);
+        let gloss = Gloss::of(theme);
+        // For a menu, this is not a window but the menu.
+        let whole = unsafe { items_area(HMENU(request.hwndItem.0)) }.map_or(height, |all| all.bottom - all.top);
+        let mut canvas = gloss.surface(width, height, whole_area.top, whole);
+        let inside = RECT { left: 0, top: above, right: width, bottom: height - below };
+        gloss.draw_behind(&mut canvas, inside, behind, look.dpi);
+        canvas.show_at(dc, area.left, whole_area.top);
+    } else {
+        fill(area, if selected { theme.hover } else { theme.bar });
+    }
+    if item.separator && !glossy {
         let top = (area.top + area.bottom) / 2;
         let pad = look.scale(8);
         let line = RECT { left: area.left + pad, top, right: area.right - pad, bottom: top + look.scale(1).max(1) };
         fill(line, theme.border);
-    } else {
+    } else if !item.separator {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let side = look.scale(SIDE);
-        let (text, muted) = if grayed { (theme.faint, theme.faint) } else { (theme.text, theme.muted) };
-        let middle = RECT { left: area.left + side, right: area.right - side, ..area };
+        let gloss = Gloss::of(theme);
+        let (muted, faint) = if glossy { (gloss.muted, gloss.faint) } else { (theme.muted, theme.faint) };
+        let (text, muted) = if grayed {
+            (faint, faint)
+        } else if selected && glossy {
+            (0xFFFFFF, 0xFFFFFF)
+        } else {
+            (theme.text, muted)
+        };
+        let [check, icon, label] = item.lefts().map(|left| area.left + look.scale(left));
+        let middle = RECT { left: label, right: area.right - side, ..area };
         look.with_label_font(item, |font| write(&item.label, font, text, middle, DT_LEFT));
         write(&item.shortcut, look.text, muted, middle, DT_RIGHT);
         if has(ODS_CHECKED) {
-            write(CHECK, look.icons, text, RECT { right: area.left + side, ..area }, DT_CENTER);
+            write(icons::CHECK, look.icons, text, RECT { left: check, right: if icon > check { icon } else { label }, ..area }, DT_CENTER);
+        }
+        if let Some(shown) = item.icon {
+            let own = icons::colour(shown, theme.dark).filter(|_| look.coloured);
+            let colour = if grayed || (selected && glossy) { text } else { own.unwrap_or(text) };
+            write(shown, look.icons, colour, RECT { left: icon, right: label, ..area }, DT_CENTER);
         }
         if item.submenu {
-            write(ARROW, look.icons, muted, RECT { left: area.right - side, ..area }, DT_CENTER);
+            write(icons::RIGHT, look.icons, muted, RECT { left: area.right - side, ..area }, DT_CENTER);
         }
     }
-    unsafe { frame(WindowFromDC(dc), theme) };
+    unsafe { frame(WindowFromDC(dc), HMENU(request.hwndItem.0), look) };
     // Windows would draw its own arrow on top, in a colour that doesn't fit.
-    unsafe { ExcludeClipRect(dc, area.left, area.top, area.right, area.bottom) };
+    unsafe { ExcludeClipRect(dc, area.left, whole_area.top, area.right, whole_area.bottom) };
 }
 
 /// Gives the menu's window rounded corners and a border that fits. With our own background,
 /// Windows falls back to square corners and a light grey line.
-unsafe fn frame(window: HWND, theme: &Theme) {
+unsafe fn frame(window: HWND, menu: HMENU, look: &Look) {
     if window.is_invalid() {
         return;
     }
+    let theme = look.theme;
+    let gloss = look.glossy.get().then(|| Gloss::of(theme));
     let colour = |rgb: u32| COLORREF(bgr(rgb) as u32);
     unsafe {
         round(window);
-        let border = colour(theme.border);
+        let border = colour(gloss.map_or(theme.border, |gloss| gloss.border));
         let size = size_of_val(&border) as u32;
         let rounded = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, (&raw const border).cast(), size).is_ok();
 
         let mut area = RECT::default();
         let _ = GetWindowRect(window, &mut area);
-        let area = RECT { left: 0, top: 0, right: area.right - area.left, bottom: area.bottom - area.top };
-        let brush = CreateSolidBrush(colour(if rounded { theme.bar } else { theme.border }));
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
         let dc = GetWindowDC(Some(window));
-        FrameRect(dc, &area, brush);
+        if let (Some(gloss), Some(items)) = (gloss, items_area(menu)) {
+            // The items don't reach the edges of the window.
+            let (top, whole) = (items.top - area.top, items.bottom - items.top);
+            let below = top + whole;
+            let sides = [(0, items.left - area.left), (items.right - area.left, area.right - items.right)];
+            for (left, width) in sides {
+                gloss.surface(width, whole, 0, whole).show_at(dc, left, top);
+            }
+            let mut canvas = Canvas::new(width, top);
+            canvas.fill(RECT { left: 0, top: 0, right: width, bottom: top }, &gloss.shades[..1]);
+            canvas.fill(RECT { left: 0, top: 0, right: width, bottom: look.scale(1).max(1) }, &[gloss.shine]);
+            canvas.show(dc);
+            let mut canvas = Canvas::new(width, height - below);
+            canvas.fill(RECT { left: 0, top: 0, right: width, bottom: height - below }, &gloss.shades[1..]);
+            canvas.show_at(dc, 0, below);
+        }
+        let area = RECT { left: 0, top: 0, right: width, bottom: height };
+        let brush = CreateSolidBrush(if rounded { colour(theme.bar) } else { border });
+        if !rounded || gloss.is_none() {
+            FrameRect(dc, &area, brush);
+        }
         ReleaseDC(Some(window), dc);
         let _ = DeleteObject(brush.into());
     }
@@ -348,5 +502,49 @@ unsafe fn drop_old_shadow() {
             SetClassLongPtrW(window, GCL_STYLE, (style & !(CS_DROPSHADOW.0 as usize)) as isize);
         }
         let _ = DestroyWindow(window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ends_of_a_glossy_menu_have_room_at_the_edge() {
+        let mut inner = Menu::new().unwrap();
+        inner.item(1, "a", true, false);
+        let mut menu = Menu::new().unwrap();
+        menu.item(2, "b", true, false);
+        menu.submenu(icons::HEADING, "c", inner, true);
+        menu.item(3, "d", true, false);
+        menu.finish();
+        let none = HFONT::default();
+        let theme = &crate::theme::DARK;
+        let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(true), coloured: true };
+        let heights = || -> Vec<(&str, u32)> {
+            let height = |item: &Item| {
+                let data = std::ptr::from_ref(item) as usize;
+                let mut request = MEASUREITEMSTRUCT { itemData: data, ..Default::default() };
+                unsafe { measure(&mut request, &look) };
+                request.itemHeight
+            };
+            menu.items.iter().map(|item| (item.label.as_str(), height(item))).collect()
+        };
+        assert_eq!(heights(), [("b", 32), ("a", 36), ("c", 28), ("d", 32)]);
+        look.glossy.set(false);
+        assert_eq!(heights(), [("b", 28), ("a", 28), ("c", 28), ("d", 28)]);
+    }
+
+    #[test]
+    fn check_marks_and_icons_have_their_own_columns() {
+        let lefts = |command, checked| {
+            let mut menu = Menu::new().unwrap();
+            menu.item(command, "a", true, checked);
+            menu.finish();
+            menu.items[0].lefts()
+        };
+        assert_eq!(lefts(1, true), [0, 0, 32]);
+        assert_eq!(lefts(crate::commands::SAVE, false), [0, 0, 32]);
+        assert_eq!(lefts(crate::commands::WRAP, true), [0, 26, 58]);
     }
 }

@@ -8,3 +8,9 @@ The change: in `win32/ScintillaWin.cxx`, `D2D1_RENDER_TARGET_TYPE_DEFAULT` is re
 `D2D1_RENDER_TARGET_TYPE_SOFTWARE` (three places). Loading the graphics driver took about
 200 ms at start-up and 50 MB of memory, and did not make drawing text faster. Make the same
 change after updating Scintilla.
+
+`tabler/icons.ttf` has the icons that `src/icons.rs` names, from Tabler Icons 3.62.0 (MIT):
+https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.62.0/dist/fonts/tabler-icons.ttf
+(SHA-256 `fce0479dfd9a0cba939c2a537d1064b97d4a5d73283d9c29de0c3790f6600f3b`).
+To use another icon, look up its code on https://tabler.io/icons, add it to `src/icons.rs` and run
+`python vendor/tabler/subset.py path/to/tabler-icons.ttf`, which needs `pip install fonttools`.

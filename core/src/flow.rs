@@ -6,7 +6,9 @@
 use std::ops::Range;
 
 use crate::edit::{Change, list_marker};
-use crate::model::{Block, Container, Kind, Marker, Rich, Style, Syntax, parse_with};
+use crate::model::{
+    Block, Container, Kind, Marker, Rich, Style, Syntax, alert_title, has_address_below, is_empty_alert, parse_with,
+};
 use crate::typing::{
     Target, as_letter, is_marker, is_rule, lines, quotes, settle, settle_closed, settle_start, straight, tighten,
 };
@@ -53,6 +55,25 @@ fn is_task(text: &str) -> bool {
 /// Whether a line has nothing but the marks of quotes.
 fn is_empty_line(line: &str) -> bool {
     line.trim_matches([' ', '\t', '>', '\r', '\n']).is_empty()
+}
+
+/// Makes a line to type in for an alert without text, or finds the empty one that is there. The title of
+/// the alert, such as `> [!TIP]`, is on the line with the byte `at`.
+pub fn fill_alert(source: &str, at: usize, eol: &str) -> Option<Change> {
+    let (end, lead) = alert_title(source, at)?;
+    let gap = |end| if has_address_below(source, end) { format!("{eol}{}", lead.trim_end()) } else { String::new() };
+    let start = end + if source[end..].starts_with("\r\n") { 2 } else { 1 };
+    let below = source.get(start..).unwrap_or("");
+    let line = &below[..below.find(['\n', '\r']).unwrap_or(below.len())];
+    if is_empty_line(line) && line.trim_end() == lead.trim_end() {
+        let end = start + line.len();
+        let space = if line.ends_with('>') { " " } else { "" };
+        let at = end + space.len();
+        return Some(Change { range: end..end, text: format!("{space}{}", gap(end)), select: at..at });
+    }
+    let text = format!("{eol}{lead}");
+    let at = end + text.len();
+    Some(Change { range: end..end, text: format!("{text}{}", gap(end)), select: at..at })
 }
 
 /// Whether markdown shows two pieces of text next to each other.
@@ -551,6 +572,99 @@ impl<'a> Page<'a> {
         Some(self.line_start(self.blocks[title].src.start)..self.end(title + below))
     }
 
+    /// The `>` of the line with the kind of an alert, such as `> [!TIP]`. It can be the first line of an item.
+    fn alert_mark(&self, title: usize) -> Option<usize> {
+        let line = self.line_start(self.blocks[title].src.start);
+        let kind = line + self.source[line..].find("[!")?;
+        Some(line + self.source[line..kind].rfind('>')?)
+    }
+
+    /// Takes away the first thing in an item, from its mark at `mark` to `end`. An item can't start with an
+    /// empty line and go on after another one, so what comes next in it goes to where that was, in the first
+    /// way in which the rest of the document reads as before.
+    fn without_first(&self, title: usize, mark: usize, end: usize) -> Change {
+        let plain = Change { range: mark..end, ..Default::default() };
+        let mut above = end;
+        let start = loop {
+            let Some(start) = self.next_line(above) else { return plain };
+            if !is_empty_line(&self.source[start..self.line_end(start)]) {
+                break start;
+            }
+            above = self.line_end(start);
+        };
+        let lead = alert_title(self.source, mark).map_or(String::new(), |(_, lead)| lead);
+        let lead = lead.strip_suffix("> ").unwrap_or(&lead);
+        let line = &self.source[start..];
+        let inside = line.strip_prefix(lead).map(|text| self.source.len() - text.len());
+        let letters = line.strip_prefix(lead.trim_end()).map(|text| {
+            self.source.len() - text.trim_start_matches([' ', '\t']).len()
+        });
+        let to = |end: usize, text: &str| Change { range: mark..end, text: text.to_string(), ..Default::default() };
+        let ways = [
+            inside.map(|end| to(end, "")),
+            letters.map(|end| to(end, "")),
+            // Such as `- ---`, which would be a line across the page.
+            Some(to(above, "")),
+            // Or `- [ ] a`, which would be a task.
+            letters.map(|end| to(end, "\\")),
+        ];
+        // An item gets an empty paragraph for its mark if what is first in it isn't shown.
+        let is_shown = |block: &&Block| !matches!(&block.kind, Kind::Paragraph(rich) if rich.text.is_empty());
+        let looks = |block: &Block| {
+            let text = match &block.kind {
+                Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => rich.text.clone(),
+                Kind::Code { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            (std::mem::discriminant(&block.kind), block.containers.len(), text)
+        };
+        let alert = self.blocks[title].src.start;
+        let now = parse_with(self.source, self.syntax).blocks;
+        let now: Vec<_> = now.iter().filter(|block| block.src.start != alert).filter(is_shown).map(looks).collect();
+        let reads_the_same = |change: &Change| {
+            let mut source = self.source.to_string();
+            source.replace_range(change.range.clone(), &change.text);
+            parse_with(&source, self.syntax).blocks.iter().filter(is_shown).map(looks).eq(now.iter().cloned())
+        };
+        ways.into_iter().flatten().find(reads_the_same).unwrap_or(plain)
+    }
+
+    /// Takes an alert away that has only its title. What isn't shown in it stays.
+    fn without_alert(&self, title: usize) -> Option<Change> {
+        if !is_empty_alert(self.blocks, title) {
+            return None;
+        }
+        let mark = self.alert_mark(title)?;
+        let (line, mut end) = (self.line_start(mark), self.line_end(mark));
+        let next = |end| self.next_line(end).map(|start| start..self.line_end(start));
+        let is_quote = |line: &Range<usize>| {
+            let text = &self.source[line.clone()];
+            is_empty_line(text) && text.contains('>')
+        };
+        while let Some(empty) = next(end).filter(is_quote) {
+            end = empty.end;
+        }
+        if line < mark {
+            // The marks before it are of something that stays.
+            let around = self.blocks[title].containers.iter().rev().nth(1);
+            let is_first = !self.source[line..mark].trim().is_empty();
+            if is_first && !matches!(around, None | Some(Container::Quote(_))) {
+                return Some(self.without_first(title, mark, end));
+            }
+            return Some(Change { range: mark..end, ..Default::default() });
+        }
+        if !self.touches_above(mark) {
+            // The empty lines above it are enough.
+            while let Some(blank) = next(end).filter(|line| self.source[line.clone()].trim().is_empty()) {
+                if self.next_line(blank.end).is_none() {
+                    break;
+                }
+                end = blank.end;
+            }
+        }
+        Some(Change { range: line..self.next_line(end).unwrap_or(end), ..Default::default() })
+    }
+
     /// The first text of an alert goes out of it, to above it. If that is all, the alert goes too.
     fn leave_alert(&self, block: usize) -> Option<Change> {
         let title = block.checked_sub(1).filter(|title| matches!(self.blocks[*title].kind, Kind::AlertTitle(_)))?;
@@ -559,10 +673,7 @@ impl<'a> Page<'a> {
         let target = self.target(block)?;
         let raw = self.relead(target.raw(), block, &lead);
         let text = settle_start(&raw, &target.place().paragraph(quotes(&self.blocks[block]) - 1));
-        let line = self.line_start(self.blocks[title].src.start);
-        // An item can have its mark on this line.
-        let start = line + self.source[line..].find("[!")?;
-        let start = line + self.source[line..start].rfind('>')?;
+        let start = self.alert_mark(title)?;
         let is_in = |next: &Block| next.containers.get(..=depth) == self.blocks[block].containers.get(..=depth);
         let Some(next) =
             self.blocks.get(block + 1).filter(|next| is_in(next) && !matches!(next.kind, Kind::AlertTitle(_)))
@@ -646,7 +757,7 @@ impl<'a> Page<'a> {
     fn join_above(&self, block: usize) -> Option<Change> {
         let above = block.checked_sub(1)?;
         let start = self.target(block)?.all().start;
-        if let Some(rule) = self.without_rule(above) {
+        if let Some(rule) = self.without_rule(above).or_else(|| self.without_alert(above)) {
             let caret = (start + rule.text.len()).saturating_sub(rule.range.len());
             return Some(Change { select: caret..caret, ..rule });
         }
@@ -676,7 +787,7 @@ impl<'a> Page<'a> {
     pub fn delete_after(&self, block: usize) -> Option<Change> {
         let below = block + 1;
         let caret = self.target(block)?.all();
-        if let Some(rule) = self.without_rule(below) {
+        if let Some(rule) = self.without_rule(below).or_else(|| self.without_alert(below)) {
             return Some(Change { select: caret.end..caret.end, ..rule });
         }
         let next = self.target(below)?;

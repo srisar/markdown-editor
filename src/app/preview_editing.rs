@@ -7,14 +7,14 @@ use std::ops::Range;
 
 use mdcore::cells;
 use mdcore::edit::Change;
-use mdcore::flow::{Page, Point};
+use mdcore::flow::{Page, Point, fill_alert};
 use mdcore::listing::{Listing, is_code};
-use mdcore::model::{Block, Document, Kind, block_at, open_place, parse_with};
+use mdcore::model::{Block, Document, Kind, alert_title, block_at, is_empty_alert, open_place, parse_open, parse_with};
 use mdcore::table::Action;
 use mdcore::typing::Target as Text;
 
 use super::*;
-use crate::viewer::{Caret, PRESSED_BELOW, PRESSED_TEXT, joined, neighbour, text_at, text_of};
+use crate::viewer::{Caret, PRESSED_BELOW, PRESSED_TEXT, PRESSED_TITLE, can_type, joined, neighbour, text_at, text_of};
 
 #[derive(Default)]
 pub(super) struct PreviewEditing {
@@ -134,10 +134,66 @@ impl App {
         match self.viewer.pressed_caret() {
             _ if on == PRESSED_BELOW && !self.viewer.has_selection() => self.go_below(),
             Some(caret) if on == PRESSED_TEXT || !caret.is_empty() => self.go_to(caret, false),
-            // Such as code, or a selection that starts in a table and ends below it. That can be
-            // copied, but not typed over.
-            _ => self.leave_preview(),
+            _ => match self.viewer.pressed_title().filter(|_| on == PRESSED_TITLE) {
+                Some(title) => self.go_into_alert(title, false),
+                // Such as code, or a selection that starts in a table and ends below it. That can be
+                // copied, but not typed over.
+                None => self.leave_preview(),
+            },
         }
+    }
+
+    /// Goes to the start of the text in an alert, whose title is a block. If it has none, the preview shows a
+    /// line for it, which comes into the source when something is typed.
+    fn go_into_alert(&self, title: usize, by_line: bool) {
+        let doc = self.viewer.document();
+        if !is_empty_alert(&doc.blocks, title) {
+            return match doc.blocks.get(title + 1).and_then(|block| text_at(block, 0, 0)) {
+                Some(_) => self.go_to(self.caret_at(title + 1, 0), by_line),
+                None => self.leave_preview(),
+            };
+        }
+        let Some((end, _)) = self.sci.with_text(|text| alert_title(text, doc.blocks[title].src.start)) else { return };
+        self.set_in_preview(true);
+        self.preview.all.set(false);
+        self.preview.missing.set(None);
+        self.sci.select(end..end);
+        self.editor_followed();
+        if !by_line {
+            self.viewer.forget_line_step();
+        }
+        self.show_open_line();
+        self.update_status();
+    }
+
+    /// Whether the caret is in an alert that shows a line for it which the source doesn't have.
+    pub(super) fn needs_alert_line(&self) -> bool {
+        self.wait_for_preview();
+        let doc = self.viewer.document();
+        let Some(caret) = self.viewer.caret() else { return false };
+        let title = caret.block.checked_sub(1).map(|title| &doc.blocks[title].kind);
+        matches!(title, Some(Kind::AlertTitle(_)))
+            && text_of(&doc.blocks[caret.block]).is_some_and(|rich| rich.text.is_empty())
+            && self.sci.with_text(|text| alert_title(text, self.sci_caret().1)).is_some()
+    }
+
+    pub(super) fn add_alert_line(&self) {
+        let (at, eol) = (self.sci_caret().1, self.eol());
+        if let Some(line) = self.sci.with_text(|text| fill_alert(text, at, eol)) {
+            self.edit(line);
+            self.wait_for_preview();
+        }
+    }
+
+    /// Makes a change where the caret is. If that needs a new line in an alert, both are one step for undo.
+    fn in_alert_line(&self, change: impl FnOnce()) {
+        if !self.needs_alert_line() {
+            return change();
+        }
+        self.as_one_step(|| {
+            self.add_alert_line();
+            change();
+        });
     }
 
     /// Goes to the end of the last text. If the document ends with something else, or is empty,
@@ -235,6 +291,17 @@ impl App {
         self.update_status();
     }
 
+    /// Puts the caret where it is in the source. If the preview can't show that, it leaves it.
+    pub(super) fn go_to_selection(&self) {
+        self.set_in_preview(true);
+        self.preview.all.set(false);
+        self.preview.missing.set(None);
+        self.viewer.forget_line_step();
+        self.editor_followed();
+        self.show_preview_caret();
+        self.show_open_line();
+    }
+
     /// The editor may have scrolled to its caret, which must not move the preview.
     fn editor_followed(&self) {
         self.followed_to.set(self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0));
@@ -252,7 +319,7 @@ impl App {
         {
             return self.viewer.set_caret(Some(caret));
         }
-        if self.stale.get() {
+        if self.stale.get() || self.parsing.get() {
             // The text has changed since, and that version is on its way. Until then the preview
             // keeps the caret where it was.
             return;
@@ -285,7 +352,14 @@ impl App {
                 anchor: anchor.offset,
                 caret: at.offset,
             })),
-            None => self.leave_preview(),
+            None => {
+                self.leave_preview();
+                if self.find.from_preview.get() {
+                    // Shows at least what is around it.
+                    self.followed_to.set(-1);
+                    self.sync_viewer();
+                }
+            }
         }
     }
 
@@ -331,6 +405,10 @@ impl App {
             self.change_table(Action::Tidy);
             self.wait_for_preview();
         }
+        self.in_alert_line(|| self.change_text(change));
+    }
+
+    fn change_text(&self, change: impl FnOnce(&Text, Range<usize>) -> Change) {
         let Some(caret) = self.viewer.caret().filter(|caret| caret.from == caret.block) else { return };
         let doc = self.viewer.document();
         let syntax = self.settings.borrow().syntax;
@@ -346,7 +424,30 @@ impl App {
 
     /// Runs `change` on the paragraphs with the selection. Does nothing in a table or in code.
     fn edit_page(&self, change: impl FnOnce(&Page, Point, Point) -> Option<Change>) {
-        self.wait_for_preview();
+        if !self.needs_alert_line() {
+            return self.change_page(change);
+        }
+        // The line only comes into the source if there is something to change.
+        let Some((from, to)) = self.viewer.caret().map(points) else { return };
+        let (at, syntax, eol) = (self.sci_caret().1, self.settings.borrow().syntax, self.eol());
+        let changes = self.sci.with_text(|text| {
+            let line = fill_alert(text, at, eol)?;
+            let mut source = text.to_string();
+            source.replace_range(line.range.clone(), &line.text);
+            let blocks = parse_open(&source, syntax, open_place(&source, line.select.end)).blocks;
+            let change = change(&Page { source: &source, blocks: &blocks, syntax, eol }, from, to)?;
+            Some((line, change))
+        });
+        if let Some((line, change)) = changes {
+            self.as_one_step(|| {
+                self.edit(line);
+                self.wait_for_preview();
+                self.edit(change);
+            });
+        }
+    }
+
+    fn change_page(&self, change: impl FnOnce(&Page, Point, Point) -> Option<Change>) {
         let doc = self.viewer.document();
         let is_page = |caret: &Caret| !is_table(&doc, caret.block) && !is_code(&doc.blocks[caret.block]);
         let Some(caret) = self.selected_text().filter(is_page) else { return };
@@ -624,7 +725,7 @@ impl App {
                 Kind::Table { align, rows } if !forward => (rows.len() - 1, align.len() - 1),
                 _ => (0, 0),
             };
-            let end = text_at(&doc.blocks[block], row, column)?.text.len();
+            let end = text_at(&doc.blocks[block], row, column).map_or(0, |text| text.text.len());
             let offset = if forward { 0 } else { end };
             Some(to(Caret { row, column, ..self.caret_at(block, offset) }))
         };
@@ -655,7 +756,7 @@ impl App {
             _ if control && !in_table => {
                 // A selection only goes as far as it can.
                 let can_go = |block: &usize| {
-                    if shift { joined(&doc, from.block, *block) } else { text_at(&doc.blocks[*block], 0, 0).is_some() }
+                    if shift { joined(&doc, from.block, *block) } else { can_type(&doc, *block) }
                 };
                 let mut blocks = 0..doc.blocks.len();
                 let block = if forward { blocks.rfind(can_go) } else { blocks.find(can_go) };
@@ -678,7 +779,11 @@ impl App {
             }),
         };
         if let Some(found) = found {
-            self.go_to(found, matches!(key, VK_UP | VK_DOWN));
+            let by_line = matches!(key, VK_UP | VK_DOWN);
+            match doc.blocks[found.block].kind {
+                Kind::AlertTitle(_) => self.go_into_alert(found.block, by_line),
+                _ => self.go_to(found, by_line),
+            }
         }
     }
 
@@ -755,11 +860,9 @@ impl App {
                 }
             }
             cmd::IMAGE => self.choose_picture(),
-            // Searching selects what it finds in the editor.
-            cmd::FIND | cmd::REPLACE | cmd::FIND_NEXT | cmd::FIND_PREVIOUS => {
-                self.leave_preview();
-                return false;
-            }
+            // What is found is selected here too.
+            cmd::FIND | cmd::REPLACE | cmd::FIND_NEXT | cmd::FIND_PREVIOUS => return false,
+            cmd::FIND_CASE | cmd::FIND_WORD | cmd::FIND_CLOSE | cmd::REPLACE_ONE | cmd::REPLACE_ALL => return false,
             _ if self.in_table() => return self.table_command(command),
             // These are about lines, and a paragraph can have several.
             cmd::DUPLICATE | cmd::MOVE_UP | cmd::MOVE_DOWN => {}
@@ -769,18 +872,18 @@ impl App {
             cmd::QUOTE => {
                 let remove = |lines: &str| blocks::remove_alert(lines, self.eol());
                 if !self.convert_alert(remove) {
-                    self.convert_text(|| self.convert_lines(|lines| edit::toggle_prefix(lines, "> ")));
+                    // An alert in a list goes into the quote with its title.
+                    self.convert_shown(|| self.convert_lines(|lines| edit::toggle_prefix(lines, "> ")));
                 }
             }
             cmd::CODE_BLOCK => self.convert_text(|| self.toggle_code_block()),
-            cmd::TABLE => self.insert_after_text(&self.new_table(), blocks::TABLE_TITLE),
+            cmd::TABLE => self.in_alert_line(|| self.insert_after_text(&self.new_table(), blocks::TABLE_TITLE)),
             cmd::RULE => {
                 let (text, select) = self.new_rule();
-                self.insert_after_text(&text, select);
+                self.in_alert_line(|| self.insert_after_text(&text, select));
             }
             cmd::FOOTNOTE => {
-                self.wait_for_preview();
-                self.while_changing(|| self.insert_footnote());
+                self.in_alert_line(|| self.while_changing(|| self.insert_footnote()));
             }
             level if (cmd::HEADING..=cmd::HEADING + 6).contains(&level) => {
                 let level = (level - cmd::HEADING) as usize;
@@ -789,9 +892,11 @@ impl App {
             alert if (cmd::ALERT..cmd::ALERT + ALERTS.len() as u16).contains(&alert) => {
                 let (_, label) = ALERTS[(alert - cmd::ALERT) as usize];
                 let set = |lines: &str| blocks::set_alert(lines, label, self.eol());
-                if !self.convert_alert(set) {
-                    self.convert_text(|| self.make_alert(label));
-                }
+                self.in_alert_line(|| {
+                    if !self.convert_alert(set) {
+                        self.convert_text(|| self.make_alert(label));
+                    }
+                });
             }
             _ => return false,
         }
@@ -862,6 +967,15 @@ impl App {
 
     /// Runs something that turns whole lines into something else, on whole paragraphs.
     fn convert_text(&self, convert: impl FnOnce()) {
+        let is_inside = self.viewer.caret().is_some_and(|caret| caret.from == caret.block);
+        if is_inside && !self.preview.all.get() {
+            // The title of an alert without text stays what it is.
+            return self.in_alert_line(|| self.convert_shown(convert));
+        }
+        self.convert_shown(convert);
+    }
+
+    fn convert_shown(&self, convert: impl FnOnce()) {
         self.as_one_step(|| {
             let all = self.preview.all.get();
             self.edit_page(|page, from, to| page.unwrap(from.block, to.block));

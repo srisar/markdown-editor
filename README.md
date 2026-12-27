@@ -9,8 +9,27 @@ The first row has the menus, the document, undo, search and the three views. The
 put into the text, and is grey where that isn't possible. The table button asks for the number of columns and rows.
 Buttons that don't fit are behind the "…" at the end of their row.
 
+It has two styles, glossy buttons, with menus and windows to match, and groups with their names, and its icons can have
+colours or not. Choose that in the View menu, below the theme, or in **File > Settings > Toolbar**.
+
+While one of the menus is open, the mouse or the left and right arrow keys go to the others.
 Alt+F, Alt+E and Alt+V open the menus, and Alt+I a menu with what is in the second row. **View > Formatting toolbar**
 hides that row.
+
+## Find and Replace
+
+Ctrl+F opens a bar below the toolbar, and Ctrl+H the same bar with a field for the new text, which
+is on a second line in a narrow window. While you type, all matches are marked in the editor and the nearest one is
+selected, in the preview too if the caret is there.
+
+| Key | Does |
+| --- | --- |
+| Enter, Shift+Enter | Next or previous match; in the second field, Enter replaces |
+| F3, Shift+F3 | The same from anywhere, also when the bar is closed |
+| Alt+C, Alt+W | Match case, whole word |
+| Ctrl+Alt+Enter | Replaces all |
+| Tab | The other field |
+| Esc | Closes the bar |
 
 ## Typing in the preview
 
@@ -23,6 +42,7 @@ empty document, starts a new paragraph. The toolbar and the Edit menu work there
 | Shift+Enter | A line break in the same paragraph |
 | Tab, Shift+Tab | Moves a list item in or out |
 | Backspace at the start | Turns a heading, item or quote into normal text; joins paragraphs |
+| Click on the title of a note or tip | Goes into it, also when it is empty, as the arrow keys do; Backspace there removes it |
 | Ctrl+click | Opens a link |
 | Esc | Leaves the text, so that the arrow keys scroll |
 
@@ -92,9 +112,11 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 ## Layout
 
 - `core/`: everything that doesn't need a window: parsing, editing rules, encodings, links, settings.
-- `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus.
+- `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus. `src/menu_bar.rs`: going
+  from one open menu to the next.
   `src/clipboard.rs`: copying and pasting.
-- `src/toolbar.rs`: the toolbar. `src/table_grid.rs`: the squares for the size of a new table.
+- `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glossy menus, lists and buttons. `src/find_bar.rs`: the bar for Find and Replace; `src/app/finding.rs` has what it does.
+  `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
   `src/settings_window.rs`. `src/picker.rs`: the searchable list of fonts and languages.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.
@@ -102,7 +124,9 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
   `core/src/cells.rs` and `core/src/table.rs` those of tables, and `core/src/listing.rs` those of code.
   `src/viewer/editing.rs` has the caret and `src/viewer/bar.rs` the bar. The keys and commands are in
   `src/app/preview_editing.rs`, `src/app/table_editing.rs` and `src/app/code_editing.rs`.
-- `vendor/`: Scintilla's source code.
+- `assets/`: the program's icon. `icon.svg` is the drawing; `app.ico` has every size, with the small ones drawn
+  separately so that they are sharp. `build.rs` puts it into the program.
+- `vendor/`: Scintilla's source code, and the font with the icons.
 
 Settings are kept in `%APPDATA%\Markdown Editor\settings.txt`; set `MARKDOWN_EDITOR_CONFIG` to use another folder.
 `--measure-startup <report> [file]` writes the milliseconds until the editor and the preview were drawn, then closes.

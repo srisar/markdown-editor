@@ -4,6 +4,7 @@
 use super::bar::{BAR_HEIGHT, has_bar};
 use super::*;
 use mdcore::listing::is_code;
+use mdcore::model::is_empty_alert;
 
 /// Sent to the owner after a click or a selection; `wparam` is one of `PRESSED_…`.
 pub const WM_VIEWER_PRESSED: u32 = WM_APP + 13;
@@ -13,6 +14,8 @@ pub const PRESSED_OTHER: usize = 0;
 pub const PRESSED_TEXT: usize = 1;
 /// Below the last block, or in an empty document.
 pub const PRESSED_BELOW: usize = 2;
+/// On the title of an alert.
+pub const PRESSED_TITLE: usize = 3;
 /// Sent to the owner before a click is handled, so that it can bring the preview up to date.
 pub const WM_VIEWER_PRESSING: u32 = WM_APP + 16;
 /// Sent to the owner for each character typed in the preview; `wparam` is a UTF-16 unit.
@@ -77,6 +80,11 @@ pub fn text_at(block: &Block, row: usize, column: usize) -> Option<Editable<'_>>
         _ => text_of(block)?,
     };
     Some(Editable { text: &rich.text, rich: Some(rich) })
+}
+
+/// Whether the caret can go to a block: to its text, or into an alert that has only its title.
+pub fn can_type(doc: &Document, block: usize) -> bool {
+    text_at(&doc.blocks[block], 0, 0).is_some() || is_empty_alert(&doc.blocks, block)
 }
 
 /// Whether a selection can go from one block to another: text outside of tables, or parts of the same
@@ -174,9 +182,15 @@ impl State {
             PRESSED_BELOW
         } else if self.editable_at(x, y).is_some() {
             PRESSED_TEXT
+        } else if self.locate(x, y).is_some_and(|(pos, _)| self.is_title(pos.block)) {
+            PRESSED_TITLE
         } else {
             PRESSED_OTHER
         }
+    }
+
+    fn is_title(&self, block: usize) -> bool {
+        matches!(self.doc.blocks.get(block), Some(Block { kind: Kind::AlertTitle(_), .. }))
     }
 
     /// The cell at a point: its block and run.
@@ -348,6 +362,13 @@ impl Viewer {
         self.state.borrow().caret()
     }
 
+    /// The title of an alert that was clicked.
+    pub fn pressed_title(&self) -> Option<usize> {
+        let state = self.state.borrow();
+        let (from, to) = state.selection;
+        (from == to && state.is_title(to.block)).then_some(to.block)
+    }
+
     /// Shows the caret, or stops editing.
     pub fn set_caret(&self, caret: Option<Caret>) {
         let goal = self.state.borrow().editing.as_ref().and_then(|editing| editing.goal);
@@ -408,7 +429,10 @@ impl Viewer {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), BLINK);
             if !editing {
-                let _ = DestroyCaret();
+                // With the keyboard elsewhere, the caret is that of a field.
+                if focused(self.hwnd) {
+                    let _ = DestroyCaret();
+                }
                 return;
             }
             let time = GetCaretBlinkTime();
@@ -518,6 +542,9 @@ impl Viewer {
             }
         }
         let block = neighbour(&state.doc, pos.block, down, in_text)?;
+        if state.is_title(block) {
+            return Some(Caret { from: block, block, row: 0, column: 0, anchor: 0, caret: 0 });
+        }
         state.measure(block);
         let run = match &state.doc.blocks[block].kind {
             Kind::Table { align, rows } => {
@@ -556,10 +583,11 @@ impl Viewer {
 
 }
 
-/// The next block above or below that has text to edit. A selection (`in_text`) can't go to all of them.
+/// The next block above or below that has text to edit, or is an alert without any. A selection (`in_text`)
+/// can't go to all of them.
 pub fn neighbour(doc: &Document, block: usize, down: bool, in_text: bool) -> Option<usize> {
     let has_text = |index: &usize| {
-        if in_text { joined(doc, block, *index) } else { text_at(&doc.blocks[*index], 0, 0).is_some() }
+        if in_text { joined(doc, block, *index) } else { can_type(doc, *index) }
     };
     if down { (block + 1..doc.blocks.len()).find(has_text) } else { (0..block).rev().find(has_text) }
 }

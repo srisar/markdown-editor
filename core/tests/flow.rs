@@ -2,7 +2,7 @@
 //! `»` a selection.
 use mdcore::cells;
 use mdcore::edit::Change;
-use mdcore::flow::{Page, Point};
+use mdcore::flow::{Page, Point, fill_alert};
 use mdcore::model::*;
 
 fn read(marked: &str) -> (String, std::ops::Range<usize>) {
@@ -126,6 +126,110 @@ fn an_alert_does_not_stay_without_text() {
     assert_eq!(backspace("> [!TIP]\n> ¦a\n>\n> b\n"), "¦a\n\n> [!TIP]\n> b\n");
     assert_eq!(enter("> [!NOTE]\n> ¦\n"), "¦\n");
     assert_eq!(backspace("> [!TIP]\n> a\n>\n> ¦b\n"), "> [!TIP]\n> a\n>\n¦b\n");
+}
+
+/// Goes into the alert with the title that is block `title`, for typing.
+fn fill(source: &str, title: usize) -> Option<String> {
+    let blocks = parse(source).blocks;
+    assert!(matches!(blocks[title].kind, Kind::AlertTitle(_)), "{source:?}");
+    let eol = if source.contains("\r\n") { "\r\n" } else { "\n" };
+    if !is_empty_alert(&blocks, title) {
+        return None;
+    }
+    // While the caret is there, the line is shown although the source doesn't have it.
+    let end = alert_title(source, blocks[title].src.start).unwrap().0;
+    assert_eq!(open_place(source, end), Some(end), "{source:?}");
+    let open = parse_open(source, Syntax::default(), Some(end)).blocks;
+    assert_eq!(open.len(), blocks.len() + 1, "{source:?}");
+    let Kind::Paragraph(rich) = &open[title + 1].kind else { panic!("{source:?}") };
+    assert_eq!((rich.text.as_str(), open[title + 1].src.start), ("", end), "{source:?}");
+    let without: Vec<Block> = [&open[..=title], &open[title + 2..]].concat();
+    assert!(without.iter().map(|block| &block.kind).eq(blocks.iter().map(|block| &block.kind)), "{source:?}");
+    let found = cells::find(source, &open, end, Syntax::default()).unwrap();
+    assert_eq!((found.block, found.offset), (title + 1, 0), "{source:?}");
+    let change = fill_alert(source, end, eol)?;
+    let mut out = source.to_string();
+    out.replace_range(change.range, &change.text);
+    out.insert(change.select.end, '¦');
+    Some(out)
+}
+
+#[test]
+fn an_empty_alert_gets_a_line_to_type_in() {
+    let fill = |source, title| fill(source, title).unwrap();
+    assert_eq!(fill("> [!TIP]\n\nnormal text", 0), "> [!TIP]\n> ¦\n\nnormal text");
+    assert_eq!(fill("> [!TIP]\r\n\r\nnormal text", 0), "> [!TIP]\r\n> ¦\r\n\r\nnormal text");
+    assert_eq!(fill("> [!TIP]", 0), "> [!TIP]\n> ¦");
+    assert_eq!(fill("a\n\n> [!TIP]\n>\n\nb\n", 1), "a\n\n> [!TIP]\n> ¦\n\nb\n");
+    assert_eq!(fill("a\n\n> [!TIP]\n> \n\nb\n", 1), "a\n\n> [!TIP]\n> ¦\n\nb\n");
+    assert_eq!(fill("- > [!TIP]\n\nb\n", 0), "- > [!TIP]\n  > ¦\n\nb\n");
+    assert_eq!(fill("> > [!TIP]\n\nb\n", 0), "> > [!TIP]\n> > ¦\n\nb\n");
+    assert_eq!(fill("> [!TIP]\n\n> [!TIP]\n> b\n", 0), "> [!TIP]\n> ¦\n\n> [!TIP]\n> b\n");
+    assert_eq!(fill("> [!TIP]\n> <!-- n -->\n", 0), "> [!TIP]\n> ¦\n> <!-- n -->\n");
+    assert_eq!(fill("x[^a]\n\n[^a]: > [!TIP]\n\nb\n", 1), "x[^a]\n\n[^a]: > [!TIP]\n    > ¦\n\nb\n");
+}
+
+#[test]
+fn link_addresses_in_an_alert_stay_apart_from_what_is_typed() {
+    let fill = |source| fill(source, 1).unwrap();
+    assert_eq!(fill("[a]\n\n> [!TIP]\n> [a]: u\n"), "[a]\n\n> [!TIP]\n> ¦\n>\n> [a]: u\n");
+    assert_eq!(fill("[a]\n\n> [!TIP]\n>\n> [a]: u\n"), "[a]\n\n> [!TIP]\n> ¦\n>\n> [a]: u\n");
+    assert_eq!(fill("[a]\r\n\r\n> [!TIP]\r\n> [a]: u"), "[a]\r\n\r\n> [!TIP]\r\n> ¦\r\n>\r\n> [a]: u");
+}
+
+#[test]
+fn an_alert_with_text_needs_no_line() {
+    for source in ["> [!TIP]\n> a\n", "> [!TIP]\n> - a\n", "> [!TIP]\n> ```\n> a\n> ```\n", "- > [!TIP]\n  > a\n"] {
+        assert_eq!(fill(source, 0), None, "{source:?}");
+    }
+    assert_eq!(fill("> [!TIP]\n> > [!NOTE]\n> > a\n", 0), None);
+}
+
+#[test]
+fn an_empty_alert_goes_away_from_the_text_beside_it() {
+    assert_eq!(backspace("> [!TIP]\n\n¦normal text"), "¦normal text");
+    assert_eq!(backspace("> [!TIP]\r\n\r\n¦normal text"), "¦normal text");
+    assert_eq!(backspace("a\n\n> [!TIP]\n\n¦b\n"), "a\n\n¦b\n");
+    assert_eq!(backspace("a\n\n> [!TIP]\n>\n> \n\n¦b\n"), "a\n\n¦b\n");
+    assert_eq!(backspace("a\n> [!TIP]\n\n¦b\n"), "a\n\n¦b\n");
+    assert_eq!(delete("a¦\n\n> [!TIP]\n\nb\n"), "a¦\n\nb\n");
+    assert_eq!(delete("a¦\n\n> [!TIP]\n"), "a¦\n\n");
+    // The rest of an item stays in it.
+    assert_eq!(backspace("- > [!TIP]\n\n  ¦b\n"), "- ¦b\n");
+    assert_eq!(backspace("- > [!TIP]\r\n  >\r\n\r\n  ¦b\r\n  c\r\n"), "- ¦b\r\n  c\r\n");
+    assert_eq!(delete("a¦\n\n1. > [!TIP]\n\n   b\n\n   c\n"), "a¦\n\n1. b\n\n   c\n");
+    assert_eq!(backspace("> - > [!TIP]\n>\n>   ¦b\n"), "> - ¦b\n");
+    let hidden = "a¦\n\n- > [!TIP]\n\n  <!-- n -->\n\n  b\n";
+    assert_eq!(delete(hidden), "a¦\n\n- <!-- n -->\n\n  b\n");
+    // But not the text of another quote.
+    assert_eq!(delete("a¦\n\n> - > [!TIP]\n\n>   b\n"), "a¦\n\n> - \n\n>   b\n");
+    // Whatever it is, and however far in it is.
+    let shown = |source: &str| -> Vec<(Kind, usize)> {
+        let blocks = parse(source).blocks.into_iter().filter(|block| !matches!(block.kind, Kind::AlertTitle(_)));
+        let kind = |kind| match kind {
+            Kind::Paragraph(rich) => Kind::Paragraph(Rich { text: rich.text, ..Default::default() }),
+            other => other,
+        };
+        blocks.map(|block| (kind(block.kind), block.containers.len())).collect()
+    };
+    for source in [
+        "a¦\n\n- > [!TIP]\n\n\tb\n",
+        "a¦\n\n-\t> [!TIP]\n\n    b\n",
+        "a¦\n\n- > [!TIP]\n\n    b\n\n  c\n",
+        "a¦\n\n- > [!TIP]\n\n  ---\n\n  b\n",
+        "a¦\n\n- > [!TIP]\n\n  [ ] b\n",
+        "a¦\n\n- > [!TIP]\n\n      b\n\n  c\n",
+        "a¦\n\n- > [!TIP]\n\n  - b\n  - c\n",
+        "a¦\n\n- > [!TIP]\n\n  | b |\n  |---|\n",
+    ] {
+        let out = delete(source);
+        assert!(!out.contains("TIP"), "{source:?}: {out:?}");
+        assert_eq!(shown(&out.replace('¦', "")), shown(&source.replace('¦', "")), "{source:?}: {out:?}");
+    }
+    // What isn't shown stays.
+    assert_eq!(backspace("> [!TIP]\n> <!-- n -->\n\n¦b\n"), "> <!-- n -->\n\n¦b\n");
+    // One with text does too.
+    assert_eq!(delete("a¦\n\n> [!TIP]\n> b\n"), "a¦\n\n> [!TIP]\n> b\n");
 }
 
 #[test]

@@ -13,7 +13,7 @@ use mdcore::insert;
 use mdcore::links::{Target, classify};
 use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
-use mdcore::settings::{Font, Settings, Theme as ThemeChoice, View};
+use mdcore::settings::{Font, Settings, Theme as ThemeChoice, ToolbarStyle, View};
 use mdcore::style::State;
 use mdcore::text::{self, Encoding, Eol};
 use windows::Win32::Foundation::*;
@@ -26,23 +26,28 @@ use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreci
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, SetWindowTheme, WM_MOUSELEAVE,
+    DRAWITEMSTRUCT, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, SetWindowTheme, WM_MOUSELEAVE,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
 mod code_editing;
+mod finding;
 mod preview_editing;
 mod table_editing;
 
 use crate::clipboard::{self, Content};
 use crate::commands as cmd;
+use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
+use crate::find_bar::{FindBar, Shown};
+use crate::icons;
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
+use crate::menu_bar::MenuBar;
 use crate::sci::*;
 use crate::settings_window;
 use crate::table_grid;
@@ -90,13 +95,6 @@ struct Fonts {
     small_icons: HFONT,
 }
 
-struct Find {
-    dialog: HWND,
-    request: FINDREPLACEW,
-    needle: [u16; 512],
-    replacement: [u16; 512],
-}
-
 pub struct App {
     hwnd: HWND,
     sci: Sci,
@@ -117,6 +115,8 @@ pub struct App {
     notice: RefCell<String>,
     status: RefCell<String>,
     dragging_splitter: Cell<bool>,
+    /// The toolbar button whose menu is open.
+    open_menu: Cell<Option<u16>>,
     parser: Sender<Job>,
     parsing: Cell<bool>,
     /// The text changed while the last version was still being parsed.
@@ -128,9 +128,7 @@ pub struct App {
     /// Where the editor was put to follow the preview; that scroll must not echo back.
     followed_to: Cell<isize>,
     preview: preview_editing::PreviewEditing,
-    find: RefCell<Find>,
-    /// The message number the find dialog uses.
-    find_event: u32,
+    find: FindBar,
     measure: Option<PathBuf>,
     editor_painted: Cell<Option<f64>>,
 }
@@ -169,13 +167,13 @@ pub fn run() -> Result<()> {
 
     unsafe {
         OleInitialize(None)?;
+        icons::load();
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_procedure),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
             lpszClassName: w!("MarkdownEditor"),
             ..Default::default()
         };
@@ -185,6 +183,7 @@ pub fn run() -> Result<()> {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1200, 800,
             None, None, Some(instance), None,
         )?;
+        set_window_icons(hwnd, GetDpiForWindow(hwnd));
 
         let config = config_folder();
         let settings = config
@@ -204,6 +203,12 @@ pub fn run() -> Result<()> {
             undo: false,
             redo: false,
             second: settings.toolbar,
+            style: settings.toolbar_style,
+            coloured: settings.coloured_icons,
+            find: Shown::Closed,
+            case: false,
+            word: false,
+            found: false,
         };
         let app = Rc::new(App {
             hwnd,
@@ -221,6 +226,7 @@ pub fn run() -> Result<()> {
             notice: RefCell::default(),
             status: RefCell::default(),
             dragging_splitter: Cell::new(false),
+            open_menu: Cell::new(None),
             parser,
             parsing: Cell::new(false),
             stale: Cell::new(false),
@@ -229,13 +235,7 @@ pub fn run() -> Result<()> {
             viewer_leads: Cell::new(false),
             followed_to: Cell::new(-1),
             preview: Default::default(),
-            find_event: RegisterWindowMessageW(FINDMSGSTRINGW),
-            find: RefCell::new(Find {
-                dialog: HWND::default(),
-                request: FINDREPLACEW::default(),
-                needle: [0; 512],
-                replacement: [0; 512],
-            }),
+            find: FindBar::new(hwnd, instance)?,
             measure,
             editor_painted: Cell::new(None),
             settings: RefCell::new(settings),
@@ -244,18 +244,16 @@ pub fn run() -> Result<()> {
         save_text_on_crash();
         app.start(file)?;
 
-        let accelerators = cmd::accelerators()?;
+        let (accelerators, searching) = (cmd::accelerators(true)?, cmd::accelerators(false)?);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            let dialog = app.find.borrow().dialog;
-            if !dialog.is_invalid() && IsDialogMessageW(dialog, &message).as_bool() {
-                continue;
-            }
             if message.message == WM_DROPFILES {
                 app.dropped(HDROP(message.wParam.0 as _));
                 continue;
             }
-            if TranslateAcceleratorW(hwnd, accelerators, &message) != 0 
+            let accelerators = if app.find.is_field(message.hwnd) { searching } else { accelerators };
+            if app.find_key(&message)
+                || TranslateAcceleratorW(hwnd, accelerators, &message) != 0
                 || app.key_pressed(&message)
                 || app.preview_key(&message)
                 || app.typed(&message)
@@ -343,7 +341,7 @@ impl App {
     /// Positions the editor and the preview.
     fn arrange(&self) {
         let client = self.client();
-        let top = self.toolbar.height(&self.menu_look());
+        let top = self.toolbar.height(client.right, &self.menu_look());
         let height = (client.bottom - top - self.scale(STATUS)).max(0);
         let (editor, preview) = match self.view() {
             View::Editor => (Some((0, client.right)), None),
@@ -371,7 +369,14 @@ impl App {
         place(self.sci.hwnd, editor, self.scale(10));
         // Until there is something to show, the window's own background looks calmer.
         place(self.viewer.hwnd, preview.filter(|_| self.viewer_ready.get()), 0);
+        self.arrange_find();
         self.redraw();
+    }
+
+    /// Positions the fields of the bar for Find and Replace.
+    fn arrange_find(&self) {
+        let look = self.menu_look();
+        self.find.arrange(self.toolbar.find_places(self.client().right, &look).as_ref(), &look);
     }
 
     fn redraw(&self) {
@@ -412,6 +417,7 @@ impl App {
             set_menu_theme(dark);
         }
         self.toolbar.set_look(&self.menu_look());
+        self.find.set_look(&self.menu_look());
         self.redraw();
     }
 
@@ -474,6 +480,7 @@ impl App {
     }
 
     fn show_settings(&self) {
+        let field = self.find.focused();
         let shown = viewer::font_families().and_then(|families| {
             let settings = self.settings.borrow().clone();
             let defaults = [EDITOR_FONT, SANS, self.mono];
@@ -481,7 +488,10 @@ impl App {
                 self.apply_settings(settings);
             })
         });
-        self.focus_document();
+        match field {
+            Some(field) => self.find.focus(field),
+            None => self.focus_document(),
+        }
         match shown {
             Ok(()) => self.save_settings(),
             Err(error) => self.notify(&format!("Can't show the settings: {error}")),
@@ -511,6 +521,9 @@ impl App {
         }
         self.sync_viewer();
         self.update_status();
+        if (before.toolbar, before.toolbar_style) != (settings.toolbar, settings.toolbar_style) {
+            self.arrange();
+        }
     }
 
     fn update_title(&self) {
@@ -547,6 +560,12 @@ impl App {
             undo: can(SCI_CANUNDO),
             redo: can(SCI_CANREDO),
             second: self.settings.borrow().toolbar,
+            style: self.settings.borrow().toolbar_style,
+            coloured: self.settings.borrow().coloured_icons,
+            find: self.find.shown.get(),
+            case: self.find.case.get(),
+            word: self.find.word.get(),
+            found: !self.find.matches.borrow().is_empty(),
         };
         if self.toolbar.set_state(state) {
             self.redraw();
@@ -585,7 +604,7 @@ impl App {
         let theme = self.theme.get();
         let client = self.client();
         let look = self.menu_look();
-        let (bar, status) = (self.toolbar.height(&look), client.bottom - self.scale(STATUS));
+        let (bar, status) = (self.toolbar.height(client.right, &look), client.bottom - self.scale(STATUS));
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let screen = BeginPaint(self.hwnd, &mut paint);
@@ -602,6 +621,9 @@ impl App {
             let pixel = self.scale(1).max(1);
             fill(client, theme.page);
             self.toolbar.draw(dc, client.right, &look);
+            if let Some(places) = self.toolbar.find_places(client.right, &look) {
+                self.find.draw(dc, &places, &look);
+            }
             fill(area(0, status, client.right, client.bottom), theme.bar);
             fill(area(0, status, client.right, status + pixel), theme.border);
             if self.view() == View::Split {
@@ -955,6 +977,10 @@ impl App {
         if self.sci.send(SCI_AUTOCACTIVE, 0, 0) != 0 {
             return false;
         }
+        if key == VK_ESCAPE && self.find.is_open() {
+            self.hide_find();
+            return true;
+        }
         let selection = self.sci.selection();
         let line = self.sci.line_at(selection.start);
         if key == VK_TAB && !down(VK_CONTROL) && !down(VK_MENU) && self.state_before(line).in_code() {
@@ -1221,8 +1247,9 @@ impl App {
         let selection = self.sci.selection();
         // In the preview, a link is only looked for in the paragraph or cell with the caret.
         let line = if self.in_preview() { self.source_of_text() } else { None };
+        let needs_line = self.in_preview() && self.needs_alert_line();
         let line = line.unwrap_or_else(|| self.sci.line_range(self.sci.line_at(selection.start)));
-        let found = if line.start <= selection.start && selection.end <= line.end {
+        let found = if !needs_line && line.start <= selection.start && selection.end <= line.end {
             let inside = selection.start - line.start..selection.end - line.start;
             insert::link_at(&self.sci.text_in(line.clone()), inside)
         } else {
@@ -1248,6 +1275,12 @@ impl App {
             Ok(None) => return,
             Err(error) => return self.notify(&format!("Can't show the link box: {error}")),
         };
+        if needs_line {
+            return self.as_one_step(|| {
+                self.add_alert_line();
+                self.replace_in_preview(self.sci.selection(), &text);
+            });
+        }
         if self.in_preview() {
             return self.replace_in_preview(range, &text);
         }
@@ -1348,126 +1381,14 @@ impl App {
         true
     }
 
-    // ---- Find and replace
-
-    fn show_find(&self, replace: bool) {
-        if self.view() == View::Preview {
-            self.set_view(View::Split);
-        }
-        let selection = self.sci.selection();
-        let selected = self.sci.text_in(selection.start..selection.end.min(selection.start + 200));
-        let open = self.find.borrow().dialog;
-        if !open.is_invalid() {
-            unsafe {
-                let _ = SetFocus(Some(open));
-            }
-            return;
-        }
-        let mut find = self.find.borrow_mut();
-        if !selected.is_empty() && !selected.contains(['\r', '\n']) {
-            find.needle = [0; 512];
-            for (slot, unit) in find.needle.iter_mut().zip(selected.encode_utf16()) {
-                *slot = unit;
-            }
-        }
-        let flags = find.request.Flags & (FR_MATCHCASE | FR_WHOLEWORD);
-        // These pointers stay valid: `find` lives inside `App`, which never moves.
-        find.request = FINDREPLACEW {
-            lStructSize: size_of::<FINDREPLACEW>() as u32,
-            hwndOwner: self.hwnd,
-            Flags: FR_DOWN | flags,
-            lpstrFindWhat: PWSTR(find.needle.as_mut_ptr()),
-            wFindWhatLen: size_of_val(&find.needle) as u16,
-            lpstrReplaceWith: PWSTR(find.replacement.as_mut_ptr()),
-            wReplaceWithLen: size_of_val(&find.replacement) as u16,
-            ..Default::default()
-        };
-        let request: *mut FINDREPLACEW = &mut find.request;
-        drop(find);
-        let dialog = unsafe { if replace { ReplaceTextW(request) } else { FindTextW(request) } };
-        self.find.borrow_mut().dialog = dialog;
-    }
-
-    fn find_text(&self) -> (String, String, u32, bool) {
-        let find = self.find.borrow();
-        let read = |units: &[u16]| {
-            let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
-            String::from_utf16_lossy(&units[..end])
-        };
-        let flags = find.request.Flags;
-        let mut search = 0;
-        if flags.contains(FR_MATCHCASE) {
-            search |= SCFIND_MATCHCASE;
-        }
-        if flags.contains(FR_WHOLEWORD) {
-            search |= SCFIND_WHOLEWORD;
-        }
-        (read(&find.needle), read(&find.replacement), search, flags.contains(FR_DOWN))
-    }
-
-    fn find_message(&self, lparam: LPARAM) {
-        let flags = unsafe { (*(lparam.0 as *const FINDREPLACEW)).Flags };
-        if flags.contains(FR_DIALOGTERM) {
-            self.find.borrow_mut().dialog = HWND::default();
-            self.focus_document();
-        } else if flags.contains(FR_FINDNEXT) {
-            self.find_next(flags.contains(FR_DOWN));
-        } else if flags.contains(FR_REPLACE) {
-            let (needle, replacement, search, _) = self.find_text();
-            let selection = self.sci.selection();
-            if self.sci.find(&needle, selection.start, selection.end, search) == Some(selection.clone()) {
-                let end = selection.start + replacement.len();
-                self.change(selection, &replacement, end..end);
-            }
-            self.find_next(true);
-        } else if flags.contains(FR_REPLACEALL) {
-            self.replace_all();
-        }
-    }
-
-    fn find_next(&self, down: bool) {
-        let (needle, _, search, _) = self.find_text();
-        if needle.is_empty() {
-            return self.show_find(false);
-        }
-        let selection = self.sci.selection();
-        let len = self.sci.len();
-        let found = if down {
-            self.sci.find(&needle, selection.end, len, search).or_else(|| self.sci.find(&needle, 0, len, search))
-        } else {
-            self.sci.find(&needle, selection.start, 0, search).or_else(|| self.sci.find(&needle, len, 0, search))
-        };
-        match found {
-            Some(range) => {
-                self.sci.select(range);
-                self.notify("");
-            }
-            None => self.notify(&format!("“{needle}” was not found")),
-        }
-    }
-
-    fn replace_all(&self) {
-        let (needle, replacement, search, _) = self.find_text();
-        if needle.is_empty() {
-            return;
-        }
-        let mut count = 0;
-        let mut at = 0;
-        self.sci.send(SCI_BEGINUNDOACTION, 0, 0);
-        while let Some(range) = self.sci.find(&needle, at, self.sci.len(), search) {
-            self.sci.send(SCI_REPLACETARGET, replacement.len(), replacement.as_ptr() as isize);
-            at = range.start + replacement.len();
-            count += 1;
-        }
-        self.sci.send(SCI_ENDUNDOACTION, 0, 0);
-        self.notify(&format!("Replaced {count}"));
-    }
-
     // ---- Commands
 
     fn set_view(&self, view: View) {
         if view == View::Editor {
             self.leave_preview();
+        }
+        if view == View::Preview && self.find.is_open() {
+            self.hide_find();
         }
         self.settings.borrow_mut().view = view;
         self.arrange();
@@ -1477,14 +1398,24 @@ impl App {
             self.viewer_leads.set(false);
             self.sync_viewer();
         }
-        self.focus_document();
+        if self.find.focused().is_none() {
+            self.focus_document();
+        }
         self.update_status();
     }
 
     fn menu_look(&self) -> menu::Look {
         let fonts = self.fonts.borrow();
         let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
-        menu::Look { theme: self.theme.get(), text: fonts.text, icons: fonts.icons, small_icons: fonts.small_icons, dpi }
+        menu::Look {
+            theme: self.theme.get(),
+            text: fonts.text,
+            icons: fonts.icons,
+            small_icons: fonts.small_icons,
+            dpi,
+            glossy: Cell::new(self.settings.borrow().toolbar_style == ToolbarStyle::Glossy),
+            coloured: self.settings.borrow().coloured_icons,
+        }
     }
 
     fn add_headings(&self, menu: &mut Menu) {
@@ -1500,19 +1431,22 @@ impl App {
         let in_preview = self.in_preview();
         let editing = self.view() != View::Preview || in_preview;
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
+        // These are for the text in the bar for Find and Replace while the keyboard is there.
+        let in_field = with_undo && self.find.focused().is_some();
         let can = |message| self.sci.send(message, 0, 0) != 0;
         let selected = if in_viewer { self.viewer.has_selection() } else { !self.sci.selection().is_empty() };
         let can_cut = !self.sci.selection().is_empty() || (self.settings.borrow().copy_line && !in_preview);
         if with_undo {
-            menu.item(cmd::UNDO, "Undo\tCtrl+Z", can(SCI_CANUNDO), false);
-            menu.item(cmd::REDO, "Redo\tCtrl+Y", can(SCI_CANREDO), false);
+            let can_undo = if in_field { self.find.can_undo() } else { can(SCI_CANUNDO) };
+            menu.item(cmd::UNDO, "Undo\tCtrl+Z", can_undo, false);
+            menu.item(cmd::REDO, "Redo\tCtrl+Y", !in_field && can(SCI_CANREDO), false);
             menu.separator();
-            menu.item(cmd::CUT, "Cut\tCtrl+X", editing && can_cut, false);
+            menu.item(cmd::CUT, "Cut\tCtrl+X", in_field || (editing && can_cut), false);
         }
-        menu.item(cmd::COPY, "Copy\tCtrl+C", selected || (!in_viewer && can_cut), false);
+        menu.item(cmd::COPY, "Copy\tCtrl+C", in_field || selected || (!in_viewer && can_cut), false);
         if with_undo {
             menu.item(cmd::PASTE, "Paste\tCtrl+V", editing && clipboard::can_paste(), false);
-            menu.item(cmd::DELETE, "Delete\tDel", editing && !self.sci.selection().is_empty(), false);
+            menu.item(cmd::DELETE, "Delete\tDel", in_field || (editing && !self.sci.selection().is_empty()), false);
         }
         menu.item(cmd::SELECT_ALL, "Select all\tCtrl+A", true, false);
         Ok(())
@@ -1522,14 +1456,14 @@ impl App {
     fn add_blocks(&self, menu: &mut Menu, editing: bool) -> Result<()> {
         let mut headings = Menu::new()?;
         self.add_headings(&mut headings);
-        menu.submenu("Heading", headings, editing);
+        menu.submenu(icons::HEADING, "Heading", headings, editing);
         menu.item(cmd::BULLETS, "Bulleted list\tCtrl+Shift+8", editing, false);
         menu.item(cmd::NUMBERS, "Numbered list\tCtrl+Shift+7", editing, false);
         menu.item(cmd::TASKS, "Task list\tCtrl+Shift+T", editing, false);
         menu.item(cmd::QUOTE, "Quote\tCtrl+Shift+9", editing, false);
         let mut alerts = Menu::new()?;
         add_alerts(&mut alerts);
-        menu.submenu("Alert", alerts, editing);
+        menu.submenu(icons::ALERT, "Alert", alerts, editing);
         menu.item(cmd::CODE_BLOCK, "Code block\tCtrl+Shift+E", editing, false);
         Ok(())
     }
@@ -1583,17 +1517,46 @@ impl App {
             menu.separator();
             let mut styles = Menu::new()?;
             add_styles(&mut styles, true);
-            menu.submenu("Text style", styles, true);
+            menu.submenu(icons::TEXT_STYLE, "Text style", styles, true);
             menu.item(cmd::LINK, "Link…\tCtrl+K", true, false);
             menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", true, false);
         }
-        if let Some(command) = menu.show(self.hwnd, point.x, point.y, self.theme.get()) {
+        if let Some(command) = menu.show(self.hwnd, point.x, point.y, &self.menu_look()) {
             self.command(command);
         }
         Ok(true)
     }
 
+    /// Shows the menu of a toolbar button, and then others that the mouse or the arrow keys go to from there.
     fn show_menu(&self, which: u16) -> Result<()> {
+        let menus = [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU];
+        let bar = MenuBar::new(menus.map(|command| (command, self.toolbar_place(command))).to_vec());
+        let mut which = which;
+        loop {
+            let mut menu = self.menu_of(which)?;
+            let area = self.toolbar_place(which);
+            self.open_menu.set(Some(which));
+            self.set_hot(Some(which));
+            let (chosen, next) = bar.show(which, menu.handle(), || {
+                menu.show(self.hwnd, area.left, area.bottom + self.scale(2), &self.menu_look())
+            });
+            self.open_menu.set(None);
+            if let Some(next) = next {
+                which = next;
+                continue;
+            }
+            self.set_hot(None);
+            match chosen {
+                // The Edit menu is about the field with the keyboard, but the button in the toolbar isn't.
+                Some(cmd::UNDO) if which == cmd::EDIT_MENU && self.find.focused().is_some() => self.find.undo(),
+                Some(command) => self.command(command),
+                None => {}
+            }
+            return Ok(());
+        }
+    }
+
+    fn menu_of(&self, which: u16) -> Result<Menu> {
         let mut menu = Menu::new()?;
         let in_table = self.in_table();
         // Whether text can be changed, whole paragraphs, and lines of the source.
@@ -1609,7 +1572,7 @@ impl App {
                 for (index, path) in paths.iter().enumerate() {
                     recent.item(cmd::RECENT + index as u16, path, true, false);
                 }
-                menu.submenu("Recent files", recent, !paths.is_empty());
+                menu.submenu(icons::HISTORY, "Recent files", recent, !paths.is_empty());
                 menu.separator();
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
@@ -1629,12 +1592,12 @@ impl App {
                         cmd::HEADING_MENU => {
                             let mut headings = Menu::new()?;
                             self.add_headings(&mut headings);
-                            menu.submenu(button.name, headings, button.enabled);
+                            menu.submenu(icons::HEADING, button.name, headings, button.enabled);
                         }
                         cmd::ALERT_MENU => {
                             let mut alerts = Menu::new()?;
                             add_alerts(&mut alerts);
-                            menu.submenu(button.name, alerts, button.enabled);
+                            menu.submenu(icons::ALERT, button.name, alerts, button.enabled);
                         }
                         command => menu.item(command, &button.label(), button.enabled, false),
                     }
@@ -1650,7 +1613,7 @@ impl App {
                 let mode = self.sci.send(SCI_GETEOLMODE, 0, 0) as u32;
                 endings.item(cmd::EOL_CRLF, "Windows (CRLF)", true, mode == SC_EOL_CRLF);
                 endings.item(cmd::EOL_LF, "Linux and macOS (LF)", true, mode == SC_EOL_LF);
-                menu.submenu("Line endings", endings, self.view() != View::Preview);
+                menu.submenu(icons::LINE_ENDS, "Line endings", endings, self.view() != View::Preview);
                 menu.separator();
                 menu.item(cmd::FIND, "Find…\tCtrl+F", true, false);
                 menu.item(cmd::FIND_NEXT, "Find next\tF3", true, false);
@@ -1687,18 +1650,19 @@ impl App {
                 menu.item(cmd::THEME_SYSTEM, "Match Windows theme", true, theme == ThemeChoice::System);
                 menu.item(cmd::THEME_LIGHT, "Light", true, theme == ThemeChoice::Light);
                 menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
+                menu.separator();
+                let style = settings.toolbar_style;
+                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
+                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
+                menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
             }
         }
-        let area = self.toolbar_place(which);
-        if let Some(command) = menu.show(self.hwnd, area.left, area.bottom + self.scale(2), self.theme.get()) {
-            self.command(command);
-        }
-        Ok(())
+        Ok(menu)
     }
 
     /// Where on the screen a toolbar button is. For others, the left end of the toolbar.
     fn toolbar_place(&self, command: u16) -> RECT {
-        let bottom = self.toolbar.height(&self.menu_look());
+        let bottom = self.toolbar.height(self.client().right, &self.menu_look());
         let start = RECT { left: self.scale(6), top: 0, right: self.scale(40), bottom };
         let mut area = self.toolbar.place_of(command).unwrap_or(start);
         unsafe {
@@ -1742,7 +1706,7 @@ impl App {
             }
             return;
         }
-        if self.preview_command(command) {
+        if self.field_command(command) || self.preview_command(command) {
             return;
         }
         match command {
@@ -1774,6 +1738,10 @@ impl App {
             cmd::REPLACE => self.show_find(true),
             cmd::FIND_NEXT => self.find_next(true),
             cmd::FIND_PREVIOUS => self.find_next(false),
+            cmd::FIND_CASE | cmd::FIND_WORD => self.switch_option(command),
+            cmd::FIND_CLOSE => self.hide_find(),
+            cmd::REPLACE_ONE => self.replace_one(),
+            cmd::REPLACE_ALL => self.replace_all(),
             cmd::VIEW_EDITOR => self.set_view(View::Editor),
             cmd::VIEW_SPLIT => self.set_view(View::Split),
             cmd::VIEW_PREVIEW => self.set_view(View::Preview),
@@ -1788,9 +1756,16 @@ impl App {
                 }
                 self.apply_editor_options();
             }
-            cmd::TOOLBAR => {
-                let shown = self.settings.borrow().toolbar;
-                self.settings.borrow_mut().toolbar = !shown;
+            cmd::TOOLBAR | cmd::TOOLBAR_GROUPS | cmd::TOOLBAR_GLOSSY | cmd::COLOURED_ICONS => {
+                {
+                    let mut settings = self.settings.borrow_mut();
+                    match command {
+                        cmd::TOOLBAR => settings.toolbar = !settings.toolbar,
+                        cmd::COLOURED_ICONS => settings.coloured_icons = !settings.coloured_icons,
+                        cmd::TOOLBAR_GROUPS => settings.toolbar_style = ToolbarStyle::Groups,
+                        _ => settings.toolbar_style = ToolbarStyle::Glossy,
+                    }
+                }
                 self.update_status();
                 self.arrange();
             }
@@ -1861,10 +1836,14 @@ impl App {
     fn notified(&self, notification: &Notification) {
         match notification.header.code {
             SCN_STYLENEEDED => self.sci.style_to(notification.position as usize),
-            SCN_FOCUSIN => self.leave_preview(),
+            SCN_FOCUSIN => {
+                self.find.from_preview.set(false);
+                self.leave_preview();
+            }
             SCN_MODIFIED => {
                 self.viewer_leads.set(self.in_preview());
                 self.text_changed();
+                self.matches_changed();
                 if notification.lines_added != 0 {
                     self.size_margins();
                 }
@@ -1880,6 +1859,7 @@ impl App {
             SCN_SAVEPOINTREACHED | SCN_SAVEPOINTLEFT => self.update_title(),
             SCN_UPDATEUI => {
                 self.update_status();
+                self.show_current();
                 if notification.updated as u32 & SC_UPDATE_V_SCROLL != 0 {
                     let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
                     if self.followed_to.replace(-1) != first {
@@ -1904,14 +1884,16 @@ impl App {
     }
 
     fn on_splitter(&self, x: i32, y: i32) -> bool {
-        let left = self.splitter_x();
+        let (left, client) = (self.splitter_x(), self.client());
         self.view() == View::Split
             && (left..left + self.scale(SPLITTER)).contains(&x)
-            && y >= self.toolbar.height(&self.menu_look())
-            && y < self.client().bottom - self.scale(STATUS)
+            && y >= self.toolbar.height(client.right, &self.menu_look())
+            && y < client.bottom - self.scale(STATUS)
     }
 
     fn set_hot(&self, command: Option<u16>) {
+        // The button of an open menu stays lit.
+        let command = self.open_menu.get().or(command);
         if self.toolbar.set_hot(command) {
             self.redraw();
         }
@@ -1946,6 +1928,7 @@ impl App {
             WM_DPICHANGED => {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
                 self.toolbar.set_look(&self.menu_look());
+                self.find.set_look(&self.menu_look());
                 unsafe {
                     let _ = DeleteObject(old.text.into());
                     let _ = DeleteObject(old.icons.into());
@@ -1956,14 +1939,29 @@ impl App {
                         self.hwnd, None, area.left, area.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
+                set_window_icons(self.hwnd, (wparam.0 & 0xFFFF) as u32);
                 self.size_margins();
             }
-            WM_SETFOCUS => self.focus_document(),
+            WM_SETFOCUS => {
+                if !self.find.restore_focus() {
+                    self.focus_document();
+                }
+            }
+            WM_ACTIVATE if wparam.0 & 0xFFFF == 0 => {
+                self.find.remember_focus();
+                return None;
+            }
             WM_ACTIVATE if wparam.0 & 0xFFFF != 0 => unsafe {
                 // Asking a question from here would interfere with activation.
                 let _ = PostMessageW(Some(self.hwnd), WM_CHECK_FILE, WPARAM(0), LPARAM(0));
                 return None;
             },
+            WM_CTLCOLOREDIT if self.find.is_field(HWND(lparam.0 as _)) => {
+                return Some(self.find.colours(HDC(wparam.0 as _), &self.menu_look()));
+            }
+            WM_CONTEXTMENU if self.find.is_field(HWND(wparam.0 as _)) => {
+                let _ = menu::show_for_text_box(HWND(wparam.0 as _), self.hwnd, &self.menu_look(), lparam);
+            }
             WM_CONTEXTMENU => {
                 if !self.show_context_menu(HWND(wparam.0 as _), lparam).unwrap_or(false) {
                     return None;
@@ -1975,6 +1973,12 @@ impl App {
                     self.notified(&*(lparam.0 as *const Notification));
                 }
             },
+            WM_COMMAND if self.find.is_field(HWND(lparam.0 as _)) => match (wparam.0 >> 16) as u32 {
+                EN_CHANGE if lparam.0 == self.find.needle.0 as isize && !self.find.is_filling() => self.search_changed(),
+                EN_SETFOCUS | EN_KILLFOCUS => self.redraw(),
+                _ => {}
+            },
+            WM_TIMER if wparam.0 == finding::LOOK_UP => self.look_up(),
             WM_COMMAND if lparam.0 == 0 => self.command((wparam.0 & 0xFFFF) as u16),
             WM_MOUSEMOVE => {
                 let (x, y) = point();
@@ -2002,7 +2006,9 @@ impl App {
                     self.dragging_splitter.set(true);
                     unsafe { SetCapture(self.hwnd) };
                 } else if let Some(command) = self.toolbar.command_at(x, y) {
-                    self.command(command);
+                    // The button that opened the bar for Find and Replace closes it again.
+                    let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
+                    self.command(if closes { cmd::FIND_CLOSE } else { command });
                 }
             }
             WM_LBUTTONUP => {
@@ -2064,7 +2070,6 @@ impl App {
                 }
             }
             WM_DESTROY => unsafe { PostQuitMessage(0) },
-            other if other == self.find_event => self.find_message(lparam),
             _ => return None,
         }
         Some(LRESULT(0))
@@ -2168,11 +2173,30 @@ fn save_text_on_crash() {
     }));
 }
 
+/// Shows the program's icon in the title bar and the taskbar, in the sizes for the screen the window is on.
+fn set_window_icons(hwnd: HWND, dpi: u32) {
+    // The number that `build.rs` gives it.
+    let name = PCWSTR(1 as *const u16);
+    for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+        unsafe {
+            let Ok(module) = GetModuleHandleW(None) else { return };
+            let size = GetSystemMetricsForDpi(metric, dpi);
+            let Ok(icon) = LoadImageW(Some(module.into()), name, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) else {
+                continue;
+            };
+            let old = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+            if old.0 != 0 {
+                let _ = DestroyIcon(HICON(old.0 as *mut _));
+            }
+        }
+    }
+}
+
 fn create_fonts(dpi: i32) -> Fonts {
-    let font = |name: &str, points: i32| {
+    let font = |name: &str, size: i32, quality: FONT_QUALITY| {
         let mut font = LOGFONTW {
-            lfHeight: -points * dpi / 72,
-            lfQuality: CLEARTYPE_QUALITY,
+            lfHeight: -size * dpi / 96,
+            lfQuality: quality,
             lfCharSet: DEFAULT_CHARSET,
             ..Default::default()
         };
@@ -2181,21 +2205,9 @@ fn create_fonts(dpi: i32) -> Fonts {
         }
         unsafe { CreateFontIndirectW(&font) }
     };
-    let mut icon_font = "Segoe Fluent Icons";
-    let icons = font(icon_font, 11);
-    unsafe {
-        // Windows 10 has the same icons under an older name.
-        let dc = CreateCompatibleDC(None);
-        SelectObject(dc, icons.into());
-        let mut name = [0u16; 32];
-        let len = GetTextFaceW(dc, Some(&mut name)) as usize;
-        let _ = DeleteDC(dc);
-        if !String::from_utf16_lossy(&name[..len.min(32)]).starts_with("Segoe Fluent Icons") {
-            icon_font = "Segoe MDL2 Assets";
-        }
-        let _ = DeleteObject(icons.into());
-    }
-    Fonts { text: font("Segoe UI", 9), icons: font(icon_font, 11), small_icons: font(icon_font, 7) }
+    // Icons have thin lines in every direction, which ClearType only makes smooth sideways.
+    let icons = |size: i32| font(&unsafe { icons::NAME.display() }.to_string(), size, ANTIALIASED_QUALITY);
+    Fonts { text: font("Segoe UI", 12, CLEARTYPE_QUALITY), icons: icons(18), small_icons: icons(14) }
 }
 
 /// Makes popup menus dark. Windows has no documented way to ask for this, so the function

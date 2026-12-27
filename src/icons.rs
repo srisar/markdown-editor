@@ -1,0 +1,229 @@
+//! The icons, from Tabler Icons. After adding one here, run `vendor/tabler/subset.py`.
+use windows::Win32::Foundation::E_NOINTERFACE;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Gdi::AddFontMemResourceEx;
+use windows::core::{Interface, PCWSTR, Result, w};
+
+use crate::commands as cmd;
+
+/// Only what is named here is in it.
+static FONT: &[u8] = include_bytes!("../vendor/tabler/icons.ttf");
+pub const NAME: PCWSTR = w!("Markdown Editor Icons");
+
+macro_rules! icons {
+    ($($name:ident = $icon:literal;)*) => {
+        $(pub const $name: &str = $icon;)*
+        #[cfg(test)]
+        const ALL: &[(&str, &str)] = &[$((stringify!($name), $icon)),*];
+    };
+}
+
+icons! {
+    NEW = "\u{EAA4}";
+    OPEN = "\u{EAAD}";
+    SAVE = "\u{EB62}";
+    UNDO = "\u{EB77}";
+    REDO = "\u{EB78}";
+    FIND = "\u{EB1C}";
+    REPLACE = "\u{EBC7}";
+    EDITOR = "\u{EB04}";
+    SPLIT = "\u{F6D5}";
+    PREVIEW = "\u{EA9A}";
+    BOLD = "\u{EB7B}";
+    ITALIC = "\u{EB93}";
+    STRIKE = "\u{EB9E}";
+    CODE = "\u{EBCC}";
+    BULLETS = "\u{EB6B}";
+    NUMBERS = "\u{EF11}";
+    TASKS = "\u{EB6A}";
+    QUOTE = "\u{EFBE}";
+    ALERT = "\u{EAC5}";
+    CODE_BLOCK = "\u{EA77}";
+    LINK = "\u{EADE}";
+    PICTURE = "\u{EB0A}";
+    TABLE = "\u{EBA1}";
+    FOOTNOTE = "\u{EBA0}";
+    RULE = "\u{EAF2}";
+    MORE = "\u{EA95}";
+    DOWN = "\u{EA5F}";
+    UP = "\u{EA62}";
+    RIGHT = "\u{EA61}";
+    CHECK = "\u{EA5E}";
+    CLOSE = "\u{EB55}";
+    ALIGN_LEFT = "\u{EA09}";
+    ALIGN_CENTRE = "\u{EA07}";
+    ALIGN_RIGHT = "\u{EA0A}";
+    DELETE = "\u{EB41}";
+    COPY = "\u{EA7A}";
+    SAVE_AS = "\u{EDE9}";
+    HISTORY = "\u{EBEA}";
+    SETTINGS = "\u{EB20}";
+    EXIT = "\u{EF4D}";
+    CUT = "\u{EA86}";
+    PASTE = "\u{EA6F}";
+    SELECT_ALL = "\u{F9F7}";
+    DUPLICATE = "\u{FDAE}";
+    ARROW_UP = "\u{EA25}";
+    ARROW_DOWN = "\u{EA16}";
+    ARROW_LEFT = "\u{EA19}";
+    ARROW_RIGHT = "\u{EA1F}";
+    LINE_ENDS = "\u{EA7C}";
+    HEADING = "\u{EE9B}";
+    TEXT_STYLE = "\u{EBC5}";
+    TOOLBAR = "\u{EAD7}";
+    WRAP = "\u{EBDD}";
+    LINE_NUMBERS = "\u{EABC}";
+    ZOOM_IN = "\u{EB56}";
+    ZOOM_OUT = "\u{EB57}";
+    ZOOM_RESET = "\u{F295}";
+    SYSTEM = "\u{EA89}";
+    LIGHT = "\u{EB30}";
+    DARK = "\u{EAF8}";
+    GLOSSY = "\u{F6D7}";
+    GROUPS = "\u{F1F6}";
+    COLOURS = "\u{EB01}";
+    NOTE = "\u{F635}";
+    TIP = "\u{EA51}";
+    IMPORTANT = "\u{EC9B}";
+    WARNING = "\u{EA06}";
+    CAUTION = "\u{ECC6}";
+    ROW_ABOVE = "\u{EED1}";
+    ROW_BELOW = "\u{EED0}";
+    COLUMN_BEFORE = "\u{EE44}";
+    COLUMN_AFTER = "\u{EE45}";
+    ROW_DELETE = "\u{FAFE}";
+    COLUMN_DELETE = "\u{FAF4}";
+    TIDY = "\u{EBCB}";
+    LANGUAGE = "\u{EBBE}";
+}
+
+/// The icon of a command in a menu.
+pub fn of(command: u16) -> Option<&'static str> {
+    Some(match command {
+        cmd::NEW => NEW,
+        cmd::OPEN => OPEN,
+        cmd::SAVE => SAVE,
+        cmd::SAVE_AS => SAVE_AS,
+        cmd::SETTINGS => SETTINGS,
+        cmd::EXIT => EXIT,
+        cmd::UNDO => UNDO,
+        cmd::REDO => REDO,
+        cmd::CUT => CUT,
+        cmd::COPY | cmd::TABLE_COPY | cmd::CODE_COPY => COPY,
+        cmd::PASTE => PASTE,
+        cmd::DELETE | cmd::TABLE_DELETE => DELETE,
+        cmd::SELECT_ALL => SELECT_ALL,
+        cmd::DUPLICATE => DUPLICATE,
+        cmd::MOVE_UP => ARROW_UP,
+        cmd::MOVE_DOWN => ARROW_DOWN,
+        cmd::COLUMN_LEFT => ARROW_LEFT,
+        cmd::COLUMN_RIGHT => ARROW_RIGHT,
+        cmd::FIND => FIND,
+        cmd::FIND_NEXT => DOWN,
+        cmd::FIND_PREVIOUS => UP,
+        cmd::REPLACE => REPLACE,
+        cmd::BOLD => BOLD,
+        cmd::ITALIC => ITALIC,
+        cmd::STRIKE => STRIKE,
+        cmd::CODE => CODE,
+        cmd::LINK => LINK,
+        cmd::IMAGE => PICTURE,
+        cmd::BULLETS => BULLETS,
+        cmd::NUMBERS => NUMBERS,
+        cmd::TASKS => TASKS,
+        cmd::QUOTE => QUOTE,
+        cmd::CODE_BLOCK => CODE_BLOCK,
+        cmd::TABLE | cmd::TABLE_SIZE => TABLE,
+        cmd::RULE => RULE,
+        cmd::FOOTNOTE => FOOTNOTE,
+        cmd::VIEW_EDITOR => EDITOR,
+        cmd::VIEW_SPLIT => SPLIT,
+        cmd::VIEW_PREVIEW => PREVIEW,
+        cmd::TOOLBAR => TOOLBAR,
+        cmd::WRAP => WRAP,
+        cmd::LINE_NUMBERS => LINE_NUMBERS,
+        cmd::ZOOM_IN => ZOOM_IN,
+        cmd::ZOOM_OUT => ZOOM_OUT,
+        cmd::ZOOM_RESET => ZOOM_RESET,
+        cmd::THEME_SYSTEM => SYSTEM,
+        cmd::THEME_LIGHT => LIGHT,
+        cmd::THEME_DARK => DARK,
+        cmd::TOOLBAR_GLOSSY => GLOSSY,
+        cmd::TOOLBAR_GROUPS => GROUPS,
+        cmd::COLOURED_ICONS => COLOURS,
+        cmd::ROW_ABOVE => ROW_ABOVE,
+        cmd::ROW_BELOW => ROW_BELOW,
+        cmd::ROW_DELETE => ROW_DELETE,
+        cmd::COLUMN_BEFORE => COLUMN_BEFORE,
+        cmd::COLUMN_AFTER => COLUMN_AFTER,
+        cmd::COLUMN_DELETE => COLUMN_DELETE,
+        cmd::TABLE_TIDY => TIDY,
+        cmd::CODE_LANGUAGE => LANGUAGE,
+        // In the order of the kinds of alerts.
+        cmd::ALERT.. if command < cmd::ALERT + 5 => {
+            [NOTE, TIP, IMPORTANT, WARNING, CAUTION][(command - cmd::ALERT) as usize]
+        }
+        _ => return None,
+    })
+}
+
+/// The colour of an icon in the toolbar and in menus. The others have the colour of text.
+pub fn colour(icon: &str, dark: bool) -> Option<u32> {
+    let [on_light, on_dark] = match icon {
+        OPEN | ALERT | PASTE | LIGHT | GLOSSY | WARNING => [0xA86A00, 0xF2C14E],
+        SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
+        FIND | REPLACE | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
+        ROW_ABOVE | ROW_BELOW | COLUMN_BEFORE | COLUMN_AFTER => [0x0B6E63, 0x5CCFB4],
+        BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],
+        QUOTE | CODE_BLOCK | FOOTNOTE | DARK | COLOURS | IMPORTANT => [0x6A37C2, 0xC3A2FF],
+        EDITOR => [0xB3421B, 0xFF9D7A],
+        DELETE | EXIT | CAUTION | ROW_DELETE | COLUMN_DELETE => [0xB3261E, 0xFF8A80],
+        _ => return None,
+    };
+    Some(if dark { on_dark } else { on_light })
+}
+
+/// Makes the font known to GDI in this program. Windows takes it out when the program ends.
+pub fn load() {
+    let count = 0u32;
+    unsafe { AddFontMemResourceEx(FONT.as_ptr().cast(), FONT.len() as u32, None, &count) };
+}
+
+/// The font for DirectWrite, which doesn't see what GDI has loaded.
+pub fn collection(dwrite: &IDWriteFactory) -> Result<IDWriteFontCollection> {
+    // Since Windows 10 version 1703.
+    let dwrite: IDWriteFactory5 = dwrite.cast()?;
+    unsafe {
+        let loader = dwrite.CreateInMemoryFontFileLoader()?;
+        dwrite.RegisterFontFileLoader(&loader)?;
+        let file = loader.CreateInMemoryFontFileReference(&dwrite, FONT.as_ptr().cast(), FONT.len() as u32, None)?;
+        let fonts = dwrite.CreateFontSetBuilder()?;
+        fonts.AddFontFile(&file)?;
+        let collection = dwrite.CreateFontCollectionFromFontSet(&fonts.CreateFontSet()?)?;
+        if collection.GetFontFamilyCount() == 0 {
+            return Err(E_NOINTERFACE.into());
+        }
+        collection.cast()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_is_in_the_font() {
+        unsafe {
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let fonts = collection(&dwrite).unwrap();
+            let (mut index, mut found) = (0, Default::default());
+            fonts.FindFamilyName(NAME, &mut index, &mut found).unwrap();
+            assert!(found.as_bool(), "the font has another name");
+            let font = fonts.GetFontFamily(index).unwrap().GetFont(0).unwrap();
+            for (name, icon) in ALL {
+                let there = font.HasCharacter(icon.chars().next().unwrap() as u32).unwrap();
+                assert!(there.as_bool(), "{name} is missing: run vendor/tabler/subset.py");
+            }
+        }
+    }
+}

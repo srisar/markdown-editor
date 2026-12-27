@@ -55,6 +55,9 @@ pub const ZOOM_RESET: u16 = 157;
 pub const THEME_SYSTEM: u16 = 158;
 pub const THEME_LIGHT: u16 = 159;
 pub const THEME_DARK: u16 = 160;
+pub const TOOLBAR_GROUPS: u16 = 161;
+pub const TOOLBAR_GLOSSY: u16 = 162;
+pub const COLOURED_ICONS: u16 = 163;
 pub const NUMBERS: u16 = 170;
 pub const TASKS: u16 = 171;
 pub const CODE_BLOCK: u16 = 172;
@@ -65,6 +68,12 @@ pub const FOOTNOTE: u16 = 175;
 pub const TABLE_SIZE: u16 = 176;
 /// Shows or hides the second row of the toolbar.
 pub const TOOLBAR: u16 = 177;
+/// Buttons of the bar for Find and Replace.
+pub const FIND_CASE: u16 = 178;
+pub const FIND_WORD: u16 = 179;
+pub const REPLACE_ONE: u16 = 147;
+pub const REPLACE_ALL: u16 = 148;
+pub const FIND_CLOSE: u16 = 149;
 /// `ALERT + index` into the kinds of alerts.
 pub const ALERT: u16 = 180;
 /// Changes to the table with the caret. Moving a row up or down is `MOVE_UP` and `MOVE_DOWN`.
@@ -84,7 +93,14 @@ pub const CODE_COPY: u16 = 197;
 /// `RECENT + index`.
 pub const RECENT: u16 = 200;
 
-pub fn accelerators() -> Result<HACCEL> {
+/// Whether a command writes in the document. Its shortcut does nothing while the keyboard is somewhere else.
+fn writes(command: u16) -> bool {
+    matches!(command, MOVE_UP | MOVE_DOWN | BOLD..=IMAGE | NUMBERS..=TABLE_SIZE)
+        || (HEADING..=HEADING + 6).contains(&command)
+}
+
+/// All shortcuts, or only those that leave the text as it is.
+pub fn accelerators(writing: bool) -> Result<HACCEL> {
     let (c, s, a) = (FCONTROL, FSHIFT, FALT);
     let mut table = vec![
         (c, VK_N, NEW), (c, VK_O, OPEN), (c, VK_S, SAVE), (c | s, VK_S, SAVE_AS), (c, VK_OEM_COMMA, SETTINGS),
@@ -102,6 +118,7 @@ pub fn accelerators() -> Result<HACCEL> {
     }
     let table: Vec<ACCEL> = table
         .into_iter()
+        .filter(|(_, _, command)| writing || !writes(*command))
         .map(|(modifiers, key, cmd)| ACCEL { fVirt: FVIRTKEY | modifiers, key: key.0, cmd })
         .collect();
     unsafe { CreateAcceleratorTableW(&table) }

@@ -12,14 +12,12 @@ pub const WM_VIEWER_BUTTON: u32 = WM_APP + 14;
 /// The buttons for a table. The first three are the alignments.
 pub const BAR_MORE: usize = 3;
 pub const BAR_DELETE: usize = 4;
-/// Icons from Windows' icon font, and widths. "More actions" has text as well.
+/// Icons and widths. "More actions" has text as well.
 const TABLE: [(&str, f32); 5] =
-    [("\u{E8E4}", 30.0), ("\u{E8E3}", 30.0), ("\u{E8E2}", 30.0), ("\u{E712}", 118.0), ("\u{E74D}", 30.0)];
+    [(icons::ALIGN_LEFT, 30.0), (icons::ALIGN_CENTRE, 30.0), (icons::ALIGN_RIGHT, 30.0), (icons::MORE, 118.0), (icons::DELETE, 30.0)];
 /// The buttons for code.
 pub const BAR_LANGUAGE: usize = 0;
 pub const BAR_COPY: usize = 1;
-const CHEVRON: &str = "\u{E70D}";
-const COPY: &str = "\u{E8C8}";
 const COPY_WIDTH: f32 = 72.0;
 /// What the language button has beside its name.
 const LANGUAGE_ROOM: f32 = 30.0;
@@ -135,7 +133,7 @@ impl State {
             Kind::Table { align, .. } => Some(align.get(column).copied().unwrap_or(Align::Left) as usize),
             _ => None,
         };
-        let (words, icons) = (self.gfx.words()?, self.gfx.interface(self.gfx.icon_font, 15.0)?);
+        let (words, icons) = (self.gfx.words()?, self.gfx.icons(17.0)?);
         for (index, area) in bar.buttons.iter().enumerate() {
             let back = if hot == Some(index) { Some(theme.hover) } else { (align == Some(index)).then_some(theme.pressed) };
             if let Some(brush) = back.and_then(|colour| self.gfx.brush(colour)) {
@@ -147,17 +145,17 @@ impl State {
                 let after = if index == BAR_MORE { self.write(target, "More actions", &words, x, area)? + 6.0 } else { 0.0 };
                 self.write(target, TABLE[index].0, &icons, x + after, area)?;
             } else if index == BAR_COPY {
-                let small = self.gfx.interface(self.gfx.icon_font, 14.0)?;
-                let icon = self.write(target, COPY, &small, x, area)?;
+                let small = self.gfx.icons(16.0)?;
+                let icon = self.write(target, icons::COPY, &small, x, area)?;
                 self.write(target, "Copy", &words, x + icon + 7.0, area)?;
             } else {
-                let small = self.gfx.interface(self.gfx.icon_font, 9.0)?;
+                let small = self.gfx.icons(14.0)?;
                 let room = D2D_RECT_F { right: area.right - 20.0, ..*area };
                 unsafe { target.PushAxisAlignedClip(&room, D2D1_ANTIALIAS_MODE_ALIASED) };
                 let written = self.write(target, &self.language(block), &words, x, area);
                 unsafe { target.PopAxisAlignedClip() };
                 written?;
-                self.write(target, CHEVRON, &small, area.right - 17.0, area)?;
+                self.write(target, icons::DOWN, &small, area.right - 17.0, area)?;
             }
         }
         Ok(())
@@ -185,13 +183,17 @@ impl State {
 impl Gfx {
     /// The font for words in the bar.
     fn words(&self) -> Result<IDWriteTextFormat> {
-        self.interface(w!("Segoe UI"), 13.0)
+        self.interface(w!("Segoe UI"), None, 13.0)
     }
 
-    fn interface(&self, font: PCWSTR, size: f32) -> Result<IDWriteTextFormat> {
+    fn icons(&self, size: f32) -> Result<IDWriteTextFormat> {
+        self.interface(icons::NAME, self.icons.as_ref(), size)
+    }
+
+    fn interface(&self, font: PCWSTR, fonts: Option<&IDWriteFontCollection>, size: f32) -> Result<IDWriteTextFormat> {
         unsafe {
             self.dwrite.CreateTextFormat(
-                font, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""),
+                font, fonts, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""),
             )
         }
     }
@@ -234,18 +236,4 @@ impl Viewer {
         let (x, y) = (|at: f32| origin.x + (at * scale) as i32, |at: f32| origin.y + (at * scale) as i32);
         Some(RECT { left: x(area.left), top: y(area.top), right: x(area.right), bottom: y(area.bottom) })
     }
-}
-
-/// The font that Windows' own icons are in; Windows 10 has it under an older name.
-pub(super) fn icon_font(dwrite: &IDWriteFactory) -> PCWSTR {
-    let mut found = windows::core::BOOL(0);
-    let mut fonts = None;
-    unsafe {
-        if dwrite.GetSystemFontCollection(&mut fonts, false).is_ok()
-            && let Some(fonts) = fonts
-        {
-            let _ = fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut 0, &mut found);
-        }
-    }
-    if found.as_bool() { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
 }

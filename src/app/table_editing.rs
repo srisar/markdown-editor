@@ -168,7 +168,7 @@ impl App {
                 let Some(place) = self.viewer.button_place(button) else { return };
                 let Ok(mut menu) = Menu::new() else { return };
                 self.add_table_items(&mut menu);
-                if let Some(command) = menu.show(self.hwnd, place.left, place.bottom, self.theme.get()) {
+                if let Some(command) = menu.show(self.hwnd, place.left, place.bottom, &self.menu_look()) {
                     self.command(command);
                 }
             }
