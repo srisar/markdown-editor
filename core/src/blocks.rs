@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use crate::edit::{Change, list_marker};
 use crate::insert::heading_level;
-use crate::model::{Container, Syntax, parse_with};
+use crate::model::{Block, Container, Kind, Syntax, parse_with};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum List {
@@ -203,8 +203,16 @@ fn columns(indent: &str) -> usize {
 /// How many quotes some lines are in, for `toggle_code_block`. A `>` can also be a part of code. `None` if there
 /// is nothing in the lines to tell.
 pub fn quotes_around(source: &str, lines: Range<usize>, syntax: Syntax) -> Option<usize> {
-    let blocks = parse_with(source, syntax).blocks;
-    let blocks = blocks.iter().filter(|block| block.src.start < lines.end && block.src.end > lines.start);
+    // The parser doesn't see where code ends in files with only `\r` at the end of lines.
+    let blocks = if source.contains('\n') {
+        parse_with(source, syntax).blocks
+    } else {
+        parse_with(&source.replace('\r', "\n"), syntax).blocks
+    };
+    // An item without text has an empty paragraph for all of it.
+    let is_text = |block: &&Block| !matches!(&block.kind, Kind::Paragraph(rich) if rich.text.is_empty());
+    let is_here = |block: &&Block| block.src.start < lines.end && block.src.end > lines.start;
+    let blocks = blocks.iter().filter(is_text).filter(is_here);
     let quotes = blocks.map(|block| block.containers.iter().filter(|one| matches!(one, Container::Quote(_))).count());
     quotes.min()
 }

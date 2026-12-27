@@ -208,7 +208,10 @@ fn a_quote_mark_in_code_is_not_a_quote() {
     };
     assert_eq!(toggle("    > a"), "```\n    > a\n```");
     assert_eq!(toggle(">     > a"), "> ```\n>     > a\n> ```");
+    let around = |source: &str, start| quotes_around(source, start..source.len(), Syntax::default());
     assert_eq!(quotes_around("> a\n>\n> b", 4..5, Syntax::default()), None);
+    assert_eq!([around("- >\n  > ", 4), around("-\n  >", 2)], [None, None]);
+    assert_eq!(around("```\ra\r```\r\r> b", 11), Some(1));
 }
 
 #[test]
