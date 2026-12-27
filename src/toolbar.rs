@@ -18,8 +18,6 @@ use crate::theme::{Theme, bgr};
 
 /// Sizes at 96 dots per inch.
 struct Sizes {
-    /// The height of the row with only the menus, or 0 if they are in the first row with buttons.
-    menus: i32,
     rows: [i32; 2],
     /// From the top of a row to its buttons, and how high those are.
     top: i32,
@@ -29,18 +27,20 @@ struct Sizes {
     gap: i32,
     between: i32,
     margin: i32,
-    /// How far the box of a group goes around its buttons: at the sides, above and below.
-    around: [i32; 3],
+    /// How far the box of a group goes around its buttons.
+    around: i32,
+    /// Whether the groups of a row have their names below the buttons.
+    names: [bool; 2],
     round: i32,
 }
 
 const GROUPS: Sizes = Sizes {
-    menus: 30, rows: [52, 52], top: 7, button: 24, icon: 32,
-    gap: 1, between: 10, margin: 9, around: [3, 3, 17], round: 5,
+    rows: [38, 52], top: 7, button: 24, icon: 32,
+    gap: 1, between: 10, margin: 9, around: 3, names: [false, true], round: 5,
 };
 const GLOSSY: Sizes = Sizes {
-    menus: 0, rows: [39, 39], top: 6, button: 26, icon: 34,
-    gap: 0, between: 10, margin: 7, around: [1, 1, 1], round: 6,
+    rows: [39, 39], top: 6, button: 26, icon: 34,
+    gap: 0, between: 10, margin: 7, around: 1, names: [false; 2], round: 6,
 };
 /// The height of a group's name.
 const NAME: i32 = 14;
@@ -49,7 +49,6 @@ const LIST: i32 = 112;
 
 /// The colours of a toolbar style. Several shades go from top to bottom.
 struct Skin {
-    menus: u32,
     rows: [[u32; 2]; 2],
     /// The two lines between rows.
     line: [u32; 2],
@@ -68,7 +67,6 @@ struct Skin {
 }
 
 const GROUPS_DARK: Skin = Skin {
-    menus: 0x25282C,
     rows: [[0x363B42, 0x2B2F35]; 2],
     line: [0x15171A, 0x4A5059],
     group: &[0x30343A],
@@ -81,7 +79,6 @@ const GROUPS_DARK: Skin = Skin {
     disabled: 0x737C87,
 };
 const GROUPS_LIGHT: Skin = Skin {
-    menus: 0xF6F7F9,
     rows: [[0xFBFCFE, 0xE3E9F1]; 2],
     line: [0xB9C4D2, 0xFFFFFF],
     group: &[0xF4F7FB],
@@ -94,7 +91,6 @@ const GROUPS_LIGHT: Skin = Skin {
     disabled: 0x9AA2AC,
 };
 const GLOSSY_DARK: Skin = Skin {
-    menus: 0x3B4046,
     rows: [[0x3B4046, 0x2D3136], [0x31353A, 0x25282C]],
     line: [0x141618, 0x484E56],
     group: &gloss::DARK.raised,
@@ -107,7 +103,6 @@ const GLOSSY_DARK: Skin = Skin {
     disabled: 0x7F8893,
 };
 const GLOSSY_LIGHT: Skin = Skin {
-    menus: 0xF4F5F7,
     rows: [[0xF4F5F7, 0xDADEE4], [0xEDEFF3, 0xD5D9E0]],
     line: [0xA9B0BA, 0xFFFFFF],
     group: &gloss::LIGHT.raised,
@@ -223,10 +218,11 @@ fn menus() -> Group {
     ("", menus)
 }
 
-/// The left side of the first row, without the menus.
+/// The left side of the first row.
 fn window_buttons(state: &State) -> Vec<Group> {
     use Face::*;
     vec![
+        menus(),
         ("File", vec![
             button(cmd::NEW, Icon(icons::NEW), "New", "Ctrl+N", true),
             button(cmd::OPEN, Icon(icons::OPEN), "Open…", "Ctrl+O", true),
@@ -435,8 +431,8 @@ impl Toolbar {
 
     /// The height of the rows with menus and buttons.
     fn rows_height(&self, look: &Look) -> i32 {
-        let Sizes { menus, rows, .. } = self.sizes();
-        look.scale(*menus) + look.scale(rows[0]) + if self.state.get().second { look.scale(rows[1]) } else { 0 }
+        let rows = self.sizes().rows;
+        look.scale(rows[0]) + if self.state.get().second { look.scale(rows[1]) } else { 0 }
     }
 
     /// The height of everything above the text in a window that is `width` wide, with the bar for Find
@@ -539,23 +535,11 @@ impl Toolbar {
             Face::Opens(_) => look.scale(sizes.icon + ARROW),
             _ => look.scale(sizes.icon),
         };
-        let menus_height = look.scale(sizes.menus);
         let area = |row: usize, left: i32, width: i32| {
-            let top = menus_height + if row == 0 { 0 } else { look.scale(sizes.rows[0]) } + look.scale(sizes.top);
+            let top = if row == 0 { 0 } else { look.scale(sizes.rows[0]) } + look.scale(sizes.top);
             RECT { left, top, right: left + width, bottom: top + look.scale(sizes.button) }
         };
         let mut shown = Vec::new();
-        let mut first = window_buttons(&state);
-        if sizes.menus == 0 {
-            first.insert(0, menus());
-        } else {
-            let (top, mut left) = (look.scale(3), look.scale(6));
-            for button in menus().1 {
-                let right = left + measure(&button);
-                shown.push(Button { area: RECT { left, top, right, bottom: menus_height - top }, ..button });
-                left = right;
-            }
-        }
         let mut right = view_buttons(&state);
         let mut start = width - margin + gap - right.iter().map(|button| measure(button) + gap).sum::<i32>();
         let ends = [start - gap - between, width - margin];
@@ -563,7 +547,7 @@ impl Toolbar {
             button.area = area(0, start, measure(button));
             start = button.area.right + gap;
         }
-        let rows = [join(first), if state.second { text_buttons(&state) } else { Vec::new() }];
+        let rows = [join(window_buttons(&state)), if state.second { text_buttons(&state) } else { Vec::new() }];
         let hidden =
             [(0, cmd::MORE_MENU), (1, cmd::MORE_INSERT_MENU)].into_iter().zip(rows).map(|((row, more), mut all)| {
                 let widths: Vec<(i32, bool)> = all.iter().map(|button| (measure(button), button.starts)).collect();
@@ -600,8 +584,7 @@ impl Toolbar {
         let mut canvas = Canvas::new(width, bottom);
         let across = |top, bottom| RECT { left: 0, top, right: width, bottom };
 
-        let mut top = look.scale(sizes.menus);
-        canvas.fill(across(0, top), &[skin.menus]);
+        let mut top = 0;
         for (height, shades) in sizes.rows.iter().zip(&skin.rows).take(1 + state.second as usize) {
             let end = top + look.scale(*height);
             canvas.fill(across(top, end), shades);
@@ -626,16 +609,21 @@ impl Toolbar {
         let round = look.scale(sizes.round);
         let mut names = Vec::new();
         for (name, area) in &groups {
-            let [side, above, below] = sizes.around.map(|size| look.scale(size).max(1));
-            let area = RECT {
-                left: area.left - side, top: area.top - above, right: area.right + side, bottom: area.bottom + below,
-            };
+            let has_name = sizes.names[(area.top >= look.scale(sizes.rows[0])) as usize];
+            let mut area = inside(*area, -look.scale(sizes.around).max(1));
+            if has_name {
+                area.bottom += look.scale(NAME);
+            }
             match state.style {
                 ToolbarStyle::Groups => {
                     canvas.framed(area, Round::all(round), pixel, skin.border, &[skin.shine]);
                     // The name is on a strip along the bottom.
                     let area = inside(area, 2 * pixel);
                     let round = Round::all(round - 2 * pixel);
+                    if !has_name {
+                        canvas.shape(area, round, skin.group, 256);
+                        continue;
+                    }
                     let name_top = area.bottom - look.scale(NAME);
                     canvas.shape(area, round, &skin.name[..1], 256);
                     canvas.shape(RECT { bottom: name_top, ..area }, round, skin.group, 256);
@@ -844,7 +832,7 @@ mod tests {
 
     #[test]
     fn every_command_has_one_button() {
-        let window = join([vec![menus()], window_buttons(&state())].into_iter().flatten().collect());
+        let window = join(window_buttons(&state()));
         let all = [window, view_buttons(&state()), text_buttons(&state()), find_buttons(&state())];
         let mut commands: Vec<u16> = all.iter().flatten().map(|button| button.command).collect();
         let count = commands.len();
