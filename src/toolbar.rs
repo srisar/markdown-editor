@@ -812,7 +812,7 @@ mod tests {
             for theme in [&crate::theme::DARK, &crate::theme::LIGHT] {
                 let toolbar = Toolbar::new(HWND::default(), State { style, ..state() });
                 let none = HFONT::default();
-                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96 };
+                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: false };
                 toolbar.arrange(1200, &look);
                 let (before, _) = toolbar.paint(1200, &look);
                 assert!(toolbar.set_hot(Some(cmd::BOLD)));

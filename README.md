@@ -9,8 +9,8 @@ The first row has the menus, the document, undo, search and the three views. The
 put into the text, and is grey where that isn't possible. The table button asks for the number of columns and rows.
 Buttons that don't fit are behind the "…" at the end of their row.
 
-It has two styles, glossy buttons and groups with their names, and its icons can have colours or not. Choose that in
-the View menu, below the theme, or in **File > Settings > Toolbar**.
+It has two styles, glossy buttons, with menus to match, and groups with their names, and its icons can have
+colours or not. Choose that in the View menu, below the theme, or in **File > Settings > Toolbar**.
 
 Alt+F, Alt+E and Alt+V open the menus, and Alt+I a menu with what is in the second row. **View > Formatting toolbar**
 hides that row.

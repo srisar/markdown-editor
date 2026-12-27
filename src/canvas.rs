@@ -96,6 +96,10 @@ impl Canvas {
 
     /// Puts the picture in the top left corner of a window or bitmap.
     pub fn show(&self, dc: HDC) {
+        self.show_at(dc, 0, 0);
+    }
+
+    pub fn show_at(&self, dc: HDC, x: i32, y: i32) {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -111,7 +115,7 @@ impl Canvas {
         let (width, height) = (self.width as u32, self.height as u32);
         unsafe {
             SetDIBitsToDevice(
-                dc, 0, 0, width, height, 0, 0, 0, height, self.pixels.as_ptr().cast(), &info, DIB_RGB_COLORS,
+                dc, x, y, width, height, 0, 0, 0, height, self.pixels.as_ptr().cast(), &info, DIB_RGB_COLORS,
             );
         }
     }

@@ -1396,7 +1396,14 @@ impl App {
     fn menu_look(&self) -> menu::Look {
         let fonts = self.fonts.borrow();
         let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
-        menu::Look { theme: self.theme.get(), text: fonts.text, icons: fonts.icons, small_icons: fonts.small_icons, dpi }
+        menu::Look {
+            theme: self.theme.get(),
+            text: fonts.text,
+            icons: fonts.icons,
+            small_icons: fonts.small_icons,
+            dpi,
+            glossy: self.settings.borrow().toolbar_style == ToolbarStyle::Glossy,
+        }
     }
 
     fn add_headings(&self, menu: &mut Menu) {
@@ -1501,7 +1508,7 @@ impl App {
             menu.item(cmd::LINK, "Link…\tCtrl+K", true, false);
             menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", true, false);
         }
-        if let Some(command) = menu.show(self.hwnd, point.x, point.y, self.theme.get()) {
+        if let Some(command) = menu.show(self.hwnd, point.x, point.y, &self.menu_look()) {
             self.command(command);
         }
         Ok(true)
@@ -1609,7 +1616,7 @@ impl App {
             }
         }
         let area = self.toolbar_place(which);
-        if let Some(command) = menu.show(self.hwnd, area.left, area.bottom + self.scale(2), self.theme.get()) {
+        if let Some(command) = menu.show(self.hwnd, area.left, area.bottom + self.scale(2), &self.menu_look()) {
             self.command(command);
         }
         Ok(())
