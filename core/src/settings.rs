@@ -17,6 +17,15 @@ pub enum Theme {
     Dark,
 }
 
+/// How the toolbar looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarStyle {
+    /// Every group in a box with its name.
+    Groups,
+    /// Every group as one raised, shiny button.
+    Glossy,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Font {
     /// Empty for the program's own choice.
@@ -39,6 +48,8 @@ pub struct Settings {
     pub line_numbers: bool,
     /// Whether the toolbar has its second row.
     pub toolbar: bool,
+    pub toolbar_style: ToolbarStyle,
+    pub coloured_icons: bool,
     /// Points added to the default text size.
     pub zoom: i32,
     /// Width of the editor as a fraction of the window.
@@ -86,6 +97,8 @@ impl Default for Settings {
             wrap: true,
             line_numbers: false,
             toolbar: true,
+            toolbar_style: ToolbarStyle::Glossy,
+            coloured_icons: true,
             zoom: 0,
             split: 0.5,
             window: None,
@@ -126,6 +139,9 @@ impl Settings {
                 ("wrap", _) => read_bool(value, &mut s.wrap),
                 ("line_numbers", _) => read_bool(value, &mut s.line_numbers),
                 ("toolbar", _) => read_bool(value, &mut s.toolbar),
+                ("toolbar_style", "groups") => s.toolbar_style = ToolbarStyle::Groups,
+                ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
+                ("coloured_icons", _) => read_bool(value, &mut s.coloured_icons),
                 ("maximized", _) => read_bool(value, &mut s.maximized),
                 ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
                 ("preview_font", _) => s.preview_font.name = value.trim().to_string(),
@@ -217,9 +233,14 @@ impl Settings {
             ("code_numbers", self.code_numbers),
             ("code_wrap", self.code_wrap),
             ("toolbar", self.toolbar),
+            ("coloured_icons", self.coloured_icons),
         ] {
             out += &format!("{key}={}\n", on as u8);
         }
+        out += match self.toolbar_style {
+            ToolbarStyle::Groups => "toolbar_style=groups\n",
+            ToolbarStyle::Glossy => "toolbar_style=glossy\n",
+        };
         out += &format!(
             "bullet={}\nnumber={}\ncode_indent={}\ncode_language={}\n",
             self.lists.bullet, self.lists.number, self.code_indent, self.code_language,

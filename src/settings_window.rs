@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 
 use mdcore::blocks::ListStyle;
 use mdcore::code::LANGUAGES;
-use mdcore::settings::{Font, Settings};
+use mdcore::settings::{Font, Settings, ToolbarStyle};
 use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{HDC, InvalidateRect};
@@ -22,7 +22,7 @@ const ROW: i32 = 40;
 const LEFT: i32 = SIDE + PAD;
 const NAME: i32 = 130;
 
-const PAGES: [&str; 4] = ["Fonts", "Editor", "Markdown", "Code blocks"];
+const PAGES: [&str; 5] = ["Fonts", "Editor", "Markdown", "Code blocks", "Toolbar"];
 /// Control numbers. `PAGE + index` for pages; `FONT + 2 * index` for fonts, plus 1 for their sizes.
 const PAGE: i32 = 20;
 const FONT: i32 = 30;
@@ -32,6 +32,7 @@ const BULLET: i32 = 42;
 const NUMBER: i32 = 43;
 const CODE_INDENT: i32 = 44;
 const LANGUAGE: i32 = 45;
+const STYLE: i32 = 46;
 /// `CHECK + index` into `CHECKS`.
 const CHECK: i32 = 50;
 
@@ -40,6 +41,9 @@ const INDENTS: std::ops::RangeInclusive<i32> = 1..=8;
 const BULLETS: [(&str, char); 3] = [("-  Dash", '-'), ("*  Star", '*'), ("+  Plus", '+')];
 const NUMBERS: [(&str, char); 2] = [("1.  Dot", '.'), ("1)  Bracket", ')')];
 
+const STYLES: [(&str, ToolbarStyle); 2] =
+    [("Glossy buttons", ToolbarStyle::Glossy), ("Labelled groups", ToolbarStyle::Groups)];
+
 type Get<T> = fn(&mut Settings) -> &mut T;
 
 const FONTS: [(&str, Get<Font>); 3] = [
@@ -47,7 +51,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 13] = [
+const CHECKS: [(&str, Get<bool>); 15] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -61,11 +65,14 @@ const CHECKS: [(&str, Get<bool>); 13] = [
     ("Show straight quotes and -- as “ ” and –", |settings| &mut settings.syntax.smart),
     ("Number the lines in the preview", |settings| &mut settings.code_numbers),
     ("Wrap long lines in the preview", |settings| &mut settings.code_wrap),
+    ("Coloured icons", |settings| &mut settings.coloured_icons),
+    ("Show the row for formatting", |settings| &mut settings.toolbar),
 ];
-/// Which of them are on the pages for the editor, markdown and code.
+/// Which of them are on the pages for the editor, markdown, code and the toolbar.
 const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
+const TOOLBAR: std::ops::Range<usize> = 13..15;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -163,6 +170,12 @@ pub fn show(
     code.push(dialog.label("New code blocks", LEFT, PAD + ROW, NAME)?);
     code.push(dialog.list(LANGUAGE, &names, chosen, LEFT + NAME, PAD + ROW, 220)?);
 
+    let chosen = STYLES.iter().position(|style| style.1 == settings.toolbar_style).unwrap_or(0);
+    let mut toolbar = vec![
+        dialog.label("Style", LEFT, PAD, NAME)?,
+        dialog.list(STYLE, &STYLES.map(|style| style.0), chosen, LEFT + NAME, PAD, 220)?,
+    ];
+
     let mut add_checks = |range: std::ops::Range<usize>, top: i32, page: &mut Vec<HWND>| -> Result<()> {
         for (row, index) in range.enumerate() {
             let (name, value) = CHECKS[index];
@@ -175,6 +188,7 @@ pub fn show(
     add_checks(EDITOR, below_lists, &mut editor)?;
     add_checks(MARKDOWN, below_lists, &mut markdown)?;
     add_checks(CODE, below_lists, &mut code)?;
+    add_checks(TOOLBAR, PAD + ROW + 4, &mut toolbar)?;
     dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, HEIGHT - 14 - FIELD, 96)?;
 
     let window = SettingsWindow {
@@ -184,7 +198,7 @@ pub fn show(
         sizes,
         page: Cell::new(0),
         languages,
-        controls: [fonts, editor, markdown, code],
+        controls: [fonts, editor, markdown, code, toolbar],
     };
     window.show_page(0);
     dialog.run(&window, first);
@@ -292,6 +306,8 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.code_indent = chosen as i32);
         } else if let (LANGUAGE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.code_language = self.languages[chosen].clone());
+        } else if let (STYLE, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.toolbar_style = STYLES[chosen].1);
         }
     }
 }

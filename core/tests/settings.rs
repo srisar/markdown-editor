@@ -29,6 +29,8 @@ fn settings_round_trip() {
         code_numbers: true,
         code_wrap: false,
         toolbar: false,
+        toolbar_style: ToolbarStyle::Groups,
+        coloured_icons: false,
         code_indent: 2,
         code_language: "c++".into(),
         recent: vec![r"C:\a=b\é.md".into(), "D:/x.md".into()],

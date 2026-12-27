@@ -1,28 +1,137 @@
 //! The toolbar: which buttons it has, where they go, drawing them, and the tip with a button's name.
 use std::cell::{Cell, Ref, RefCell};
 
-use mdcore::settings::View;
+use mdcore::settings::{ToolbarStyle, View};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, w};
 
+use crate::canvas::{Canvas, Round, inside};
 use crate::commands as cmd;
 use crate::find_bar::{self, Places, Shown};
 use crate::icons;
 use crate::menu::Look;
-use crate::theme::bgr;
+use crate::theme::{Theme, bgr};
 
-/// Sizes at 96 dots per inch: the height of each row, and what is around and between buttons.
-const ROWS: [i32; 2] = [40, 38];
-const MARGIN: i32 = 6;
-const GAP: i32 = 2;
-/// Room for the line between two groups.
-const LINE: i32 = 9;
-const ICON: i32 = 34;
+/// Sizes at 96 dots per inch.
+struct Sizes {
+    /// The height of the row with only the menus, or 0 if they are in the first row with buttons.
+    menus: i32,
+    rows: [i32; 2],
+    /// From the top of a row to its buttons, and how high those are.
+    top: i32,
+    button: i32,
+    icon: i32,
+    /// Between the buttons of a group, and what comes to that between two groups.
+    gap: i32,
+    between: i32,
+    margin: i32,
+    /// How far the box of a group goes around its buttons: at the sides, above and below.
+    around: [i32; 3],
+    round: i32,
+}
+
+const GROUPS: Sizes = Sizes {
+    menus: 30, rows: [52, 52], top: 7, button: 24, icon: 32,
+    gap: 1, between: 10, margin: 9, around: [3, 3, 17], round: 5,
+};
+const GLOSSY: Sizes = Sizes {
+    menus: 0, rows: [39, 39], top: 6, button: 26, icon: 34,
+    gap: 0, between: 10, margin: 7, around: [1, 1, 1], round: 6,
+};
+/// The height of a group's name.
+const NAME: i32 = 14;
 const ARROW: i32 = 12;
 const LIST: i32 = 112;
+
+/// The colours of a toolbar style. Several shades go from top to bottom.
+struct Skin {
+    menus: u32,
+    rows: [[u32; 2]; 2],
+    /// The two lines between rows.
+    line: [u32; 2],
+    /// The box of a group, its border, and the bright line inside or below that.
+    group: &'static [u32],
+    border: u32,
+    shine: u32,
+    /// Between two buttons that touch.
+    divider: u32,
+    name: [u32; 2],
+    /// A button under the mouse: the colour, how much of it there is, and its border.
+    hover: (u32, u32, Option<u32>),
+    /// A lit button, its border and what is on it.
+    active: ([u32; 2], Option<u32>, u32),
+    disabled: u32,
+}
+
+const GROUPS_DARK: Skin = Skin {
+    menus: 0x25282C,
+    rows: [[0x363B42, 0x2B2F35]; 2],
+    line: [0x15171A, 0x4A5059],
+    group: &[0x30343A],
+    border: 0x191C1F,
+    shine: 0x474D55,
+    divider: 0x30343A,
+    name: [0x24272B, 0xAEB7C2],
+    hover: (0x444A53, 256, Some(0x666F7A)),
+    active: ([0x2B4263; 2], Some(0x6CAEFF), 0xDDE1E6),
+    disabled: 0x737C87,
+};
+const GROUPS_LIGHT: Skin = Skin {
+    menus: 0xF6F7F9,
+    rows: [[0xFBFCFE, 0xE3E9F1]; 2],
+    line: [0xB9C4D2, 0xFFFFFF],
+    group: &[0xF4F7FB],
+    border: 0xBBC6D4,
+    shine: 0xFFFFFF,
+    divider: 0xF4F7FB,
+    name: [0xD9E3F0, 0x3E5371],
+    hover: (0xD0E1F8, 256, Some(0x8FB0DC)),
+    active: ([0xDCE6F5; 2], Some(0x0A60CC), 0x1F2328),
+    disabled: 0x9AA2AC,
+};
+const GLOSSY_DARK: Skin = Skin {
+    menus: 0x3B4046,
+    rows: [[0x3B4046, 0x2D3136], [0x31353A, 0x25282C]],
+    line: [0x141618, 0x484E56],
+    group: &[0x555C65, 0x3F454C, 0x373C43],
+    border: 0x14161A,
+    shine: 0x4A5058,
+    divider: 0x22262B,
+    name: [0, 0],
+    hover: (0xFFFFFF, 28, None),
+    active: ([0x1F56A0, 0x3D7FD6], None, 0xFFFFFF),
+    disabled: 0x7F8893,
+};
+const GLOSSY_LIGHT: Skin = Skin {
+    menus: 0xF4F5F7,
+    rows: [[0xF4F5F7, 0xDADEE4], [0xEDEFF3, 0xD5D9E0]],
+    line: [0xA9B0BA, 0xFFFFFF],
+    group: &[0xFFFFFF, 0xF1F3F6, 0xE2E6EB],
+    border: 0x9DA5B0,
+    shine: 0xFFFFFF,
+    divider: 0xC6CCD5,
+    name: [0, 0],
+    hover: (0x000000, 22, None),
+    active: ([0x1F56A0, 0x3D7FD6], None, 0xFFFFFF),
+    disabled: 0x9AA2AC,
+};
+
+/// The colour of a button's icon. The others have the colour of text.
+fn icon_colour(command: u16, dark: bool) -> Option<u32> {
+    let [light_colour, dark_colour] = match command {
+        cmd::OPEN | cmd::ALERT_MENU => [0xA86A00, 0xF2C14E],
+        cmd::SAVE | cmd::UNDO | cmd::REDO | cmd::LINK => [0x0A55B8, 0x6CAEFF],
+        cmd::FIND | cmd::REPLACE | cmd::TABLE_SIZE => [0x0B6E63, 0x5CCFB4],
+        cmd::BULLETS | cmd::NUMBERS | cmd::TASKS | cmd::IMAGE => [0x1C7430, 0x7FD08A],
+        cmd::QUOTE | cmd::CODE_BLOCK | cmd::FOOTNOTE => [0x6A37C2, 0xC3A2FF],
+        cmd::VIEW_EDITOR => [0xB3421B, 0xFF9D7A],
+        _ => return None,
+    };
+    Some(if dark { dark_colour } else { light_colour })
+}
 
 pub const HEADINGS: [&str; 7] =
     ["Normal text", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6"];
@@ -42,6 +151,9 @@ pub struct State {
     pub redo: bool,
     /// Whether the second row is shown.
     pub second: bool,
+    pub style: ToolbarStyle,
+    /// Whether icons have colours.
+    pub coloured: bool,
     /// The bar for Find and Replace: its options, and whether anything was found.
     pub find: Shown,
     pub case: bool,
@@ -71,8 +183,10 @@ pub struct Button {
     keys: &'static str,
     pub enabled: bool,
     active: bool,
-    /// Whether a line is before it.
+    /// Whether a group starts with it that isn't the first of its row.
     pub starts: bool,
+    /// The name of its group. Buttons without one have no box around them.
+    group: &'static str,
     area: RECT,
 }
 
@@ -88,14 +202,16 @@ impl Button {
 }
 
 fn button(command: u16, face: Face, name: &'static str, keys: &'static str, enabled: bool) -> Button {
-    Button { command, face, name, keys, enabled, active: false, starts: false, area: RECT::default() }
+    Button { command, face, name, keys, enabled, active: false, starts: false, group: "", area: RECT::default() }
 }
 
-fn join(groups: Vec<Vec<Button>>) -> Vec<Button> {
+type Group = (&'static str, Vec<Button>);
+
+fn join(groups: Vec<Group>) -> Vec<Button> {
     let mut all = Vec::new();
-    for group in groups {
+    for (name, buttons) in groups {
         let start = all.len();
-        all.extend(group);
+        all.extend(buttons.into_iter().map(|button| Button { group: name, ..button }));
         if start > 0 && start < all.len() {
             all[start].starts = true;
         }
@@ -103,25 +219,30 @@ fn join(groups: Vec<Vec<Button>>) -> Vec<Button> {
     all
 }
 
-/// The left side of the first row.
-fn window_buttons(state: &State) -> Vec<Button> {
+fn menus() -> Group {
+    let menu = |command, text, name, keys| button(command, Face::Text(text), name, keys, true);
+    let menus = vec![
+        menu(cmd::FILE_MENU, "File", "File menu", "Alt+F"),
+        menu(cmd::EDIT_MENU, "Edit", "Edit menu", "Alt+E"),
+        menu(cmd::VIEW_MENU, "View", "View menu", "Alt+V"),
+    ];
+    ("", menus)
+}
+
+/// The left side of the first row, without the menus.
+fn window_buttons(state: &State) -> Vec<Group> {
     use Face::*;
-    join(vec![
-        vec![
-            button(cmd::FILE_MENU, Text("File"), "File menu", "Alt+F", true),
-            button(cmd::EDIT_MENU, Text("Edit"), "Edit menu", "Alt+E", true),
-            button(cmd::VIEW_MENU, Text("View"), "View menu", "Alt+V", true),
-        ],
-        vec![
+    vec![
+        ("File", vec![
             button(cmd::NEW, Icon(icons::NEW), "New", "Ctrl+N", true),
             button(cmd::OPEN, Icon(icons::OPEN), "Open…", "Ctrl+O", true),
             button(cmd::SAVE, Icon(icons::SAVE), "Save", "Ctrl+S", true),
-        ],
-        vec![
+        ]),
+        ("History", vec![
             button(cmd::UNDO, Icon(icons::UNDO), "Undo", "Ctrl+Z", state.undo),
             button(cmd::REDO, Icon(icons::REDO), "Redo", "Ctrl+Y", state.redo),
-        ],
-        vec![
+        ]),
+        ("Search", vec![
             Button {
                 active: state.find == Shown::Find,
                 ..button(cmd::FIND, Icon(icons::FIND), "Find…", "Ctrl+F", true)
@@ -130,14 +251,15 @@ fn window_buttons(state: &State) -> Vec<Button> {
                 active: state.find == Shown::Replace,
                 ..button(cmd::REPLACE, Icon(icons::REPLACE), "Replace…", "Ctrl+H", true)
             },
-        ],
-    ])
+        ]),
+    ]
 }
 
 /// The right side of the first row.
 fn view_buttons(state: &State) -> Vec<Button> {
     let view = |command, icon, name, keys, view| Button {
         active: state.view == view,
+        group: "View",
         ..button(command, Face::Icon(icon), name, keys, true)
     };
     vec![
@@ -155,30 +277,32 @@ fn text_buttons(state: &State) -> Vec<Button> {
     let text = any && !state.in_code;
     let paragraphs = text && !state.in_table;
     join(vec![
-        vec![
+        ("Style", vec![
             button(cmd::HEADING_MENU, List(HEADINGS[state.heading.min(6)]), "Heading", "Ctrl+1 to Ctrl+6", paragraphs),
+        ]),
+        ("Text", vec![
             button(cmd::BOLD, Icon(icons::BOLD), "Bold", "Ctrl+B", text),
             button(cmd::ITALIC, Icon(icons::ITALIC), "Italic", "Ctrl+I", text),
             button(cmd::STRIKE, Icon(icons::STRIKE), "Strikethrough", "Ctrl+Shift+X", text),
             button(cmd::CODE, Icon(icons::CODE), "Inline code", "Ctrl+E", text),
-        ],
-        vec![
+        ]),
+        ("Lists", vec![
             button(cmd::BULLETS, Icon(icons::BULLETS), "Bulleted list", "Ctrl+Shift+8", paragraphs),
             button(cmd::NUMBERS, Icon(icons::NUMBERS), "Numbered list", "Ctrl+Shift+7", paragraphs),
             button(cmd::TASKS, Icon(icons::TASKS), "Task list", "Ctrl+Shift+T", paragraphs),
-        ],
-        vec![
+        ]),
+        ("Blocks", vec![
             button(cmd::QUOTE, Icon(icons::QUOTE), "Quote", "Ctrl+Shift+9", paragraphs),
             button(cmd::ALERT_MENU, Opens(icons::ALERT), "Alert", "", paragraphs),
             button(cmd::CODE_BLOCK, Icon(icons::CODE_BLOCK), "Code block", "Ctrl+Shift+E", any && !state.in_table),
-        ],
-        vec![
+        ]),
+        ("Insert", vec![
             button(cmd::LINK, Icon(icons::LINK), "Link…", "Ctrl+K", text),
             button(cmd::IMAGE, Icon(icons::PICTURE), "Picture…", "Ctrl+Shift+I", text),
             button(cmd::TABLE_SIZE, Opens(icons::TABLE), "Table…", "", any),
             button(cmd::FOOTNOTE, Icon(icons::FOOTNOTE), "Footnote", "", paragraphs),
             button(cmd::RULE, Icon(icons::RULE), "Horizontal line", "", any && !state.in_table),
-        ],
+        ]),
     ])
 }
 
@@ -208,38 +332,45 @@ fn find_buttons(state: &State) -> Vec<Button> {
 struct Fit {
     /// The left edge of each button that fits.
     places: Vec<i32>,
-    /// The middle of the room between two groups.
-    lines: Vec<i32>,
-    /// The left edge of the button for the others, if there are any.
+    /// The left edge of the button for the others, if there are any. It is a group of its own.
     more: Option<i32>,
 }
 
-/// Places buttons, given as their widths and whether a line is before them, from `left` to `right`.
-fn fit(buttons: &[(i32, bool)], left: i32, right: i32, gap: i32, line: i32, more: i32) -> Fit {
+/// Places buttons, given as their widths and whether they start a group, from `left` to `right`.
+fn fit(buttons: &[(i32, bool)], left: i32, right: i32, gap: i32, between: i32, more: i32) -> Fit {
     let place = |right: i32| {
-        let mut fit = Fit::default();
+        let mut places = Vec::new();
         let mut end = left;
         for (index, (width, starts)) in buttons.iter().enumerate() {
-            let line = if *starts { line } else { 0 };
-            let at = if index == 0 { left } else { end + gap + line };
+            let between = if *starts { between } else { 0 };
+            let at = if index == 0 { left } else { end + gap + between };
             if at + width > right {
                 break;
             }
-            if *starts {
-                fit.lines.push((end + at) / 2);
-            }
-            fit.places.push(at);
+            places.push(at);
             end = at + width;
         }
-        (fit, end)
+        (places, end)
     };
-    let (all, _) = place(right);
-    if all.places.len() == buttons.len() {
-        return all;
+    let (places, _) = place(right);
+    if places.len() == buttons.len() {
+        return Fit { places, more: None };
     }
-    let (mut some, end) = place(right - gap - more);
-    some.more = Some(if some.places.is_empty() { left } else { end + gap });
-    some
+    let (places, end) = place(right - gap - between - more);
+    let more = if places.is_empty() { left } else { end + gap + between };
+    Fit { places, more: Some(more) }
+}
+
+/// The name and the area of each group: that of its buttons together.
+fn groups(buttons: &[Button]) -> Vec<(&'static str, RECT)> {
+    let mut groups: Vec<(&str, RECT)> = Vec::new();
+    for Button { group, area, .. } in buttons.iter().filter(|button| !button.group.is_empty()) {
+        match groups.last_mut() {
+            Some((name, all)) if name == group && all.top == area.top => all.right = area.right,
+            _ => groups.push((group, *area)),
+        }
+    }
+    groups
 }
 
 pub struct Toolbar {
@@ -292,9 +423,26 @@ impl Toolbar {
         self.state.get().heading
     }
 
-    /// The height of the rows with buttons.
+    fn sizes(&self) -> &'static Sizes {
+        match self.state.get().style {
+            ToolbarStyle::Groups => &GROUPS,
+            ToolbarStyle::Glossy => &GLOSSY,
+        }
+    }
+
+    fn skin(&self, theme: &Theme) -> &'static Skin {
+        match (self.state.get().style, theme.dark) {
+            (ToolbarStyle::Groups, true) => &GROUPS_DARK,
+            (ToolbarStyle::Groups, false) => &GROUPS_LIGHT,
+            (ToolbarStyle::Glossy, true) => &GLOSSY_DARK,
+            (ToolbarStyle::Glossy, false) => &GLOSSY_LIGHT,
+        }
+    }
+
+    /// The height of the rows with menus and buttons.
     fn rows_height(&self, look: &Look) -> i32 {
-        look.scale(ROWS[0]) + if self.state.get().second { look.scale(ROWS[1]) } else { 0 }
+        let Sizes { menus, rows, .. } = self.sizes();
+        look.scale(*menus) + look.scale(rows[0]) + if self.state.get().second { look.scale(rows[1]) } else { 0 }
     }
 
     /// The height of everything above the text in a window that is `width` wide, with the bar for Find
@@ -386,45 +534,55 @@ impl Toolbar {
         true
     }
 
-    /// Puts the buttons in their places for a window of this width. Returns the middles of the lines between groups.
-    fn arrange(&self, width: i32, look: &Look) -> Vec<POINT> {
+    /// Puts the buttons in their places for a window of this width.
+    fn arrange(&self, width: i32, look: &Look) {
         let state = self.state.get();
-        let margin = look.scale(MARGIN);
+        let sizes = self.sizes();
+        let (margin, gap, between) = (look.scale(sizes.margin), look.scale(sizes.gap), look.scale(sizes.between));
         let measure = |button: &Button| match button.face {
             Face::Text(text) => look.text_width(text) + look.scale(22),
             Face::List(_) => look.scale(LIST),
-            Face::Opens(_) => look.scale(ICON + ARROW),
-            _ => look.scale(ICON),
+            Face::Opens(_) => look.scale(sizes.icon + ARROW),
+            _ => look.scale(sizes.icon),
         };
+        let menus_height = look.scale(sizes.menus);
         let area = |row: usize, left: i32, width: i32| {
-            let (top, pad) = if row == 0 { (0, margin) } else { (look.scale(ROWS[0]), margin - look.scale(1)) };
-            RECT { left, top: top + pad, right: left + width, bottom: top + look.scale(ROWS[row]) - pad }
+            let top = menus_height + if row == 0 { 0 } else { look.scale(sizes.rows[0]) } + look.scale(sizes.top);
+            RECT { left, top, right: left + width, bottom: top + look.scale(sizes.button) }
         };
-        let (mut shown, mut lines) = (Vec::new(), Vec::new());
-        let gap = look.scale(GAP);
+        let mut shown = Vec::new();
+        let mut first = window_buttons(&state);
+        if sizes.menus == 0 {
+            first.insert(0, menus());
+        } else {
+            let (top, mut left) = (look.scale(3), look.scale(6));
+            for button in menus().1 {
+                let right = left + measure(&button);
+                shown.push(Button { area: RECT { left, top, right, bottom: menus_height - top }, ..button });
+                left = right;
+            }
+        }
         let mut right = view_buttons(&state);
         let mut start = width - margin + gap - right.iter().map(|button| measure(button) + gap).sum::<i32>();
-        let ends = [start - look.scale(LINE), width - margin];
+        let ends = [start - gap - between, width - margin];
         for button in &mut right {
             button.area = area(0, start, measure(button));
             start = button.area.right + gap;
         }
-        let rows = [window_buttons(&state), if state.second { text_buttons(&state) } else { Vec::new() }];
+        let rows = [join(first), if state.second { text_buttons(&state) } else { Vec::new() }];
         let hidden =
             [(0, cmd::MORE_MENU), (1, cmd::MORE_INSERT_MENU)].into_iter().zip(rows).map(|((row, more), mut all)| {
-                let sizes: Vec<(i32, bool)> = all.iter().map(|button| (measure(button), button.starts)).collect();
-                let fit = fit(&sizes, margin, ends[row], gap, look.scale(LINE), look.scale(ICON));
-                let middle = if row == 0 { 0 } else { look.scale(ROWS[0]) } + look.scale(ROWS[row]) / 2;
-                lines.extend(fit.lines.iter().map(|x| POINT { x: *x, y: middle }));
+                let widths: Vec<(i32, bool)> = all.iter().map(|button| (measure(button), button.starts)).collect();
+                let fit = fit(&widths, margin, ends[row], gap, between, look.scale(sizes.icon));
                 let rest = all.split_off(fit.places.len());
-                for ((mut button, left), (width, _)) in all.into_iter().zip(fit.places).zip(sizes) {
+                for ((mut button, left), (width, _)) in all.into_iter().zip(fit.places).zip(widths) {
                     button.area = area(row, left, width);
                     shown.push(button);
                 }
                 if let Some(left) = fit.more {
-                    let mut button = button(more, Face::Icon(icons::MORE), "More", "", true);
-                    button.area = area(row, left, look.scale(ICON));
-                    shown.push(button);
+                    let area = area(row, left, look.scale(sizes.icon));
+                    let more = button(more, Face::Icon(icons::MORE), "More", "", true);
+                    shown.push(Button { group: "More", area, ..more });
                 }
                 rest
             });
@@ -433,62 +591,138 @@ impl Toolbar {
         if let Some(places) = self.find_places(width, look) {
             let buttons = find_buttons(&state).into_iter().zip(places.buttons);
             shown.extend(buttons.map(|(button, area)| Button { area, ..button }));
-            lines.extend(places.lines);
         }
         self.hidden.replace(hidden.try_into().unwrap_or_default());
         self.shown.replace(shown);
-        lines
+    }
+
+    /// Everything but the text and icons. Also returns the names of groups, with the places for them.
+    fn paint(&self, width: i32, look: &Look) -> (Canvas, Vec<(&'static str, RECT)>) {
+        let (theme, state) = (look.theme, self.state.get());
+        let (sizes, skin) = (self.sizes(), self.skin(theme));
+        let pixel = look.scale(1).max(1);
+        let rows_bottom = self.rows_height(look);
+        let bottom = self.height(width, look);
+        let mut canvas = Canvas::new(width, bottom);
+        let across = |top, bottom| RECT { left: 0, top, right: width, bottom };
+
+        let mut top = look.scale(sizes.menus);
+        canvas.fill(across(0, top), &[skin.menus]);
+        for (height, shades) in sizes.rows.iter().zip(&skin.rows).take(1 + state.second as usize) {
+            let end = top + look.scale(*height);
+            canvas.fill(across(top, end), shades);
+            if top > 0 {
+                canvas.fill(across(top, top + pixel), &skin.line[..1]);
+                canvas.fill(across(top + pixel, top + 2 * pixel), &skin.line[1..]);
+            }
+            top = end;
+        }
+        canvas.fill(across(rows_bottom - pixel, rows_bottom), &skin.line[..1]);
+        if let Some(places) = self.find_places(width, look) {
+            canvas.fill(across(rows_bottom, bottom), &[theme.bar]);
+            canvas.fill(across(bottom - pixel, bottom), &[theme.border]);
+            for POINT { x, y } in places.lines {
+                let half = look.scale(9);
+                canvas.fill(RECT { left: x, top: y - half, right: x + pixel, bottom: y + half }, &[theme.border]);
+            }
+        }
+
+        let shown = self.shown.borrow();
+        let groups = groups(&shown);
+        let round = look.scale(sizes.round);
+        let mut names = Vec::new();
+        for (name, area) in &groups {
+            let [side, above, below] = sizes.around.map(|size| look.scale(size).max(1));
+            let area = RECT {
+                left: area.left - side, top: area.top - above, right: area.right + side, bottom: area.bottom + below,
+            };
+            match state.style {
+                ToolbarStyle::Groups => {
+                    canvas.framed(area, Round::all(round), pixel, skin.border, &[skin.shine]);
+                    // The name is on a strip along the bottom.
+                    let area = inside(area, 2 * pixel);
+                    let round = Round::all(round - 2 * pixel);
+                    let name_top = area.bottom - look.scale(NAME);
+                    canvas.shape(area, round, &skin.name[..1], 256);
+                    canvas.shape(RECT { bottom: name_top, ..area }, round, skin.group, 256);
+                    canvas.fill(RECT { top: (area.top + name_top) / 2, bottom: name_top, ..area }, skin.group);
+                    names.push((*name, RECT { top: name_top, ..area }));
+                }
+                ToolbarStyle::Glossy => {
+                    let below = RECT { top: area.top + pixel, bottom: area.bottom + pixel, ..area };
+                    canvas.shape(below, Round::all(round), &[skin.shine], 256);
+                    canvas.framed(area, Round::all(round), pixel, skin.border, skin.group);
+                }
+            }
+        }
+
+        for button in shown.iter() {
+            let is_hot = self.hot.get() == Some(button.command) && button.enabled;
+            let mut area = button.area;
+            let mut round = Round::all(look.scale(5));
+            if let Face::Framed(_) = button.face {
+                canvas.framed(area, round, pixel, skin.border, skin.group);
+            }
+            if state.style == ToolbarStyle::Glossy && !button.group.is_empty() {
+                // It fills its part of the group, so only the ends of that are round.
+                let is_in = |group: &&(&str, RECT)| group.0 == button.group && group.1.top == area.top;
+                let all = groups.iter().find(is_in).map_or(area, |group| group.1);
+                let (left, right) = (area.left == all.left, area.right == all.right);
+                round = Round { radius: look.scale(sizes.round) - pixel, left, right };
+                if !left {
+                    canvas.fill(RECT { right: area.left + pixel, ..area }, &[skin.divider]);
+                    area.left += pixel;
+                }
+            }
+            let (shades, border, amount) = if button.active {
+                (skin.active.0, skin.active.1, 256)
+            } else if is_hot {
+                ([skin.hover.0; 2], skin.hover.2, skin.hover.1)
+            } else {
+                continue;
+            };
+            match border {
+                Some(border) => canvas.framed(area, round, pixel, border, &shades),
+                None => canvas.shape(area, round, &shades, amount),
+            }
+        }
+        (canvas, names)
     }
 
     pub fn draw(&self, dc: HDC, width: i32, look: &Look) {
-        let theme = look.theme;
-        let pixel = look.scale(1).max(1);
-        let fill = |area: RECT, colour: u32| unsafe {
-            let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
-            FillRect(dc, &area, brush);
-            let _ = DeleteObject(brush.into());
-        };
-        let lines = self.arrange(width, look);
-        let bottom = self.height(width, look);
-        fill(RECT { left: 0, top: 0, right: width, bottom }, theme.bar);
-        for bottom in [self.rows_height(look), bottom] {
-            fill(RECT { left: 0, top: bottom - pixel, right: width, bottom }, theme.border);
-        }
-        for POINT { x, y } in lines {
-            let half = look.scale(9);
-            fill(RECT { left: x, top: y - half, right: x + pixel, bottom: y + half }, theme.border);
+        self.arrange(width, look);
+        let (canvas, names) = self.paint(width, look);
+        canvas.show(dc);
+        let (theme, skin) = (look.theme, self.skin(look.theme));
+        for (name, area) in names {
+            if look.text_width(name) <= area.right - area.left {
+                write(dc, name, area, skin.name[1], look.text, DT_CENTER);
+            }
         }
         for button in self.shown.borrow().iter() {
-            let is_hot = self.hot.get() == Some(button.command) && button.enabled;
-            if let Face::Framed(_) = button.face {
-                look.frame(dc, button.area, if is_hot { theme.hover } else { theme.bar }, theme.border);
-            } else if is_hot || button.active {
-                rounded(dc, button.area, if button.active { theme.pressed } else { theme.hover }, look.scale(8));
-            }
-            let colour = if button.enabled { theme.text } else { theme.faint };
+            let colour = if !button.enabled {
+                skin.disabled
+            } else if button.active {
+                skin.active.2
+            } else {
+                icon_colour(button.command, theme.dark).filter(|_| self.state.get().coloured).unwrap_or(theme.text)
+            };
             draw_face(dc, button, colour, look);
         }
     }
 }
 
-fn rounded(dc: HDC, area: RECT, colour: u32, round: i32) {
+fn write(dc: HDC, text: &str, mut area: RECT, colour: u32, font: HFONT, align: DRAW_TEXT_FORMAT) {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
     unsafe {
-        let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
-        let (old, pen) = (SelectObject(dc, brush.into()), SelectObject(dc, GetStockObject(NULL_PEN)));
-        let _ = RoundRect(dc, area.left, area.top, area.right + 1, area.bottom + 1, round, round);
-        SelectObject(dc, old);
-        SelectObject(dc, pen);
-        let _ = DeleteObject(brush.into());
+        SelectObject(dc, font.into());
+        SetTextColor(dc, COLORREF(bgr(colour) as u32));
+        DrawTextW(dc, &mut units, &mut area, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
     }
 }
 
 fn draw_face(dc: HDC, button: &Button, colour: u32, look: &Look) {
-    let write = |text: &str, mut area: RECT, colour: u32, font: HFONT, align| unsafe {
-        let mut units: Vec<u16> = text.encode_utf16().collect();
-        SelectObject(dc, font.into());
-        SetTextColor(dc, COLORREF(bgr(colour) as u32));
-        DrawTextW(dc, &mut units, &mut area, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
-    };
+    let write = |text: &str, area, colour, font, align| write(dc, text, area, colour, font, align);
     let area = button.area;
     let arrow = if button.enabled { look.theme.muted } else { colour };
     match button.face {
@@ -528,7 +762,7 @@ mod tests {
 
     #[test]
     fn buttons_that_fit_get_a_place() {
-        let all = Fit { places: vec![5, 37, 78], lines: vec![72], more: None };
+        let all = Fit { places: vec![5, 37, 78], more: None };
         assert_eq!(fit(&THREE, 5, 118, 2, 9, 30), all);
         assert_eq!(fit(&THREE, 5, 900, 2, 9, 30), all);
         assert_eq!(fit(&[], 5, 900, 2, 9, 30), Fit::default());
@@ -536,9 +770,21 @@ mod tests {
 
     #[test]
     fn the_others_go_behind_a_button_that_fits_too() {
-        assert_eq!(fit(&THREE, 5, 117, 2, 9, 30), Fit { places: vec![5, 37], lines: vec![], more: Some(69) });
-        assert_eq!(fit(&THREE, 5, 98, 2, 9, 30), Fit { places: vec![5], lines: vec![], more: Some(37) });
-        assert_eq!(fit(&THREE, 5, 20, 2, 9, 30), Fit { places: vec![], lines: vec![], more: Some(5) });
+        assert_eq!(fit(&THREE, 5, 117, 2, 9, 30), Fit { places: vec![5, 37], more: Some(78) });
+        assert_eq!(fit(&THREE, 5, 107, 2, 9, 30), Fit { places: vec![5], more: Some(46) });
+        assert_eq!(fit(&THREE, 5, 20, 2, 9, 30), Fit { places: vec![], more: Some(5) });
+    }
+
+    #[test]
+    fn a_group_is_as_wide_as_its_buttons_in_one_row() {
+        let at = |group, left, top| Button {
+            group,
+            area: RECT { left, top, right: left + 10, bottom: top + 10 },
+            ..button(1, Face::Text(""), "", "", true)
+        };
+        let buttons = [at("", 0, 0), at("File", 10, 0), at("File", 20, 0), at("More", 40, 0), at("More", 0, 30)];
+        let found: Vec<_> = groups(&buttons).into_iter().map(|(name, area)| (name, area.left, area.right)).collect();
+        assert_eq!(found, [("File", 10, 30), ("More", 40, 50), ("More", 0, 10)]);
     }
 
     fn state() -> State {
@@ -551,10 +797,39 @@ mod tests {
             undo: false,
             redo: false,
             second: true,
+            style: ToolbarStyle::Glossy,
+            coloured: true,
             find: Shown::Replace,
             case: false,
             word: false,
             found: true,
+        }
+    }
+
+    #[test]
+    fn a_button_under_the_mouse_stands_out_and_nothing_else_changes() {
+        for style in [ToolbarStyle::Groups, ToolbarStyle::Glossy] {
+            for theme in [&crate::theme::DARK, &crate::theme::LIGHT] {
+                let toolbar = Toolbar::new(HWND::default(), State { style, ..state() });
+                let none = HFONT::default();
+                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96 };
+                toolbar.arrange(1200, &look);
+                let (before, _) = toolbar.paint(1200, &look);
+                assert!(toolbar.set_hot(Some(cmd::BOLD)));
+                let (after, _) = toolbar.paint(1200, &look);
+                let area = toolbar.place_of(cmd::BOLD).unwrap();
+                for y in 0..toolbar.height(1200, &look) {
+                    for x in 0..1200 {
+                        let is_in = (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
+                        assert!(is_in || before.at(x, y) == after.at(x, y), "{x}, {y}");
+                    }
+                }
+                let (x, y) = ((area.left + area.right) / 2, (area.top + area.bottom) / 2);
+                let part = |canvas: &Canvas, shift: u32| canvas.at(x, y) >> shift & 0xFF;
+                let differences = [16, 8, 0].map(|shift| part(&before, shift).abs_diff(part(&after, shift)));
+                let difference = differences.into_iter().max().unwrap();
+                assert!(difference >= 15, "{difference}");
+            }
         }
     }
 
@@ -575,7 +850,8 @@ mod tests {
 
     #[test]
     fn every_command_has_one_button() {
-        let all = [window_buttons(&state()), view_buttons(&state()), text_buttons(&state()), find_buttons(&state())];
+        let window = join([vec![menus()], window_buttons(&state())].into_iter().flatten().collect());
+        let all = [window, view_buttons(&state()), text_buttons(&state()), find_buttons(&state())];
         let mut commands: Vec<u16> = all.iter().flatten().map(|button| button.command).collect();
         let count = commands.len();
         commands.sort_unstable();

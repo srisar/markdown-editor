@@ -13,7 +13,7 @@ use mdcore::insert;
 use mdcore::links::{Target, classify};
 use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
-use mdcore::settings::{Font, Settings, Theme as ThemeChoice, View};
+use mdcore::settings::{Font, Settings, Theme as ThemeChoice, ToolbarStyle, View};
 use mdcore::style::State;
 use mdcore::text::{self, Encoding, Eol};
 use windows::Win32::Foundation::*;
@@ -200,6 +200,8 @@ pub fn run() -> Result<()> {
             undo: false,
             redo: false,
             second: settings.toolbar,
+            style: settings.toolbar_style,
+            coloured: settings.coloured_icons,
             find: Shown::Closed,
             case: false,
             word: false,
@@ -515,6 +517,9 @@ impl App {
         }
         self.sync_viewer();
         self.update_status();
+        if (before.toolbar, before.toolbar_style) != (settings.toolbar, settings.toolbar_style) {
+            self.arrange();
+        }
     }
 
     fn update_title(&self) {
@@ -551,6 +556,8 @@ impl App {
             undo: can(SCI_CANUNDO),
             redo: can(SCI_CANREDO),
             second: self.settings.borrow().toolbar,
+            style: self.settings.borrow().toolbar_style,
+            coloured: self.settings.borrow().coloured_icons,
             find: self.find.shown.get(),
             case: self.find.case.get(),
             word: self.find.word.get(),
@@ -1594,6 +1601,11 @@ impl App {
                 menu.item(cmd::THEME_SYSTEM, "Match Windows theme", true, theme == ThemeChoice::System);
                 menu.item(cmd::THEME_LIGHT, "Light", true, theme == ThemeChoice::Light);
                 menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
+                menu.separator();
+                let style = settings.toolbar_style;
+                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
+                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
+                menu.item(cmd::COLOURED_ICONS, "Coloured toolbar icons", true, settings.coloured_icons);
             }
         }
         let area = self.toolbar_place(which);
@@ -1699,9 +1711,16 @@ impl App {
                 }
                 self.apply_editor_options();
             }
-            cmd::TOOLBAR => {
-                let shown = self.settings.borrow().toolbar;
-                self.settings.borrow_mut().toolbar = !shown;
+            cmd::TOOLBAR | cmd::TOOLBAR_GROUPS | cmd::TOOLBAR_GLOSSY | cmd::COLOURED_ICONS => {
+                {
+                    let mut settings = self.settings.borrow_mut();
+                    match command {
+                        cmd::TOOLBAR => settings.toolbar = !settings.toolbar,
+                        cmd::COLOURED_ICONS => settings.coloured_icons = !settings.coloured_icons,
+                        cmd::TOOLBAR_GROUPS => settings.toolbar_style = ToolbarStyle::Groups,
+                        _ => settings.toolbar_style = ToolbarStyle::Glossy,
+                    }
+                }
                 self.update_status();
                 self.arrange();
             }
