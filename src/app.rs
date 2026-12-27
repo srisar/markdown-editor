@@ -1402,7 +1402,7 @@ impl App {
             icons: fonts.icons,
             small_icons: fonts.small_icons,
             dpi,
-            glossy: self.settings.borrow().toolbar_style == ToolbarStyle::Glossy,
+            glossy: Cell::new(self.settings.borrow().toolbar_style == ToolbarStyle::Glossy),
         }
     }
 

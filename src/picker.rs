@@ -13,8 +13,10 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, Interface, PCWSTR, Result, w};
+use windows_numerics::Vector2;
 
+use crate::gloss::{CHOSEN, EDGE, Gloss, ROUND};
 use crate::icons;
 use crate::menu::{self, Look, round};
 use crate::theme::bgr;
@@ -60,6 +62,8 @@ struct Picker<'a> {
     names: &'a List,
     chosen: Option<usize>,
     background: HBRUSH,
+    /// Behind the names.
+    surface: HBRUSH,
     drawing: Drawing,
     /// The choices in the list, as places in `names`, or `TYPED`.
     shown: RefCell<Vec<usize>>,
@@ -76,6 +80,13 @@ struct Drawing {
     target: ID2D1DCRenderTarget,
     /// The font of the interface, and its size.
     plain: (HSTRING, f32),
+}
+
+/// The colours of a row, and whether it has the glossy bar of a chosen one.
+struct Row {
+    fill: u32,
+    is_raised: bool,
+    text: u32,
 }
 
 /// Opens the drop-down under `field`, a part of the screen, and returns the choice, or `None` if it
@@ -120,9 +131,9 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
         let list_style = LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL.0 as i32;
         let below = RECT {
             left: 1,
-            top: look.scale(SEARCH),
+            top: look.scale(SEARCH) + edge(look),
             right: area.right - area.left - 1,
-            bottom: area.bottom - area.top - 1,
+            bottom: area.bottom - area.top - 1 - edge(look),
         };
         let picker = Picker {
             window,
@@ -132,6 +143,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             names,
             chosen,
             background: CreateSolidBrush(COLORREF(bgr(look.theme.editor) as u32)),
+            surface: CreateSolidBrush(COLORREF(bgr(surface(look)) as u32)),
             drawing,
             shown: RefCell::default(),
             mouse: Cell::new(LPARAM(-1)),
@@ -141,8 +153,19 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
         picker.run(field);
         let _ = DestroyWindow(window);
         let _ = DeleteObject(picker.background.into());
+        let _ = DeleteObject(picker.surface.into());
         Ok(picker.picked.take())
     }
+}
+
+/// The room above and below the names.
+fn edge(look: &Look) -> i32 {
+    if look.glossy.get() { look.scale(EDGE) } else { 0 }
+}
+
+/// The colour behind the names.
+fn surface(look: &Look) -> u32 {
+    if look.glossy.get() { Gloss::of(look.theme).flat() } else { look.theme.editor }
 }
 
 /// Under the field, or above it where there is no room below.
@@ -153,7 +176,7 @@ unsafe fn place(around: RECT, look: &Look) -> RECT {
     }
     let (screen, gap) = (monitor.rcWork, look.scale(3));
     let width = look.scale(WIDTH).max(around.right - around.left);
-    let height = look.scale(SEARCH + ROWS * ROW) + 1;
+    let height = look.scale(SEARCH + ROWS * ROW) + 2 * edge(look) + 1;
     let below = around.bottom + gap;
     let above = around.top - gap - height;
     let top = if below + height > screen.bottom && above >= screen.top { above } else { below };
@@ -299,9 +322,11 @@ impl Picker<'_> {
             let mut client = RECT::default();
             let _ = GetClientRect(self.window, &mut client);
             FillRect(dc, &client, self.background);
-            let line = CreateSolidBrush(COLORREF(bgr(theme.border) as u32));
-            FrameRect(dc, &client, line);
             let under = look.scale(SEARCH) - 1;
+            FillRect(dc, &RECT { top: under, ..client }, self.surface);
+            let border = if look.glossy.get() { Gloss::of(theme).border } else { theme.border };
+            let line = CreateSolidBrush(COLORREF(bgr(border) as u32));
+            FrameRect(dc, &client, line);
             FillRect(dc, &RECT { top: under, bottom: under + 1, ..client }, line);
             let _ = DeleteObject(line.into());
 
@@ -326,9 +351,14 @@ impl Picker<'_> {
         let Some(index) = self.shown.borrow().get(item.itemID as usize).copied() else { return };
         let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
         let theme = self.look.theme;
-        let fill = if selected { theme.pressed } else { theme.editor };
+        let glossy = self.look.glossy.get();
+        let row = Row {
+            fill: if selected && !glossy { theme.pressed } else { surface(self.look) },
+            is_raised: selected && glossy,
+            text: if selected && glossy { 0xFFFFFF } else { theme.text },
+        };
         // Nothing useful can be done if a row can't be drawn; the others still can.
-        let _ = self.drawing.row(item, &self.name(index), self.names.fonts.get(index), fill, theme.text);
+        let _ = self.drawing.row(item, &self.name(index), self.names.fonts.get(index), row);
     }
 }
 
@@ -381,8 +411,27 @@ impl Drawing {
         }
     }
 
+    /// Brushes for the bar behind a chosen row of this size: its shades and its border.
+    unsafe fn bar(&self, size: D2D_SIZE_F) -> Result<[ID2D1Brush; 2]> {
+        let shades = CHOSEN.0;
+        let stop = |index: usize| D2D1_GRADIENT_STOP {
+            position: index as f32 / (shades.len() - 1) as f32,
+            color: colour(shades[index]),
+        };
+        let stops: Vec<D2D1_GRADIENT_STOP> = (0..shades.len()).map(stop).collect();
+        let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { x: 0.0, y: 0.0 },
+            endPoint: Vector2 { x: 0.0, y: size.height },
+        };
+        unsafe {
+            let stops = self.target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let shades = self.target.CreateLinearGradientBrush(&ends, None, &stops)?;
+            Ok([shades.cast()?, self.target.CreateSolidColorBrush(&colour(CHOSEN.1), None)?.cast()?])
+        }
+    }
+
     /// Writes a name, in its own font if it is one of those.
-    fn row(&self, item: &DRAWITEMSTRUCT, name: &str, font: Option<&String>, fill: u32, text: u32) -> Result<()> {
+    fn row(&self, item: &DRAWITEMSTRUCT, name: &str, font: Option<&String>, row: Row) -> Result<()> {
         let own = font.map(HSTRING::from).filter(|font| self.can_write(font, name).unwrap_or(false));
         let (family, size) = own.as_ref().map_or((&self.plain.0, self.plain.1), |own| (own, SAMPLE));
         unsafe {
@@ -396,12 +445,21 @@ impl Drawing {
             let units: Vec<u16> = name.encode_utf16().collect();
             let target = &self.target;
             target.BindDC(item.hDC, &item.rcItem)?;
-            let brush = target.CreateSolidColorBrush(&colour(text), None)?;
+            let brush = target.CreateSolidColorBrush(&colour(row.text), None)?;
             let size = target.GetSize();
             let area = D2D_RECT_F { left: PAD as f32, top: 0.0, right: size.width - 6.0, bottom: size.height };
             let options = D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+            let bar = if row.is_raised { Some(self.bar(size)?) } else { None };
             target.BeginDraw();
-            target.Clear(Some(&colour(fill)));
+            target.Clear(Some(&colour(row.fill)));
+            if let Some([shades, border]) = &bar {
+                // The border is drawn half inside and half outside of these edges.
+                let side = EDGE as f32 + 0.5;
+                let rect = D2D_RECT_F { left: side, top: 0.5, right: size.width - side, bottom: size.height - 0.5 };
+                let bar = D2D1_ROUNDED_RECT { rect, radiusX: ROUND as f32, radiusY: ROUND as f32 };
+                target.FillRoundedRectangle(&bar, shades);
+                target.DrawRoundedRectangle(&bar, border, 1.0, None);
+            }
             target.DrawText(&units, &format, &area, &brush, options, DWRITE_MEASURING_MODE_NATURAL);
             target.EndDraw(None, None)
         }
@@ -416,7 +474,8 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             WM_PAINT => picker.paint(),
             WM_ERASEBKGND => return LRESULT(1),
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => picker.close(None),
-            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            WM_CTLCOLORLISTBOX => return LRESULT(picker.surface.0 as isize),
+            WM_CTLCOLOREDIT => {
                 let dc = HDC(wparam.0 as _);
                 SetTextColor(dc, COLORREF(bgr(picker.look.theme.text) as u32));
                 SetBkColor(dc, COLORREF(bgr(picker.look.theme.editor) as u32));

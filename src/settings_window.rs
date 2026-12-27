@@ -308,6 +308,7 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.code_language = self.languages[chosen].clone());
         } else if let (STYLE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.toolbar_style = STYLES[chosen].1);
+            dialog.set_glossy(STYLES[chosen].1 == ToolbarStyle::Glossy);
         }
     }
 }

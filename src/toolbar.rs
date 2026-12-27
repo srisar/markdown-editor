@@ -10,6 +10,7 @@ use windows::core::{HSTRING, PWSTR, w};
 
 use crate::canvas::{Canvas, Round, inside};
 use crate::commands as cmd;
+use crate::gloss;
 use crate::find_bar::{self, Places, Shown};
 use crate::icons;
 use crate::menu::Look;
@@ -96,7 +97,7 @@ const GLOSSY_DARK: Skin = Skin {
     menus: 0x3B4046,
     rows: [[0x3B4046, 0x2D3136], [0x31353A, 0x25282C]],
     line: [0x141618, 0x484E56],
-    group: &[0x555C65, 0x3F454C, 0x373C43],
+    group: &gloss::DARK.raised,
     border: 0x14161A,
     shine: 0x4A5058,
     divider: 0x22262B,
@@ -109,7 +110,7 @@ const GLOSSY_LIGHT: Skin = Skin {
     menus: 0xF4F5F7,
     rows: [[0xF4F5F7, 0xDADEE4], [0xEDEFF3, 0xD5D9E0]],
     line: [0xA9B0BA, 0xFFFFFF],
-    group: &[0xFFFFFF, 0xF1F3F6, 0xE2E6EB],
+    group: &gloss::LIGHT.raised,
     border: 0x9DA5B0,
     shine: 0xFFFFFF,
     divider: 0xC6CCD5,
@@ -812,7 +813,7 @@ mod tests {
             for theme in [&crate::theme::DARK, &crate::theme::LIGHT] {
                 let toolbar = Toolbar::new(HWND::default(), State { style, ..state() });
                 let none = HFONT::default();
-                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: false };
+                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(false) };
                 toolbar.arrange(1200, &look);
                 let (before, _) = toolbar.paint(1200, &look);
                 assert!(toolbar.set_hot(Some(cmd::BOLD)));

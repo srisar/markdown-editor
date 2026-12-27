@@ -1,4 +1,6 @@
 //! Popup menus, drawn by us because Windows ignores the program's font and colours in its own.
+use std::cell::Cell;
+
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -11,7 +13,8 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, Result, w};
 
-use crate::canvas::{Canvas, Round};
+use crate::canvas::Canvas;
+use crate::gloss::{Behind, EDGE, Gloss};
 use crate::icons;
 use crate::theme::{Theme, bgr};
 
@@ -23,78 +26,6 @@ const SIDE: i32 = 32;
 const GAP: i32 = 32;
 /// Text sizes for the heading levels in the heading menu.
 const HEADING_POINTS: [i32; 6] = [19, 16, 14, 12, 11, 10];
-
-/// The colours of glossy menus. Several shades go from top to bottom.
-struct Gloss {
-    shades: [u32; 2],
-    border: u32,
-    /// The bright line along the top.
-    shine: u32,
-    /// The two lines of a separator.
-    line: [u32; 2],
-    /// Text of shortcuts, and of items that can't be chosen.
-    muted: u32,
-    faint: u32,
-}
-
-const GLOSS_DARK: Gloss = Gloss {
-    shades: [0x434950, 0x2A2D32],
-    border: 0x14161A,
-    shine: 0x5C646E,
-    line: [0x1D2023, 0x4E555E],
-    muted: 0xB4BCC6,
-    faint: 0x848D98,
-};
-const GLOSS_LIGHT: Gloss = Gloss {
-    shades: [0xFFFFFF, 0xE0E4EA],
-    border: 0x9DA5B0,
-    shine: 0xFFFFFF,
-    line: [0xBCC3CD, 0xFFFFFF],
-    muted: 0x59636E,
-    faint: 0x8F98A3,
-};
-/// The chosen item of a glossy menu: its shades and its border.
-const CHOSEN: ([u32; 3], u32) = ([0x4A8CE0, 0x2F6FC8, 0x2560B4], 0x1A4A90);
-
-/// What an item shows behind its text.
-#[derive(Clone, Copy, PartialEq)]
-enum Behind {
-    Nothing,
-    Chosen,
-    Line,
-}
-
-impl Gloss {
-    fn of(theme: &Theme) -> &'static Gloss {
-        if theme.dark { &GLOSS_DARK } else { &GLOSS_LIGHT }
-    }
-
-    /// The part of a menu's surface that starts `above` pixels from the top. The menu is `whole` pixels high.
-    fn surface(&self, width: i32, height: i32, above: i32, whole: i32) -> Canvas {
-        let mut canvas = Canvas::new(width, height);
-        canvas.fill(RECT { left: 0, top: -above, right: width, bottom: whole - above }, &self.shades);
-        canvas
-    }
-
-    fn draw_behind(&self, canvas: &mut Canvas, width: i32, height: i32, behind: Behind, dpi: i32) {
-        let scale = |size: i32| (size * dpi / 96).max(1);
-        let pixel = scale(1);
-        match behind {
-            Behind::Nothing => {}
-            Behind::Chosen => {
-                let area = RECT { left: scale(4), top: 0, right: width - scale(4), bottom: height };
-                canvas.framed(area, Round::all(scale(5)), pixel, CHOSEN.1, &CHOSEN.0);
-            }
-            Behind::Line => {
-                let (left, right, middle) = (scale(8), width - scale(8), height / 2);
-                let mut area = RECT { left, top: middle - pixel, right, bottom: middle };
-                canvas.fill(area, &self.line[..1]);
-                (area.top, area.bottom) = (area.bottom, area.bottom + pixel);
-                canvas.fill(area, &self.line[1..]);
-            }
-        }
-    }
-}
 
 /// Where the items of a menu are on the screen, all together. `None` if it isn't shown.
 unsafe fn items_area(menu: HMENU) -> Option<RECT> {
@@ -116,6 +47,16 @@ struct Item {
     submenu: bool,
     /// Shows the label as a heading of this level looks; 0 for normal text.
     heading: usize,
+    /// Whether it is the first or the last of its menu. Those are higher, for the room at the edge.
+    first: bool,
+    last: bool,
+}
+
+impl Item {
+    /// How much room there is above and below the item, inside its area.
+    fn edges(&self, look: &Look) -> [i32; 2] {
+        [self.first, self.last].map(|is_there| if is_there && look.glossy.get() { look.scale(EDGE) } else { 0 })
+    }
 }
 
 pub struct Menu {
@@ -123,6 +64,8 @@ pub struct Menu {
     // Boxed, so that the pointers given to Windows stay valid.
     #[allow(clippy::vec_box)]
     items: Vec<Box<Item>>,
+    /// The place in `items` of the last one that isn't of a submenu.
+    last: Option<usize>,
 }
 
 pub struct Look {
@@ -131,8 +74,8 @@ pub struct Look {
     pub icons: HFONT,
     pub small_icons: HFONT,
     pub dpi: i32,
-    /// Whether menus have the glossy look of the toolbar.
-    pub glossy: bool,
+    /// Whether menus and lists have the glossy look of the toolbar.
+    pub glossy: Cell<bool>,
 }
 
 impl Look {
@@ -201,7 +144,7 @@ impl Look {
 
 impl Menu {
     pub fn new() -> Result<Menu> {
-        Ok(Menu { handle: unsafe { CreatePopupMenu()? }, items: Vec::new() })
+        Ok(Menu { handle: unsafe { CreatePopupMenu()? }, items: Vec::new(), last: None })
     }
 
     /// `text` may hold a shortcut after a tab.
@@ -239,7 +182,12 @@ impl Menu {
             separator: kind.contains(MFT_SEPARATOR),
             submenu: submenu.is_some(),
             heading: 0,
+            first: unsafe { GetMenuItemCount(Some(self.handle)) } == 0,
+            last: true,
         });
+        if let Some(before) = self.last.replace(self.items.len()) {
+            self.items[before].last = false;
+        }
         let mut state = MENU_ITEM_STATE(0);
         if !enabled {
             state |= MFS_DISABLED;
@@ -271,7 +219,7 @@ impl Menu {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| unsafe { drop_old_shadow() });
         unsafe {
-            let colour = if look.glossy { Gloss::of(look.theme).shades[1] } else { look.theme.bar };
+            let colour = if look.glossy.get() { Gloss::of(look.theme).shades[1] } else { look.theme.bar };
             let background = CreateSolidBrush(COLORREF(bgr(colour) as u32));
             let info = MENUINFO {
                 cbSize: size_of::<MENUINFO>() as u32,
@@ -337,6 +285,7 @@ pub fn clicked(lparam: LPARAM) -> Option<POINT> {
 /// Answers `WM_MEASUREITEM`. The item must come from a `Menu` that is being shown.
 pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
     let item = unsafe { &*(request.itemData as *const Item) };
+    let edges = item.edges(look).iter().sum::<i32>();
     if item.separator {
         request.itemHeight = look.scale(SEPARATOR_HEIGHT) as u32;
         return;
@@ -364,13 +313,15 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
         width += look.scale(GAP);
     }
     request.itemWidth = width.max(0) as u32;
-    request.itemHeight = height as u32;
+    request.itemHeight = (height + edges) as u32;
 }
 
 /// Answers `WM_DRAWITEM`. The item must come from a `Menu` that is being shown.
 pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     let item = unsafe { &*(request.itemData as *const Item) };
-    let (dc, area, theme) = (request.hDC, request.rcItem, look.theme);
+    let (dc, whole_area, theme, glossy) = (request.hDC, request.rcItem, look.theme, look.glossy.get());
+    let [above, below] = item.edges(look);
+    let area = RECT { top: whole_area.top + above, bottom: whole_area.bottom - below, ..whole_area };
     let fill = |area: RECT, colour: u32| unsafe {
         let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
         FillRect(dc, &area, brush);
@@ -390,23 +341,24 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     let has = |state: ODS_FLAGS| request.itemState.0 & state.0 != 0;
     let grayed = has(ODS_GRAYED);
     let selected = has(ODS_SELECTED) && !grayed && !item.separator;
-    if look.glossy {
+    if glossy {
         let behind = match (item.separator, selected) {
             (true, _) => Behind::Line,
             (_, true) => Behind::Chosen,
             _ => Behind::Nothing,
         };
-        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        let (width, height) = (area.right - area.left, whole_area.bottom - whole_area.top);
         let gloss = Gloss::of(theme);
         // For a menu, this is not a window but the menu.
         let whole = unsafe { items_area(HMENU(request.hwndItem.0)) }.map_or(height, |all| all.bottom - all.top);
-        let mut canvas = gloss.surface(width, height, area.top, whole);
-        gloss.draw_behind(&mut canvas, width, height, behind, look.dpi);
-        canvas.show_at(dc, area.left, area.top);
+        let mut canvas = gloss.surface(width, height, whole_area.top, whole);
+        let inside = RECT { left: 0, top: above, right: width, bottom: height - below };
+        gloss.draw_behind(&mut canvas, inside, behind, look.dpi);
+        canvas.show_at(dc, area.left, whole_area.top);
     } else {
         fill(area, if selected { theme.hover } else { theme.bar });
     }
-    if item.separator && !look.glossy {
+    if item.separator && !glossy {
         let top = (area.top + area.bottom) / 2;
         let pad = look.scale(8);
         let line = RECT { left: area.left + pad, top, right: area.right - pad, bottom: top + look.scale(1).max(1) };
@@ -415,10 +367,10 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let side = look.scale(SIDE);
         let gloss = Gloss::of(theme);
-        let (muted, faint) = if look.glossy { (gloss.muted, gloss.faint) } else { (theme.muted, theme.faint) };
+        let (muted, faint) = if glossy { (gloss.muted, gloss.faint) } else { (theme.muted, theme.faint) };
         let (text, muted) = if grayed {
             (faint, faint)
-        } else if selected && look.glossy {
+        } else if selected && glossy {
             (0xFFFFFF, 0xFFFFFF)
         } else {
             (theme.text, muted)
@@ -435,7 +387,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     }
     unsafe { frame(WindowFromDC(dc), HMENU(request.hwndItem.0), look) };
     // Windows would draw its own arrow on top, in a colour that doesn't fit.
-    unsafe { ExcludeClipRect(dc, area.left, area.top, area.right, area.bottom) };
+    unsafe { ExcludeClipRect(dc, area.left, whole_area.top, area.right, whole_area.bottom) };
 }
 
 /// Gives the menu's window rounded corners and a border that fits. With our own background,
@@ -445,7 +397,7 @@ unsafe fn frame(window: HWND, menu: HMENU, look: &Look) {
         return;
     }
     let theme = look.theme;
-    let gloss = look.glossy.then(|| Gloss::of(theme));
+    let gloss = look.glossy.get().then(|| Gloss::of(theme));
     let colour = |rgb: u32| COLORREF(bgr(rgb) as u32);
     unsafe {
         round(window);
@@ -514,30 +466,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_items_of_a_glossy_menu_join_into_one_surface() {
-        for gloss in [&GLOSS_DARK, &GLOSS_LIGHT] {
-            let whole = gloss.surface(4, 100, 0, 100);
-            let item = gloss.surface(4, 28, 40, 100);
-            assert_eq!([whole.at(0, 0), whole.at(0, 99)], gloss.shades);
-            assert!((0..28).all(|y| item.at(2, y) == whole.at(2, 40 + y)));
-        }
-    }
-
-    #[test]
-    fn a_chosen_item_is_blue_with_round_corners() {
-        let mut canvas = GLOSS_DARK.surface(200, 28, 0, 28);
-        let before = canvas.at(4, 0);
-        GLOSS_DARK.draw_behind(&mut canvas, 200, 28, Behind::Chosen, 96);
-        assert_eq!([canvas.at(4, 0), canvas.at(100, 0)], [before, CHOSEN.1]);
-        assert_eq!([canvas.at(100, 1), canvas.at(100, 26)], [CHOSEN.0[0], CHOSEN.0[2]]);
-        assert_eq!(canvas.at(1, 14), GLOSS_DARK.surface(200, 28, 0, 28).at(1, 14));
-    }
-
-    #[test]
-    fn a_separator_is_a_dark_and_a_bright_line() {
-        let mut canvas = GLOSS_DARK.surface(200, 9, 0, 9);
-        GLOSS_DARK.draw_behind(&mut canvas, 200, 9, Behind::Line, 96);
-        assert_eq!([canvas.at(100, 3), canvas.at(100, 4)], GLOSS_DARK.line);
-        assert_ne!(canvas.at(2, 3), GLOSS_DARK.line[0]);
+    fn the_ends_of_a_glossy_menu_have_room_at_the_edge() {
+        let mut inner = Menu::new().unwrap();
+        inner.item(1, "a", true, false);
+        let mut menu = Menu::new().unwrap();
+        menu.item(2, "b", true, false);
+        menu.submenu("c", inner, true);
+        menu.item(3, "d", true, false);
+        let none = HFONT::default();
+        let theme = &crate::theme::DARK;
+        let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(true) };
+        let heights = || -> Vec<(&str, u32)> {
+            let height = |item: &Item| {
+                let data = std::ptr::from_ref(item) as usize;
+                let mut request = MEASUREITEMSTRUCT { itemData: data, ..Default::default() };
+                unsafe { measure(&mut request, &look) };
+                request.itemHeight
+            };
+            menu.items.iter().map(|item| (item.label.as_str(), height(item))).collect()
+        };
+        assert_eq!(heights(), [("b", 32), ("a", 36), ("c", 28), ("d", 32)]);
+        look.glossy.set(false);
+        assert_eq!(heights(), [("b", 28), ("a", 28), ("c", 28), ("d", 28)]);
     }
 }

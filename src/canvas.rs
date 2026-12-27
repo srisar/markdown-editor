@@ -24,7 +24,7 @@ impl Round {
 }
 
 /// `amount` is how much of `over` there is, from 0 to 256.
-fn mix(under: u32, over: u32, amount: u32) -> u32 {
+pub fn mix(under: u32, over: u32, amount: u32) -> u32 {
     let part = |shift: u32| {
         let (under, over) = (under >> shift & 0xFF, over >> shift & 0xFF);
         (under * (256 - amount) + over * amount + 128) / 256 << shift

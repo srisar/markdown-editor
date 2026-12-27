@@ -7,6 +7,7 @@ mod commands;
 mod dialog;
 mod files;
 mod find_bar;
+mod gloss;
 mod icons;
 mod images;
 mod link_box;

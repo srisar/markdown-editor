@@ -12,12 +12,18 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use crate::canvas::{Canvas, Round};
+use crate::gloss::{Behind, EDGE, Gloss};
 use crate::icons;
 use crate::menu::{self, Look};
 use crate::theme::bgr;
 
 /// Height of a text field, list or button at 96 dots per inch.
 pub const FIELD: i32 = 30;
+/// Height of a line in an opened list.
+const CHOICE: i32 = 26;
+/// How many lines of an opened list are shown at most; the others need scrolling.
+const CHOICES: usize = 12;
 
 /// How a button is drawn.
 pub enum Role {
@@ -49,6 +55,8 @@ pub struct Dialog {
     window: HWND,
     instance: HINSTANCE,
     background: HBRUSH,
+    /// The background of an opened glossy list.
+    glossy_background: HBRUSH,
     /// Text fields, with the frames drawn around them.
     fields: RefCell<Vec<(HWND, RECT)>>,
     done: Cell<bool>,
@@ -95,6 +103,7 @@ impl Dialog {
             );
             Ok(Dialog {
                 background: CreateSolidBrush(COLORREF(bgr(look.theme.editor) as u32)),
+                glossy_background: CreateSolidBrush(COLORREF(bgr(Gloss::of(look.theme).flat()) as u32)),
                 look,
                 owner,
                 window,
@@ -189,7 +198,8 @@ impl Dialog {
     pub fn list<T: AsRef<str>>(
         &self, id: i32, choices: &[T], chosen: usize, left: i32, top: i32, width: i32,
     ) -> Result<HWND> {
-        let style = (WS_TABSTOP.0 | WS_VSCROLL.0) as i32 | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+        let look = CBS_DROPDOWNLIST | CBS_OWNERDRAWVARIABLE | CBS_NOINTEGRALHEIGHT | CBS_HASSTRINGS;
+        let style = (WS_TABSTOP.0 | WS_VSCROLL.0) as i32 | look;
         let list = self.child(w!("COMBOBOX"), "", style, id, self.area(left, top, width, FIELD))?;
         let ask = |message, wparam: usize, lparam: isize| unsafe {
             SendMessageW(list, message, Some(WPARAM(wparam)), Some(LPARAM(lparam)))
@@ -197,10 +207,8 @@ impl Dialog {
         for choice in choices {
             ask(CB_ADDSTRING, 0, HSTRING::from(choice.as_ref()).as_ptr() as isize);
         }
-        ask(CB_SETITEMHEIGHT, 0, self.look.scale(26) as isize);
         // The closed field adds a border of its own to this height.
         ask(CB_SETITEMHEIGHT, usize::MAX, self.look.scale(FIELD) as isize - 6);
-        ask(CB_SETMINVISIBLE, 12, 0);
         ask(CB_SETCURSEL, chosen, 0);
         unsafe {
             let mut info = COMBOBOXINFO { cbSize: size_of::<COMBOBOXINFO>() as u32, ..Default::default() };
@@ -211,6 +219,41 @@ impl Dialog {
             let _ = SetWindowSubclass(list, Some(list_procedure), 1, 0);
         }
         Ok(list)
+    }
+
+    /// Before a list opens: makes it and its lines as high as they have to be. The first and the last line
+    /// of a glossy list are higher, for the room at the edge.
+    unsafe fn size_choices(&self, list: HWND) {
+        let count = unsafe { SendMessageW(list, CB_GETCOUNT, None, None) }.0.max(0) as usize;
+        let mut shown = 0;
+        for index in 0..count {
+            let height = self.look.scale(CHOICE) + self.edges(index, count).iter().sum::<i32>();
+            unsafe { SendMessageW(list, CB_SETITEMHEIGHT, Some(WPARAM(index)), Some(LPARAM(height as isize))) };
+            if index < CHOICES {
+                shown += height;
+            }
+        }
+        let mut field = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(list, &mut field);
+            let (width, height) = (field.right - field.left, field.bottom - field.top);
+            // The height given to a list is that of the field, the lines, and a border around those.
+            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(list, None, 0, 0, width, height + shown + 2, flags);
+        }
+    }
+
+    /// How much room there is above and below a line of an opened list.
+    fn edges(&self, index: usize, count: usize) -> [i32; 2] {
+        let edge = if self.look.glossy.get() { self.look.scale(EDGE) } else { 0 };
+        [index == 0, index + 1 == count].map(|is_end| if is_end { edge } else { 0 })
+    }
+
+    pub fn set_glossy(&self, glossy: bool) {
+        self.look.glossy.set(glossy);
+        unsafe {
+            let _ = RedrawWindow(Some(self.window), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
     }
 
     /// The text of a control.
@@ -334,11 +377,34 @@ impl Dialog {
         }
         let theme = self.look.theme;
         let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
-        self.fill(item.hDC, item.rcItem, if selected { theme.pressed } else { theme.editor });
-        let mut area = item.rcItem;
-        area.left += self.look.scale(9);
         let text = unsafe { choice_text(item.hwndItem, item.itemID as usize) };
-        self.write(item.hDC, &text, area, self.look.text, theme.text, DT_LEFT);
+        let count = unsafe { SendMessageW(item.hwndItem, CB_GETCOUNT, None, None) }.0.max(0) as usize;
+        let [above, below] = self.edges(item.itemID as usize, count);
+        let (whole, mut area) = (item.rcItem, item.rcItem);
+        (area.top, area.bottom) = (area.top + above, area.bottom - below);
+        let mut colour = theme.text;
+        if self.look.glossy.get() {
+            let gloss = Gloss::of(theme);
+            let (width, height) = (whole.right - whole.left, whole.bottom - whole.top);
+            let all = count as i32 * self.look.scale(CHOICE) + 2 * self.look.scale(EDGE);
+            let mut canvas = if unsafe { opened_height(item.hwndItem) } >= all {
+                gloss.surface(width, height, whole.top, all)
+            } else {
+                let mut canvas = Canvas::new(width, height);
+                canvas.fill(RECT { left: 0, top: 0, right: width, bottom: height }, &[gloss.flat()]);
+                canvas
+            };
+            if selected {
+                let inside = RECT { left: 0, top: above, right: width, bottom: height - below };
+                gloss.draw_behind(&mut canvas, inside, Behind::Chosen, self.look.dpi);
+                colour = 0xFFFFFF;
+            }
+            canvas.show_at(item.hDC, whole.left, whole.top);
+        } else {
+            self.fill(item.hDC, whole, if selected { theme.pressed } else { theme.editor });
+        }
+        area.left += self.look.scale(9);
+        self.write(item.hDC, &text, area, self.look.text, colour, DT_LEFT);
     }
 
     /// Draws a list's closed field.
@@ -355,8 +421,17 @@ impl Dialog {
 
     fn draw_field(&self, dc: HDC, mut area: RECT, control: HWND, focus: bool) {
         let theme = self.look.theme;
-        self.fill(dc, area, theme.editor);
-        self.look.frame(dc, area, theme.editor, if focus { theme.accent } else { theme.border });
+        if self.look.glossy.get() {
+            let gloss = Gloss::of(theme);
+            let mut canvas = Canvas::new(area.right, area.bottom);
+            canvas.fill(area, &[theme.editor]);
+            let (round, line) = (Round::all(self.look.scale(6)), self.look.scale(1).max(1));
+            canvas.framed(area, round, line, if focus { theme.accent } else { gloss.border }, &gloss.raised);
+            canvas.show(dc);
+        } else {
+            self.fill(dc, area, theme.editor);
+            self.look.frame(dc, area, theme.editor, if focus { theme.accent } else { theme.border });
+        }
         area.left += self.look.scale(9);
         area.right -= self.look.scale(9);
         self.write(dc, icons::DOWN, area, self.look.small_icons, theme.muted, DT_RIGHT);
@@ -372,6 +447,7 @@ impl Drop for Dialog {
             let _ = EnableWindow(self.owner, true);
             let _ = DestroyWindow(self.window);
             let _ = DeleteObject(self.background.into());
+            let _ = DeleteObject(self.glossy_background.into());
         }
     }
 }
@@ -384,6 +460,18 @@ unsafe fn choice_text(list: HWND, index: usize) -> String {
         SendMessageW(list, CB_GETLBTEXT, index, Some(LPARAM(units.as_mut_ptr() as isize)));
         String::from_utf16_lossy(&units[..len])
     }
+}
+
+/// The height of the part of a list that drops down.
+unsafe fn opened_height(list: HWND) -> i32 {
+    let mut info = COMBOBOXINFO { cbSize: size_of::<COMBOBOXINFO>() as u32, ..Default::default() };
+    let mut area = RECT::default();
+    unsafe {
+        if GetComboBoxInfo(list, &mut info).is_ok() {
+            let _ = GetClientRect(info.hwndList, &mut area);
+        }
+    }
+    area.bottom
 }
 
 /// The dialog whose window this is, while it runs.
@@ -401,6 +489,9 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             WM_ERASEBKGND => return LRESULT(1),
             WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let dc = HDC(wparam.0 as _);
+                if message == WM_CTLCOLORLISTBOX && dialog.look.glossy.get() {
+                    return LRESULT(dialog.glossy_background.0 as isize);
+                }
                 SetTextColor(dc, COLORREF(bgr(dialog.look.theme.text) as u32));
                 SetBkColor(dc, COLORREF(bgr(dialog.look.theme.editor) as u32));
                 return LRESULT(dialog.background.0 as isize);
@@ -481,6 +572,12 @@ extern "system" fn list_procedure(
             }
             (WM_ERASEBKGND, Some(_)) => return LRESULT(1),
             _ => {}
+        }
+        if let (CB_SHOWDROPDOWN | WM_LBUTTONDOWN | WM_KEYDOWN | WM_SYSKEYDOWN, Some(dialog)) = (message, dialog)
+            && SendMessageW(list, CB_GETDROPPEDSTATE, None, None).0 == 0
+        {
+            // It may be about to open.
+            dialog.size_choices(list);
         }
         let result = DefSubclassProc(list, message, wparam, lparam);
         if matches!(message, WM_SETFOCUS | WM_KILLFOCUS | CB_SETCURSEL) {
