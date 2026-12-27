@@ -1,6 +1,6 @@
 //! Opening files with this program from the rest of Windows. Only the user can choose that, on a page of
 //! Windows' own settings. A program can say which files it opens, and show that page.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
@@ -51,10 +51,29 @@ fn write(key: &str, name: &str, value: &str) -> Result<()> {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, Some(data), size) }.ok()
 }
 
-/// Tells Windows which files this copy of the program opens, and shows the page where the user can choose it
-/// for them.
+/// Reads text from the registry of the current user.
+fn read(key: &str, name: &str) -> Option<String> {
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let (mut units, mut size) = ([0u16; 1024], 2048);
+    let to = Some(units.as_mut_ptr().cast());
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, &key, &name, RRF_RT_REG_SZ, None, to, Some(&mut size)) }.ok().ok()?;
+    let end = units.iter().position(|unit| *unit == 0)?;
+    Some(String::from_utf16_lossy(&units[..end]))
+}
+
+/// The program in a command such as `"C:\a.exe" "%1"`.
+fn program(command: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(command.strip_prefix('"')?.split_once('"')?.0))
+}
+
+/// Tells Windows which files the program opens, and shows the page where the user can choose it for them.
 pub fn choose(owner: HWND) -> Result<()> {
-    let exe = std::env::current_exe().map_err(Error::from)?;
+    // Another copy that is there already stays the one, such as an installed one.
+    let command = read(&format!(r"Software\Classes\{MARKDOWN}\shell\open\command"), "");
+    let exe = match command.as_deref().and_then(program).filter(|exe| exe.is_file()) {
+        Some(exe) => exe,
+        None => std::env::current_exe().map_err(Error::from)?,
+    };
     for (key, name, value) in entries(&exe) {
         write(&key, name, &value)?;
     }
@@ -128,14 +147,17 @@ mod tests {
     fn what_is_written_can_be_read() {
         let key = format!(r"Software\MarkdownEditor test {}", std::process::id());
         write(&key, "Name", "Größe").unwrap();
-        let (mut units, mut size) = ([0u16; 16], 32);
-        let key = HSTRING::from(&key);
-        unsafe {
-            let to = Some(units.as_mut_ptr().cast());
-            let read = RegGetValueW(HKEY_CURRENT_USER, &key, w!("Name"), RRF_RT_REG_SZ, None, to, Some(&mut size));
-            RegDeleteTreeW(HKEY_CURRENT_USER, &key).ok().unwrap();
-            read.ok().unwrap();
-        }
-        assert_eq!(String::from_utf16_lossy(&units[..5]), "Größe");
+        assert_eq!((read(&key, "Name").as_deref(), read(&key, "Other")), (Some("Größe"), None));
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&key)) }.ok().unwrap();
+        assert_eq!(read(&key, "Name"), None);
+    }
+
+    #[test]
+    fn the_program_is_found_in_its_command() {
+        let exe = Path::new(r"C:\My apps\markdown-editor.exe");
+        let entries = entries(exe);
+        let command = entries.iter().find(|entry| entry.0.ends_with("command")).unwrap();
+        assert_eq!(program(&command.2).as_deref(), Some(exe));
+        assert_eq!(program("notepad.exe %1"), None);
     }
 }

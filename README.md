@@ -100,7 +100,7 @@ cargo test
 
 **File > Settings > Files** shows which program opens `.md`, `.markdown` and `.txt` files. Only the user can change
 that, in the settings of Windows, and the button there shows the page for it. It also works for a copy that isn't
-installed; build it in a folder where it can stay, because Windows then starts it from there.
+installed, if there is no other one: Windows then starts it from where it is.
 
 ## Installer
 
