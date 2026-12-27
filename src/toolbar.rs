@@ -120,20 +120,6 @@ const GLOSSY_LIGHT: Skin = Skin {
     disabled: 0x9AA2AC,
 };
 
-/// The colour of a button's icon. The others have the colour of text.
-fn icon_colour(command: u16, dark: bool) -> Option<u32> {
-    let [light_colour, dark_colour] = match command {
-        cmd::OPEN | cmd::ALERT_MENU => [0xA86A00, 0xF2C14E],
-        cmd::SAVE | cmd::UNDO | cmd::REDO | cmd::LINK => [0x0A55B8, 0x6CAEFF],
-        cmd::FIND | cmd::REPLACE | cmd::TABLE_SIZE => [0x0B6E63, 0x5CCFB4],
-        cmd::BULLETS | cmd::NUMBERS | cmd::TASKS | cmd::IMAGE => [0x1C7430, 0x7FD08A],
-        cmd::QUOTE | cmd::CODE_BLOCK | cmd::FOOTNOTE => [0x6A37C2, 0xC3A2FF],
-        cmd::VIEW_EDITOR => [0xB3421B, 0xFF9D7A],
-        _ => return None,
-    };
-    Some(if dark { dark_colour } else { light_colour })
-}
-
 pub const HEADINGS: [&str; 7] =
     ["Normal text", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6"];
 
@@ -192,6 +178,13 @@ pub struct Button {
 }
 
 impl Button {
+    fn icon_colour(&self, dark: bool) -> Option<u32> {
+        match self.face {
+            Face::Icon(icon) | Face::Opens(icon) => icons::colour(icon, dark),
+            _ => None,
+        }
+    }
+
     /// For a menu: the name, and the shortcut after a tab.
     pub fn label(&self) -> String {
         if self.keys.is_empty() { self.name.to_string() } else { format!("{}\t{}", self.name, self.keys) }
@@ -706,7 +699,7 @@ impl Toolbar {
             } else if button.active {
                 skin.active.2
             } else {
-                icon_colour(button.command, theme.dark).filter(|_| self.state.get().coloured).unwrap_or(theme.text)
+                button.icon_colour(theme.dark).filter(|_| self.state.get().coloured).unwrap_or(theme.text)
             };
             draw_face(dc, button, colour, look);
         }
@@ -813,7 +806,7 @@ mod tests {
             for theme in [&crate::theme::DARK, &crate::theme::LIGHT] {
                 let toolbar = Toolbar::new(HWND::default(), State { style, ..state() });
                 let none = HFONT::default();
-                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(false) };
+                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(false), coloured: true };
                 toolbar.arrange(1200, &look);
                 let (before, _) = toolbar.paint(1200, &look);
                 assert!(toolbar.set_hot(Some(cmd::BOLD)));

@@ -12,6 +12,7 @@ mod icons;
 mod images;
 mod link_box;
 mod menu;
+mod menu_bar;
 mod picker;
 mod sci;
 mod sci_consts;

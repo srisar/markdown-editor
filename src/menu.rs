@@ -21,14 +21,16 @@ use crate::theme::{Theme, bgr};
 /// Sizes at 96 dots per inch.
 const ITEM_HEIGHT: i32 = 28;
 const SEPARATOR_HEIGHT: i32 = 9;
-/// Room for the check mark on the left, and for the arrow on the right.
+/// Room for check marks or icons on the left, and for the arrow on the right.
 const SIDE: i32 = 32;
+/// Room for check marks beside icons.
+const CHECKS: i32 = 26;
 const GAP: i32 = 32;
 /// Text sizes for the heading levels in the heading menu.
 const HEADING_POINTS: [i32; 6] = [19, 16, 14, 12, 11, 10];
 
 /// Where the items of a menu are on the screen, all together. `None` if it isn't shown.
-unsafe fn items_area(menu: HMENU) -> Option<RECT> {
+pub unsafe fn items_area(menu: HMENU) -> Option<RECT> {
     let (mut first, mut last) = (RECT::default(), RECT::default());
     unsafe {
         let count = GetMenuItemCount(Some(menu));
@@ -47,12 +49,23 @@ struct Item {
     submenu: bool,
     /// Shows the label as a heading of this level looks; 0 for normal text.
     heading: usize,
+    icon: Option<&'static str>,
+    /// Whether there are check marks and icons in its menu, which then have a column of their own.
+    columns: [bool; 2],
     /// Whether it is the first or the last of its menu. Those are higher, for the room at the edge.
     first: bool,
     last: bool,
 }
 
 impl Item {
+    /// How far the check mark, the icon and the label are from the left, at 96 dots per inch.
+    fn lefts(&self) -> [i32; 3] {
+        match self.columns {
+            [true, true] => [0, CHECKS, CHECKS + SIDE],
+            _ => [0, 0, SIDE],
+        }
+    }
+
     /// How much room there is above and below the item, inside its area.
     fn edges(&self, look: &Look) -> [i32; 2] {
         [self.first, self.last].map(|is_there| if is_there && look.glossy.get() { look.scale(EDGE) } else { 0 })
@@ -64,8 +77,9 @@ pub struct Menu {
     // Boxed, so that the pointers given to Windows stay valid.
     #[allow(clippy::vec_box)]
     items: Vec<Box<Item>>,
-    /// The place in `items` of the last one that isn't of a submenu.
-    last: Option<usize>,
+    /// The places in `items` of those that aren't of a submenu.
+    own: Vec<usize>,
+    has_checks: bool,
 }
 
 pub struct Look {
@@ -76,6 +90,8 @@ pub struct Look {
     pub dpi: i32,
     /// Whether menus and lists have the glossy look of the toolbar.
     pub glossy: Cell<bool>,
+    /// Whether icons have colours.
+    pub coloured: bool,
 }
 
 impl Look {
@@ -144,12 +160,12 @@ impl Look {
 
 impl Menu {
     pub fn new() -> Result<Menu> {
-        Ok(Menu { handle: unsafe { CreatePopupMenu()? }, items: Vec::new(), last: None })
+        Ok(Menu { handle: unsafe { CreatePopupMenu()? }, items: Vec::new(), own: Vec::new(), has_checks: false })
     }
 
     /// `text` may hold a shortcut after a tab.
     pub fn item(&mut self, command: u16, text: &str, enabled: bool, checked: bool) {
-        self.add(text, MFT_OWNERDRAW, command, enabled, checked, None);
+        self.add(icons::of(command), text, MFT_OWNERDRAW, command, enabled, checked, None);
     }
 
     /// An item that looks like the heading it makes.
@@ -161,19 +177,36 @@ impl Menu {
     }
 
     pub fn separator(&mut self) {
-        self.add("", MFT_OWNERDRAW | MFT_SEPARATOR, 0, true, false, None);
+        self.add(None, "", MFT_OWNERDRAW | MFT_SEPARATOR, 0, true, false, None);
     }
 
     /// Adds `menu` as a submenu, which then owns it.
-    pub fn submenu(&mut self, text: &str, mut menu: Menu, enabled: bool) {
+    pub fn submenu(&mut self, icon: &'static str, text: &str, mut menu: Menu, enabled: bool) {
+        menu.finish();
         self.items.append(&mut menu.items);
-        self.add(text, MFT_OWNERDRAW, 0, enabled, false, Some(menu.handle));
+        self.add(Some(icon), text, MFT_OWNERDRAW, 0, enabled, false, Some(menu.handle));
         std::mem::forget(menu);
     }
 
+    pub fn handle(&self) -> HMENU {
+        self.handle
+    }
+
+    /// Tells the items what they need to know about the others.
+    fn finish(&mut self) {
+        let columns = [self.has_checks, self.own.iter().any(|index| self.items[*index].icon.is_some())];
+        for index in &self.own {
+            let item = &mut self.items[*index];
+            item.columns = columns;
+            item.first = Some(index) == self.own.first();
+            item.last = Some(index) == self.own.last();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn add(
-        &mut self, text: &str, kind: MENU_ITEM_TYPE, command: u16, enabled: bool, checked: bool,
-        submenu: Option<HMENU>,
+        &mut self, icon: Option<&'static str>, text: &str, kind: MENU_ITEM_TYPE, command: u16, enabled: bool,
+        checked: bool, submenu: Option<HMENU>,
     ) {
         let (label, shortcut) = text.split_once('\t').unwrap_or((text, ""));
         let item = Box::new(Item {
@@ -182,12 +215,13 @@ impl Menu {
             separator: kind.contains(MFT_SEPARATOR),
             submenu: submenu.is_some(),
             heading: 0,
-            first: unsafe { GetMenuItemCount(Some(self.handle)) } == 0,
-            last: true,
+            icon,
+            columns: [false; 2],
+            first: false,
+            last: false,
         });
-        if let Some(before) = self.last.replace(self.items.len()) {
-            self.items[before].last = false;
-        }
+        self.own.push(self.items.len());
+        self.has_checks |= checked;
         let mut state = MENU_ITEM_STATE(0);
         if !enabled {
             state |= MFS_DISABLED;
@@ -215,9 +249,10 @@ impl Menu {
     }
 
     /// Shows the menu and returns the chosen command, if any.
-    pub fn show(&self, owner: HWND, x: i32, y: i32, look: &Look) -> Option<u16> {
+    pub fn show(&mut self, owner: HWND, x: i32, y: i32, look: &Look) -> Option<u16> {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| unsafe { drop_old_shadow() });
+        self.finish();
         unsafe {
             let colour = if look.glossy.get() { Gloss::of(look.theme).shades[1] } else { look.theme.bar };
             let background = CreateSolidBrush(COLORREF(bgr(colour) as u32));
@@ -254,14 +289,17 @@ pub fn show_for_text_box(edit: HWND, owner: HWND, look: &Look, lparam: LPARAM) -
     let can_paste = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32) }.is_ok();
     let actions = [WM_UNDO, WM_CUT, WM_COPY, WM_PASTE, WM_CLEAR, EM_SETSEL];
     let mut menu = Menu::new()?;
-    menu.item(1, "Undo\tCtrl+Z", ask(EM_CANUNDO, 0, 0) != 0, false);
+    let item = |menu: &mut Menu, number, icon, text, enabled| {
+        menu.add(Some(icon), text, MFT_OWNERDRAW, number, enabled, false, None);
+    };
+    item(&mut menu, 1, icons::UNDO, "Undo\tCtrl+Z", ask(EM_CANUNDO, 0, 0) != 0);
     menu.separator();
-    menu.item(2, "Cut\tCtrl+X", selected, false);
-    menu.item(3, "Copy\tCtrl+C", selected, false);
-    menu.item(4, "Paste\tCtrl+V", can_paste, false);
-    menu.item(5, "Delete\tDel", selected, false);
+    item(&mut menu, 2, icons::CUT, "Cut\tCtrl+X", selected);
+    item(&mut menu, 3, icons::COPY, "Copy\tCtrl+C", selected);
+    item(&mut menu, 4, icons::PASTE, "Paste\tCtrl+V", can_paste);
+    item(&mut menu, 5, icons::DELETE, "Delete\tDel", selected);
     menu.separator();
-    menu.item(6, "Select all\tCtrl+A", len > 0, false);
+    item(&mut menu, 6, icons::SELECT_ALL, "Select all\tCtrl+A", len > 0);
     let point = clicked(lparam).unwrap_or_else(|| {
         // Opened with the keyboard: show it under the box.
         let mut area = RECT::default();
@@ -290,7 +328,7 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
         request.itemHeight = look.scale(SEPARATOR_HEIGHT) as u32;
         return;
     }
-    let mut width = look.scale(2 * SIDE);
+    let mut width = look.scale(item.lefts()[2] + SIDE);
     let mut height = look.scale(ITEM_HEIGHT);
     unsafe {
         let dc = CreateCompatibleDC(None);
@@ -375,11 +413,17 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
         } else {
             (theme.text, muted)
         };
-        let middle = RECT { left: area.left + side, right: area.right - side, ..area };
+        let [check, icon, label] = item.lefts().map(|left| area.left + look.scale(left));
+        let middle = RECT { left: label, right: area.right - side, ..area };
         look.with_label_font(item, |font| write(&item.label, font, text, middle, DT_LEFT));
         write(&item.shortcut, look.text, muted, middle, DT_RIGHT);
         if has(ODS_CHECKED) {
-            write(icons::CHECK, look.icons, text, RECT { right: area.left + side, ..area }, DT_CENTER);
+            write(icons::CHECK, look.icons, text, RECT { left: check, right: if icon > check { icon } else { label }, ..area }, DT_CENTER);
+        }
+        if let Some(shown) = item.icon {
+            let own = icons::colour(shown, theme.dark).filter(|_| look.coloured);
+            let colour = if grayed || (selected && glossy) { text } else { own.unwrap_or(text) };
+            write(shown, look.icons, colour, RECT { left: icon, right: label, ..area }, DT_CENTER);
         }
         if item.submenu {
             write(icons::RIGHT, look.icons, muted, RECT { left: area.right - side, ..area }, DT_CENTER);
@@ -471,11 +515,12 @@ mod tests {
         inner.item(1, "a", true, false);
         let mut menu = Menu::new().unwrap();
         menu.item(2, "b", true, false);
-        menu.submenu("c", inner, true);
+        menu.submenu(icons::HEADING, "c", inner, true);
         menu.item(3, "d", true, false);
+        menu.finish();
         let none = HFONT::default();
         let theme = &crate::theme::DARK;
-        let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(true) };
+        let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(true), coloured: true };
         let heights = || -> Vec<(&str, u32)> {
             let height = |item: &Item| {
                 let data = std::ptr::from_ref(item) as usize;
@@ -488,5 +533,18 @@ mod tests {
         assert_eq!(heights(), [("b", 32), ("a", 36), ("c", 28), ("d", 32)]);
         look.glossy.set(false);
         assert_eq!(heights(), [("b", 28), ("a", 28), ("c", 28), ("d", 28)]);
+    }
+
+    #[test]
+    fn check_marks_and_icons_have_their_own_columns() {
+        let lefts = |command, checked| {
+            let mut menu = Menu::new().unwrap();
+            menu.item(command, "a", true, checked);
+            menu.finish();
+            menu.items[0].lefts()
+        };
+        assert_eq!(lefts(1, true), [0, 0, 32]);
+        assert_eq!(lefts(crate::commands::SAVE, false), [0, 0, 32]);
+        assert_eq!(lefts(crate::commands::WRAP, true), [0, 26, 58]);
     }
 }

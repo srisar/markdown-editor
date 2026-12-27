@@ -12,6 +12,7 @@ Buttons that don't fit are behind the "…" at the end of their row.
 It has two styles, glossy buttons, with menus and windows to match, and groups with their names, and its icons can have
 colours or not. Choose that in the View menu, below the theme, or in **File > Settings > Toolbar**.
 
+While one of the menus is open, the mouse or the left and right arrow keys go to the others.
 Alt+F, Alt+E and Alt+V open the menus, and Alt+I a menu with what is in the second row. **View > Formatting toolbar**
 hides that row.
 
@@ -111,7 +112,8 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 ## Layout
 
 - `core/`: everything that doesn't need a window: parsing, editing rules, encodings, links, settings.
-- `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus.
+- `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus. `src/menu_bar.rs`: going
+  from one open menu to the next.
   `src/clipboard.rs`: copying and pasting.
 - `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glossy menus, lists and buttons. `src/find_bar.rs`: the bar for Find and Replace; `src/app/finding.rs` has what it does.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.

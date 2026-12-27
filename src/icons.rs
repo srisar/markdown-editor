@@ -4,6 +4,8 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::AddFontMemResourceEx;
 use windows::core::{Interface, PCWSTR, Result, w};
 
+use crate::commands as cmd;
+
 /// Only what is named here is in it.
 static FONT: &[u8] = include_bytes!("../vendor/tabler/icons.ttf");
 pub const NAME: PCWSTR = w!("Markdown Editor Icons");
@@ -53,6 +55,132 @@ icons! {
     ALIGN_RIGHT = "\u{EA0A}";
     DELETE = "\u{EB41}";
     COPY = "\u{EA7A}";
+    SAVE_AS = "\u{EDE9}";
+    HISTORY = "\u{EBEA}";
+    SETTINGS = "\u{EB20}";
+    EXIT = "\u{EF4D}";
+    CUT = "\u{EA86}";
+    PASTE = "\u{EA6F}";
+    SELECT_ALL = "\u{F9F7}";
+    DUPLICATE = "\u{FDAE}";
+    ARROW_UP = "\u{EA25}";
+    ARROW_DOWN = "\u{EA16}";
+    ARROW_LEFT = "\u{EA19}";
+    ARROW_RIGHT = "\u{EA1F}";
+    LINE_ENDS = "\u{EA7C}";
+    HEADING = "\u{EE9B}";
+    TEXT_STYLE = "\u{EBC5}";
+    TOOLBAR = "\u{EAD7}";
+    WRAP = "\u{EBDD}";
+    LINE_NUMBERS = "\u{EABC}";
+    ZOOM_IN = "\u{EB56}";
+    ZOOM_OUT = "\u{EB57}";
+    ZOOM_RESET = "\u{F295}";
+    SYSTEM = "\u{EA89}";
+    LIGHT = "\u{EB30}";
+    DARK = "\u{EAF8}";
+    GLOSSY = "\u{F6D7}";
+    GROUPS = "\u{F1F6}";
+    COLOURS = "\u{EB01}";
+    NOTE = "\u{F635}";
+    TIP = "\u{EA51}";
+    IMPORTANT = "\u{EC9B}";
+    WARNING = "\u{EA06}";
+    CAUTION = "\u{ECC6}";
+    ROW_ABOVE = "\u{EED1}";
+    ROW_BELOW = "\u{EED0}";
+    COLUMN_BEFORE = "\u{EE44}";
+    COLUMN_AFTER = "\u{EE45}";
+    ROW_DELETE = "\u{FAFE}";
+    COLUMN_DELETE = "\u{FAF4}";
+    TIDY = "\u{EBCB}";
+    LANGUAGE = "\u{EBBE}";
+}
+
+/// The icon of a command in a menu.
+pub fn of(command: u16) -> Option<&'static str> {
+    Some(match command {
+        cmd::NEW => NEW,
+        cmd::OPEN => OPEN,
+        cmd::SAVE => SAVE,
+        cmd::SAVE_AS => SAVE_AS,
+        cmd::SETTINGS => SETTINGS,
+        cmd::EXIT => EXIT,
+        cmd::UNDO => UNDO,
+        cmd::REDO => REDO,
+        cmd::CUT => CUT,
+        cmd::COPY | cmd::TABLE_COPY | cmd::CODE_COPY => COPY,
+        cmd::PASTE => PASTE,
+        cmd::DELETE | cmd::TABLE_DELETE => DELETE,
+        cmd::SELECT_ALL => SELECT_ALL,
+        cmd::DUPLICATE => DUPLICATE,
+        cmd::MOVE_UP => ARROW_UP,
+        cmd::MOVE_DOWN => ARROW_DOWN,
+        cmd::COLUMN_LEFT => ARROW_LEFT,
+        cmd::COLUMN_RIGHT => ARROW_RIGHT,
+        cmd::FIND => FIND,
+        cmd::FIND_NEXT => DOWN,
+        cmd::FIND_PREVIOUS => UP,
+        cmd::REPLACE => REPLACE,
+        cmd::BOLD => BOLD,
+        cmd::ITALIC => ITALIC,
+        cmd::STRIKE => STRIKE,
+        cmd::CODE => CODE,
+        cmd::LINK => LINK,
+        cmd::IMAGE => PICTURE,
+        cmd::BULLETS => BULLETS,
+        cmd::NUMBERS => NUMBERS,
+        cmd::TASKS => TASKS,
+        cmd::QUOTE => QUOTE,
+        cmd::CODE_BLOCK => CODE_BLOCK,
+        cmd::TABLE | cmd::TABLE_SIZE => TABLE,
+        cmd::RULE => RULE,
+        cmd::FOOTNOTE => FOOTNOTE,
+        cmd::VIEW_EDITOR => EDITOR,
+        cmd::VIEW_SPLIT => SPLIT,
+        cmd::VIEW_PREVIEW => PREVIEW,
+        cmd::TOOLBAR => TOOLBAR,
+        cmd::WRAP => WRAP,
+        cmd::LINE_NUMBERS => LINE_NUMBERS,
+        cmd::ZOOM_IN => ZOOM_IN,
+        cmd::ZOOM_OUT => ZOOM_OUT,
+        cmd::ZOOM_RESET => ZOOM_RESET,
+        cmd::THEME_SYSTEM => SYSTEM,
+        cmd::THEME_LIGHT => LIGHT,
+        cmd::THEME_DARK => DARK,
+        cmd::TOOLBAR_GLOSSY => GLOSSY,
+        cmd::TOOLBAR_GROUPS => GROUPS,
+        cmd::COLOURED_ICONS => COLOURS,
+        cmd::ROW_ABOVE => ROW_ABOVE,
+        cmd::ROW_BELOW => ROW_BELOW,
+        cmd::ROW_DELETE => ROW_DELETE,
+        cmd::COLUMN_BEFORE => COLUMN_BEFORE,
+        cmd::COLUMN_AFTER => COLUMN_AFTER,
+        cmd::COLUMN_DELETE => COLUMN_DELETE,
+        cmd::TABLE_TIDY => TIDY,
+        cmd::CODE_LANGUAGE => LANGUAGE,
+        // In the order of the kinds of alerts.
+        cmd::ALERT.. if command < cmd::ALERT + 5 => {
+            [NOTE, TIP, IMPORTANT, WARNING, CAUTION][(command - cmd::ALERT) as usize]
+        }
+        _ => return None,
+    })
+}
+
+/// The colour of an icon in the toolbar and in menus. The others have the colour of text.
+pub fn colour(icon: &str, dark: bool) -> Option<u32> {
+    let [on_light, on_dark] = match icon {
+        OPEN | ALERT | PASTE | LIGHT | GLOSSY | WARNING => [0xA86A00, 0xF2C14E],
+        SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
+        FIND | REPLACE | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
+        ROW_ABOVE | ROW_BELOW | COLUMN_BEFORE | COLUMN_AFTER => [0x0B6E63, 0x5CCFB4],
+        BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],
+        QUOTE | CODE_BLOCK | FOOTNOTE | DARK | COLOURS | IMPORTANT => [0x6A37C2, 0xC3A2FF],
+        EDITOR => [0xB3421B, 0xFF9D7A],
+        DELETE | EXIT | CAUTION | ROW_DELETE | COLUMN_DELETE => [0xB3261E, 0xFF8A80],
+        _ => return None,
+    };
+    Some(if dark { on_dark } else { on_light })
 }
 
 /// Makes the font known to GDI in this program. Windows takes it out when the program ends.

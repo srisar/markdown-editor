@@ -47,6 +47,7 @@ use crate::find_bar::{FindBar, Shown};
 use crate::icons;
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
+use crate::menu_bar::MenuBar;
 use crate::sci::*;
 use crate::settings_window;
 use crate::table_grid;
@@ -114,6 +115,8 @@ pub struct App {
     notice: RefCell<String>,
     status: RefCell<String>,
     dragging_splitter: Cell<bool>,
+    /// The toolbar button whose menu is open.
+    open_menu: Cell<Option<u16>>,
     parser: Sender<Job>,
     parsing: Cell<bool>,
     /// The text changed while the last version was still being parsed.
@@ -223,6 +226,7 @@ pub fn run() -> Result<()> {
             notice: RefCell::default(),
             status: RefCell::default(),
             dragging_splitter: Cell::new(false),
+            open_menu: Cell::new(None),
             parser,
             parsing: Cell::new(false),
             stale: Cell::new(false),
@@ -1403,6 +1407,7 @@ impl App {
             small_icons: fonts.small_icons,
             dpi,
             glossy: Cell::new(self.settings.borrow().toolbar_style == ToolbarStyle::Glossy),
+            coloured: self.settings.borrow().coloured_icons,
         }
     }
 
@@ -1443,14 +1448,14 @@ impl App {
     fn add_blocks(&self, menu: &mut Menu, editing: bool) -> Result<()> {
         let mut headings = Menu::new()?;
         self.add_headings(&mut headings);
-        menu.submenu("Heading", headings, editing);
+        menu.submenu(icons::HEADING, "Heading", headings, editing);
         menu.item(cmd::BULLETS, "Bulleted list\tCtrl+Shift+8", editing, false);
         menu.item(cmd::NUMBERS, "Numbered list\tCtrl+Shift+7", editing, false);
         menu.item(cmd::TASKS, "Task list\tCtrl+Shift+T", editing, false);
         menu.item(cmd::QUOTE, "Quote\tCtrl+Shift+9", editing, false);
         let mut alerts = Menu::new()?;
         add_alerts(&mut alerts);
-        menu.submenu("Alert", alerts, editing);
+        menu.submenu(icons::ALERT, "Alert", alerts, editing);
         menu.item(cmd::CODE_BLOCK, "Code block\tCtrl+Shift+E", editing, false);
         Ok(())
     }
@@ -1504,7 +1509,7 @@ impl App {
             menu.separator();
             let mut styles = Menu::new()?;
             add_styles(&mut styles, true);
-            menu.submenu("Text style", styles, true);
+            menu.submenu(icons::TEXT_STYLE, "Text style", styles, true);
             menu.item(cmd::LINK, "Link…\tCtrl+K", true, false);
             menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", true, false);
         }
@@ -1514,7 +1519,33 @@ impl App {
         Ok(true)
     }
 
+    /// Shows the menu of a toolbar button, and then others that the mouse or the arrow keys go to from there.
     fn show_menu(&self, which: u16) -> Result<()> {
+        let menus = [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU];
+        let bar = MenuBar::new(menus.map(|command| (command, self.toolbar_place(command))).to_vec());
+        let mut which = which;
+        loop {
+            let mut menu = self.menu_of(which)?;
+            let area = self.toolbar_place(which);
+            self.open_menu.set(Some(which));
+            self.set_hot(Some(which));
+            let (chosen, next) = bar.show(which, menu.handle(), || {
+                menu.show(self.hwnd, area.left, area.bottom + self.scale(2), &self.menu_look())
+            });
+            self.open_menu.set(None);
+            if let Some(next) = next {
+                which = next;
+                continue;
+            }
+            self.set_hot(None);
+            if let Some(command) = chosen {
+                self.command(command);
+            }
+            return Ok(());
+        }
+    }
+
+    fn menu_of(&self, which: u16) -> Result<Menu> {
         let mut menu = Menu::new()?;
         let in_table = self.in_table();
         // Whether text can be changed, whole paragraphs, and lines of the source.
@@ -1530,7 +1561,7 @@ impl App {
                 for (index, path) in paths.iter().enumerate() {
                     recent.item(cmd::RECENT + index as u16, path, true, false);
                 }
-                menu.submenu("Recent files", recent, !paths.is_empty());
+                menu.submenu(icons::HISTORY, "Recent files", recent, !paths.is_empty());
                 menu.separator();
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
@@ -1550,12 +1581,12 @@ impl App {
                         cmd::HEADING_MENU => {
                             let mut headings = Menu::new()?;
                             self.add_headings(&mut headings);
-                            menu.submenu(button.name, headings, button.enabled);
+                            menu.submenu(icons::HEADING, button.name, headings, button.enabled);
                         }
                         cmd::ALERT_MENU => {
                             let mut alerts = Menu::new()?;
                             add_alerts(&mut alerts);
-                            menu.submenu(button.name, alerts, button.enabled);
+                            menu.submenu(icons::ALERT, button.name, alerts, button.enabled);
                         }
                         command => menu.item(command, &button.label(), button.enabled, false),
                     }
@@ -1571,7 +1602,7 @@ impl App {
                 let mode = self.sci.send(SCI_GETEOLMODE, 0, 0) as u32;
                 endings.item(cmd::EOL_CRLF, "Windows (CRLF)", true, mode == SC_EOL_CRLF);
                 endings.item(cmd::EOL_LF, "Linux and macOS (LF)", true, mode == SC_EOL_LF);
-                menu.submenu("Line endings", endings, self.view() != View::Preview);
+                menu.submenu(icons::LINE_ENDS, "Line endings", endings, self.view() != View::Preview);
                 menu.separator();
                 menu.item(cmd::FIND, "Find…\tCtrl+F", true, false);
                 menu.item(cmd::FIND_NEXT, "Find next\tF3", true, false);
@@ -1612,14 +1643,10 @@ impl App {
                 let style = settings.toolbar_style;
                 menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
                 menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
-                menu.item(cmd::COLOURED_ICONS, "Coloured toolbar icons", true, settings.coloured_icons);
+                menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
             }
         }
-        let area = self.toolbar_place(which);
-        if let Some(command) = menu.show(self.hwnd, area.left, area.bottom + self.scale(2), &self.menu_look()) {
-            self.command(command);
-        }
-        Ok(())
+        Ok(menu)
     }
 
     /// Where on the screen a toolbar button is. For others, the left end of the toolbar.
@@ -1854,6 +1881,8 @@ impl App {
     }
 
     fn set_hot(&self, command: Option<u16>) {
+        // The button of an open menu stays lit.
+        let command = self.open_menu.get().or(command);
         if self.toolbar.set_hot(command) {
             self.redraw();
         }
