@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use crate::edit::{Change, list_marker};
 use crate::insert::heading_level;
+use crate::model::{Container, Syntax, parse_with};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum List {
@@ -199,12 +200,24 @@ fn columns(indent: &str) -> usize {
     indent.chars().fold(0, |column, c| if c == '\t' { column / 4 * 4 + 4 } else { column + 1 })
 }
 
-/// Puts lines in a code block of the language `lang`, or takes them out if they are one. In a quote, the
-/// block is in it too. Also returns where the caret goes: inside an empty block, otherwise after the language.
-pub fn toggle_code_block(lines: &str, eol: &str, lang: &str) -> (String, usize) {
+/// How many quotes some lines are in, for `toggle_code_block`. A `>` can also be a part of code. `None` if there
+/// is nothing in the lines to tell.
+pub fn quotes_around(source: &str, lines: Range<usize>, syntax: Syntax) -> Option<usize> {
+    let blocks = parse_with(source, syntax).blocks;
+    let blocks = blocks.iter().filter(|block| block.src.start < lines.end && block.src.end > lines.start);
+    let quotes = blocks.map(|block| block.containers.iter().filter(|one| matches!(one, Container::Quote(_))).count());
+    quotes.min()
+}
+
+/// Puts lines in a code block of the language `lang`, or takes them out if they are one. If they are in
+/// `quotes`, the block is too. Also returns where the caret goes: inside an empty block, otherwise after the language.
+pub fn toggle_code_block(lines: &str, eol: &str, lang: &str, quotes: Option<usize>) -> (String, usize) {
+    // Some can end in another way than the document.
+    let all = lines.replace("\r\n", "\n");
+    let all = || all.split(['\n', '\r']);
     let depth = |line| Line::read(line).quote.matches('>').count();
     // Lines with more marks have a quote in the code.
-    let depth = lines.split(eol).map(depth).min().unwrap_or(0);
+    let depth = all().map(depth).min().unwrap_or(0).min(quotes.unwrap_or(usize::MAX));
     // The marks at the start of a line, with one space, and what is after them.
     let split = |line| {
         let end = |line: &str| {
@@ -224,7 +237,7 @@ pub fn toggle_code_block(lines: &str, eol: &str, lang: &str) -> (String, usize) 
             return (inside.to_string(), split(inside.split(eol).next().unwrap_or("")).0.len());
         }
     }
-    let texts = || lines.split(eol).map(|line| split(line).1);
+    let texts = || all().map(|line| split(line).1);
     let longest = texts().map(|text| run(text.trim_start(), '`')).max().unwrap_or(0);
     let fence = "`".repeat((longest + 1).max(3));
     // An empty line of a quote can be without the space.
