@@ -66,6 +66,41 @@ fn a_code_block_is_put_around_lines_and_taken_off() {
     assert_eq!(toggle_code_block("```", "\n", "").0, "````\n```\n````");
 }
 
+#[test]
+fn a_code_block_stays_in_its_quote() {
+    // `¦` is where the caret goes.
+    let toggle = |lines: &str, lang: &str| {
+        let eol = if lines.contains("\r\n") { "\r\n" } else { "\n" };
+        let (mut out, caret) = toggle_code_block(lines, eol, lang);
+        out.insert(caret, '¦');
+        out
+    };
+    assert_eq!(toggle("> a", ""), "> ```¦\n> a\n> ```");
+    assert_eq!(toggle("> a\r\n>\r\n> b", "rust"), "> ```rust¦\r\n> a\r\n>\r\n> b\r\n> ```");
+    assert_eq!(toggle("> > a", ""), "> > ```¦\n> > a\n> > ```");
+    assert_eq!(toggle(">a", ""), ">```¦\n>a\n>```");
+    assert_eq!(toggle("  > a", ""), "  > ```¦\n  > a\n  > ```");
+    // A quote in the quote is a part of the code.
+    assert_eq!(toggle("> a\n> > b", ""), "> ```¦\n> a\n> > b\n> ```");
+    assert_eq!(toggle("> ", "rust"), "> ```rust\n> ¦\n> ```");
+    assert_eq!(toggle(">", ""), "> ```\n> ¦\n> ```");
+    assert_eq!(toggle("> ```\n> b", ""), "> ````¦\n> ```\n> b\n> ````");
+    // And off again.
+    assert_eq!(toggle("> ```rust\n> a\n>\n> b\n> ```", ""), "> ¦a\n>\n> b");
+    assert_eq!(toggle("> > ~~~\r\n> > a\r\n> > ~~~", ""), "> > ¦a");
+    assert_eq!(toggle("> ```\n> ```", ""), "> ¦");
+    // Lines that aren't all in the quote are only text.
+    assert_eq!(toggle("> a\nb", ""), "```¦\n> a\nb\n```");
+    for lines in ["> a", "> [!TIP]\n> a", "- b\n\n  > a"] {
+        let start = lines.rfind('\n').map_or(0, |at| at + 1);
+        let out = format!("{}{}", &lines[..start], toggle_code_block(&lines[start..], "\n", "").0);
+        let blocks = parse(&out).blocks;
+        let last = blocks.last().unwrap();
+        assert!(matches!(&last.kind, Kind::Code { text, .. } if text == "a"), "{out:?}: {:?}", last.kind);
+        assert_eq!(last.containers, parse(lines).blocks.last().unwrap().containers, "{out:?}");
+    }
+}
+
 /// Makes an alert of the lines with the caret, which is `¦`.
 fn alert(marked: &str, label: &str) -> String {
     let caret = marked.find('¦').unwrap();

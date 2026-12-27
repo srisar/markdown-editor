@@ -199,23 +199,44 @@ fn columns(indent: &str) -> usize {
     indent.chars().fold(0, |column, c| if c == '\t' { column / 4 * 4 + 4 } else { column + 1 })
 }
 
-/// Puts lines in a code block of the language `lang`, or takes them out if they are one. Also
-/// returns where the caret goes: inside an empty block, otherwise after the language.
+/// Puts lines in a code block of the language `lang`, or takes them out if they are one. In a quote, the
+/// block is in it too. Also returns where the caret goes: inside an empty block, otherwise after the language.
 pub fn toggle_code_block(lines: &str, eol: &str, lang: &str) -> (String, usize) {
+    let depth = |line| Line::read(line).quote.matches('>').count();
+    // Lines with more marks have a quote in the code.
+    let depth = lines.split(eol).map(depth).min().unwrap_or(0);
+    // The marks at the start of a line, with one space, and what is after them.
+    let split = |line| {
+        let end = |line: &str| {
+            let (last, _) = line.match_indices('>').nth(depth.checked_sub(1)?)?;
+            Some(last + 1 + line[last + 1..].starts_with(' ') as usize)
+        };
+        str::split_at(line, end(line).unwrap_or(0))
+    };
     let run = |line: &str, c: char| line.len() - line.trim_start_matches(c).len();
-    if let (Some((first, rest)), Some(c)) = (lines.split_once(eol), lines.chars().next())
-        && matches!(c, '`' | '~')
-    {
-        let (inside, last) = rest.rsplit_once(eol).unwrap_or(("", rest));
-        if run(first, c) >= 3 && run(last, c) >= run(first, c) && last.trim_end().chars().all(|other| other == c) {
-            return (inside.to_string(), 0);
+    let (first, rest) = lines.split_once(eol).unwrap_or((lines, ""));
+    let (marks, opening) = split(first);
+    if let (true, Some(c @ ('`' | '~'))) = (lines.contains(eol), opening.chars().next()) {
+        let (inside, last) = rest.rsplit_once(eol).unwrap_or((marks, rest));
+        let last = split(last).1;
+        let len = run(opening, c);
+        if len >= 3 && run(last, c) >= len && last.trim_end().chars().all(|other| other == c) {
+            return (inside.to_string(), split(inside.split(eol).next().unwrap_or("")).0.len());
         }
     }
-    let longest = lines.lines().map(|line| run(line.trim_start(), '`')).max().unwrap_or(0);
+    let texts = || lines.split(eol).map(|line| split(line).1);
+    let longest = texts().map(|text| run(text.trim_start(), '`')).max().unwrap_or(0);
     let fence = "`".repeat((longest + 1).max(3));
-    let start = fence.len() + lang.len();
-    let caret = if lines.trim().is_empty() { start + eol.len() } else { start };
-    (format!("{fence}{lang}{eol}{lines}{eol}{fence}"), caret)
+    // An empty line of a quote can be without the space.
+    let lead = if marks.ends_with('>') && opening.is_empty() { format!("{marks} ") } else { marks.to_string() };
+    let start = lead.len() + fence.len() + lang.len();
+    let is_empty = texts().all(|text| text.trim().is_empty());
+    let (inside, caret) = if is_empty {
+        (format!("{lead}{}", &lines[marks.len()..]), start + eol.len() + lead.len())
+    } else {
+        (lines.to_string(), start)
+    };
+    (format!("{lead}{fence}{lang}{eol}{inside}{eol}{lead}{fence}"), caret)
 }
 
 /// Puts lines in an alert such as `> [!NOTE]`, changes the kind of one, or removes it if it
