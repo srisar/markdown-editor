@@ -53,6 +53,10 @@ const WM_IMAGE_READY: u32 = WM_APP + 20;
 
 const MAX_COLUMN: f32 = 860.0;
 const SIDE: f32 = 32.0;
+/// Between the text and the edges of the page.
+const PAGE_PAD: f32 = 48.0;
+/// The least there is to see beside the page. With less, the page goes from side to side.
+const LEAST_DESK: f32 = 16.0;
 const TOP: f32 = 24.0;
 const BOTTOM: f32 = 48.0;
 const QUOTE_INDENT: f32 = 20.0;
@@ -494,6 +498,12 @@ impl OldTable {
             Some((self.laid.runs.get(run).filter(|_| is_same)?.layout.clone(), self.laid.widths[run]))
         })
     }
+}
+
+/// The left and right edge of the page around a column of text, if there is room beside it.
+fn page_edges(width: f32, left: f32, column: f32) -> Option<(f32, f32)> {
+    let (start, end) = (left - PAGE_PAD, left + column + PAGE_PAD);
+    (start >= LEAST_DESK && width - end >= LEAST_DESK).then_some((start, end))
 }
 
 impl State {
@@ -1128,6 +1138,7 @@ impl State {
             target.BeginDraw();
             target.Clear(Some(&colour(self.gfx.theme.page)));
         }
+        self.draw_desk(&target, left);
         let mut last = self.anchor;
         self.walk(|state, index, y, _| {
             state.draw_block(&target, index, left, y);
@@ -1153,6 +1164,21 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    /// What is beside the page.
+    fn draw_desk(&mut self, target: &ID2D1HwndRenderTarget, left: f32) {
+        let Some((start, end)) = page_edges(self.width, left, self.column()) else { return };
+        let pixel = 96.0 / self.gfx.dpi;
+        let [start, end] = [start, end].map(|x| (x / pixel).round() * pixel);
+        let (desk, edge) = (self.gfx.theme.desk, self.gfx.theme.edge);
+        let areas = [(0.0, start, desk), (end, self.width, desk), (start - pixel, start, edge), (end, end + pixel, edge)];
+        for (left, right, shade) in areas {
+            if let Some(brush) = self.gfx.brush(shade) {
+                let area = D2D_RECT_F { left, top: 0.0, right, bottom: self.height };
+                unsafe { target.FillRectangle(&area, &brush) };
+            }
+        }
     }
 
     fn draw_block(&mut self, target: &ID2D1HwndRenderTarget, index: usize, left: f32, top: f32) {
@@ -2105,4 +2131,18 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
     viewer
         .and_then(|viewer| viewer.message(message, wparam, lparam))
         .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, message, wparam, lparam) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_has_a_desk_only_where_there_is_room() {
+        // The column is in the middle, so both sides are the same.
+        assert_eq!(page_edges(1160.0, 150.0, 860.0), Some((102.0, 1058.0)));
+        assert_eq!(page_edges(988.0, 64.0, 860.0), Some((16.0, 972.0)));
+        assert_eq!(page_edges(986.0, 63.0, 860.0), None);
+        assert_eq!(page_edges(400.0, 32.0, 336.0), None);
+    }
 }

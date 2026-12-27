@@ -6,6 +6,10 @@ pub struct Theme {
     pub dark: bool,
     pub editor: u32,
     pub page: u32,
+    /// Beside the page, where the preview is wider than that.
+    pub desk: u32,
+    /// The edges of the page.
+    pub edge: u32,
     pub bar: u32,
     pub hover: u32,
     pub pressed: u32,
@@ -31,6 +35,8 @@ pub static LIGHT: Theme = Theme {
     dark: false,
     editor: 0xFFFFFF,
     page: 0xFFFFFF,
+    desk: 0xE9ECF1,
+    edge: 0xD3D8E0,
     bar: 0xF6F7F9,
     hover: 0xE7E9ED,
     pressed: 0xDCE6F5,
@@ -54,6 +60,8 @@ pub static DARK: Theme = Theme {
     dark: true,
     editor: 0x1C1E21,
     page: 0x1C1E21,
+    desk: 0x131416,
+    edge: 0x2C3036,
     bar: 0x25282C,
     hover: 0x34383E,
     pressed: 0x2B4263,
