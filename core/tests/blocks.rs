@@ -1,5 +1,5 @@
 use mdcore::blocks::*;
-use mdcore::model::{Container, Kind, Marker, parse};
+use mdcore::model::{Container, Kind, Marker, Syntax, parse};
 
 #[test]
 fn headings_replace_each_other_and_toggle_off() {
@@ -56,14 +56,50 @@ fn nested_lists_stay_nested() {
 
 #[test]
 fn a_code_block_is_put_around_lines_and_taken_off() {
-    assert_eq!(toggle_code_block("a\r\nb", "\r\n", ""), ("```\r\na\r\nb\r\n```".into(), 3));
-    assert_eq!(toggle_code_block("```rust\na\n```", "\n", ""), ("a".into(), 0));
-    assert_eq!(toggle_code_block("~~~\na\n~~~", "\n", "").0, "a");
+    assert_eq!(toggle_code_block("a\r\nb", "\r\n", "", None), ("```\r\na\r\nb\r\n```".into(), 3));
+    assert_eq!(toggle_code_block("```rust\na\n```", "\n", "", None), ("a".into(), 0));
+    assert_eq!(toggle_code_block("~~~\na\n~~~", "\n", "", None).0, "a");
     // The caret goes inside an empty block, and after the opening marks otherwise.
-    assert_eq!(toggle_code_block("", "\n", ""), ("```\n\n```".into(), 4));
+    assert_eq!(toggle_code_block("", "\n", "", None), ("```\n\n```".into(), 4));
     // Marks in the text must not end the block.
-    assert_eq!(toggle_code_block("a\n```\nb", "\n", "").0, "````\na\n```\nb\n````");
-    assert_eq!(toggle_code_block("```", "\n", "").0, "````\n```\n````");
+    assert_eq!(toggle_code_block("a\n```\nb", "\n", "", None).0, "````\na\n```\nb\n````");
+    assert_eq!(toggle_code_block("```", "\n", "", None).0, "````\n```\n````");
+}
+
+#[test]
+fn a_code_block_stays_in_its_quote() {
+    // `¦` is where the caret goes.
+    let toggle = |lines: &str, lang: &str| {
+        let eol = if lines.contains("\r\n") { "\r\n" } else { "\n" };
+        let (mut out, caret) = toggle_code_block(lines, eol, lang, None);
+        out.insert(caret, '¦');
+        out
+    };
+    assert_eq!(toggle("> a", ""), "> ```¦\n> a\n> ```");
+    assert_eq!(toggle("> a\r\n>\r\n> b", "rust"), "> ```rust¦\r\n> a\r\n>\r\n> b\r\n> ```");
+    assert_eq!(toggle("> > a", ""), "> > ```¦\n> > a\n> > ```");
+    assert_eq!(toggle(">a", ""), ">```¦\n>a\n>```");
+    assert_eq!(toggle("  > a", ""), "  > ```¦\n  > a\n  > ```");
+    // A quote in the quote is a part of the code.
+    assert_eq!(toggle("> a\n> > b", ""), "> ```¦\n> a\n> > b\n> ```");
+    assert_eq!(toggle("> ", "rust"), "> ```rust\n> ¦\n> ```");
+    assert_eq!(toggle(">", ""), "> ```\n> ¦\n> ```");
+    assert_eq!(toggle("> ```\n> b", ""), "> ````¦\n> ```\n> b\n> ````");
+    // And off again.
+    assert_eq!(toggle("> ```rust\n> a\n>\n> b\n> ```", ""), "> ¦a\n>\n> b");
+    assert_eq!(toggle("> > ~~~\r\n> > a\r\n> > ~~~", ""), "> > ¦a");
+    assert_eq!(toggle("> ```\n> ```", ""), "> ¦");
+    // Lines that aren't all in the quote are only text.
+    assert_eq!(toggle("> a\nb", ""), "```¦\n> a\nb\n```");
+    for lines in ["> a", "> [!TIP]\n> a", "- b\n\n  > a", "- b\n  - c\n\n    > a"] {
+        let start = lines.rfind('\n').map_or(0, |at| at + 1);
+        let quotes = quotes_around(lines, start..lines.len(), Syntax::default());
+        let out = format!("{}{}", &lines[..start], toggle_code_block(&lines[start..], "\n", "", quotes).0);
+        let blocks = parse(&out).blocks;
+        let last = blocks.last().unwrap();
+        assert!(matches!(&last.kind, Kind::Code { text, .. } if text == "a"), "{out:?}: {:?}", last.kind);
+        assert_eq!(last.containers, parse(lines).blocks.last().unwrap().containers, "{out:?}");
+    }
 }
 
 /// Makes an alert of the lines with the caret, which is `¦`.
@@ -165,8 +201,28 @@ fn new_lists_use_the_chosen_marks() {
 }
 
 #[test]
+fn a_quote_mark_in_code_is_not_a_quote() {
+    let toggle = |source: &str| {
+        let quotes = quotes_around(source, 0..source.len(), Syntax::default());
+        toggle_code_block(source, "\n", "", quotes).0
+    };
+    assert_eq!(toggle("    > a"), "```\n    > a\n```");
+    assert_eq!(toggle(">     > a"), "> ```\n>     > a\n> ```");
+    let around = |source: &str, start| quotes_around(source, start..source.len(), Syntax::default());
+    assert_eq!(quotes_around("> a\n>\n> b", 4..5, Syntax::default()), None);
+    assert_eq!([around("- >\n  > ", 4), around("-\n  >", 2)], [None, None]);
+    assert_eq!(around("```\ra\r```\r\r> b", 11), Some(1));
+}
+
+#[test]
+fn marks_in_lines_that_end_in_another_way_count_too() {
+    assert_eq!(toggle_code_block("a\n```\nb", "\r\n", "", None).0, "````\r\na\n```\nb\r\n````");
+    assert_eq!(toggle_code_block("> a\nb", "\r\n", "", None).0, "```\r\n> a\nb\r\n```");
+}
+
+#[test]
 fn new_code_blocks_get_the_default_language() {
-    assert_eq!(toggle_code_block("a", "\n", "rust"), ("```rust\na\n```".into(), 7));
-    assert_eq!(toggle_code_block("", "\n", "rust"), ("```rust\n\n```".into(), 8));
-    assert_eq!(toggle_code_block("```rust\na\n```", "\n", "python").0, "a");
+    assert_eq!(toggle_code_block("a", "\n", "rust", None), ("```rust\na\n```".into(), 7));
+    assert_eq!(toggle_code_block("", "\n", "rust", None), ("```rust\n\n```".into(), 8));
+    assert_eq!(toggle_code_block("```rust\na\n```", "\n", "python", None).0, "a");
 }

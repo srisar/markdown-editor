@@ -1202,7 +1202,10 @@ impl App {
     fn toggle_code_block(&self) {
         let range = self.selected_lines();
         let language = self.settings.borrow().code_language.clone();
-        let (text, caret) = blocks::toggle_code_block(&self.sci.text_in(range.clone()), self.eol(), &language);
+        let syntax = self.settings.borrow().syntax;
+        let quotes = self.sci.with_text(|source| blocks::quotes_around(source, range.clone(), syntax));
+        let lines = self.sci.text_in(range.clone());
+        let (text, caret) = blocks::toggle_code_block(&lines, self.eol(), &language, quotes);
         let caret = range.start + caret;
         self.change(range, &text, caret..caret);
     }
