@@ -39,6 +39,7 @@ mod finding;
 mod preview_editing;
 mod table_editing;
 
+use crate::about;
 use crate::clipboard::{self, Content};
 use crate::commands as cmd;
 use crate::dialog::Dialog;
@@ -53,11 +54,14 @@ use crate::settings_window;
 use crate::table_grid;
 use crate::theme::{self, DARK, LIGHT, Theme, bgr};
 use crate::toolbar::{self, Toolbar};
+use crate::updates;
 use crate::viewer::{
     self, Viewer, WM_VIEWER_BUTTON, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
 };
 
 const NAME: &str = "Markdown Editor";
+/// The argument that shows the guide.
+const GUIDE: &str = "--help";
 /// `lparam` is a `Box<Parsed>`.
 const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
@@ -117,6 +121,8 @@ pub struct App {
     dragging_splitter: Cell<bool>,
     /// The toolbar button whose menu is open.
     open_menu: Cell<Option<u16>>,
+    /// While this window shows the guide, the view for documents. Nothing can be typed then.
+    guide: Cell<Option<View>>,
     parser: Sender<Job>,
     parsing: Cell<bool>,
     /// The text changed while the last version was still being parsed.
@@ -162,6 +168,10 @@ pub fn run() -> Result<()> {
     if arguments.peek().is_some_and(|argument| argument == "--measure-startup") {
         arguments.next();
         measure = arguments.next().map(PathBuf::from);
+    }
+    let is_guide = arguments.peek().is_some_and(|argument| argument == GUIDE);
+    if is_guide {
+        arguments.next();
     }
     let file = arguments.next().map(|path| std::path::absolute(&path).unwrap_or(path.into()));
 
@@ -227,6 +237,7 @@ pub fn run() -> Result<()> {
             status: RefCell::default(),
             dragging_splitter: Cell::new(false),
             open_menu: Cell::new(None),
+            guide: Cell::new(None),
             parser,
             parsing: Cell::new(false),
             stale: Cell::new(false),
@@ -242,6 +253,9 @@ pub fn run() -> Result<()> {
         });
         APP.set(Some(app.clone()));
         save_text_on_crash();
+        if is_guide {
+            app.guide.set(Some(app.view()));
+        }
         app.start(file)?;
 
         let (accelerators, searching) = (cmd::accelerators(true)?, cmd::accelerators(false)?);
@@ -282,17 +296,26 @@ impl App {
         self.sci.send(SCI_SETEOLMODE, eol_mode(self.settings.borrow().new_eol) as usize, 0);
         self.apply_look();
         self.apply_editor_options();
-        if let Some(file) = file {
+        if let Some(view) = self.guide.take() {
+            self.show_text(include_str!("../assets/help.md"), Encoding::Utf8, None);
+            self.sci.send(SCI_SETREADONLY, 1, 0);
+            self.guide.set(Some(view));
+            self.settings.borrow_mut().view = View::Preview;
+            self.update_status();
+        } else if let Some(file) = file {
             self.load(&file);
         }
         self.update_title();
 
         let (window, maximized) = {
             let settings = self.settings.borrow();
-            (settings.window, settings.maximized)
+            (settings.window, settings.maximized && !self.shows_guide())
         };
+        // The guide is beside the document, and not exactly on top of it.
+        let aside = if self.shows_guide() { self.scale(40) } else { 0 };
         unsafe {
             if let Some([x, y, width, height]) = window {
+                let (x, y) = (x + aside, y + aside);
                 let area = RECT { left: x, top: y, right: x + width, bottom: y + height };
                 // The monitor it was on may be gone.
                 if !MonitorFromRect(&area, MONITOR_DEFAULTTONULL).is_invalid() {
@@ -498,6 +521,19 @@ impl App {
         }
     }
 
+    /// Shows a window that has to be closed before going on.
+    fn show_window(&self, what: &str, show: fn(HWND, menu::Look) -> Result<()>) {
+        let field = self.find.focused();
+        let shown = show(self.hwnd, self.menu_look());
+        match field {
+            Some(field) => self.find.focus(field),
+            None => self.focus_document(),
+        }
+        if let Err(error) = shown {
+            self.notify(&format!("Can't {what}: {error}"));
+        }
+    }
+
     fn apply_settings(&self, settings: &Settings) {
         let before = self.settings.replace(settings.clone());
         let fonts = |settings: &Settings| {
@@ -529,9 +565,41 @@ impl App {
     fn update_title(&self) {
         let path = self.path.borrow();
         let name = path.as_deref().and_then(Path::file_name).map_or("Untitled".into(), |n| n.to_string_lossy());
+        let name = if self.shows_guide() { "Help".into() } else { name };
         let mark = if self.modified() { "● " } else { "" };
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{mark}{name} — {NAME}")));
+        }
+    }
+
+    fn shows_guide(&self) -> bool {
+        self.guide.get().is_some()
+    }
+
+    /// Whether the caret is where text can be typed.
+    fn can_type(&self) -> bool {
+        !self.shows_guide() && (self.view() != View::Preview || self.in_preview())
+    }
+
+    /// Opens the guide in a window of its own, or goes to that if it is open.
+    fn open_guide(&self) {
+        if self.shows_guide() {
+            return;
+        }
+        let opened = unsafe {
+            match FindWindowW(w!("MarkdownEditor"), &HSTRING::from(format!("Help — {NAME}"))) {
+                Ok(window) => {
+                    if IsIconic(window).as_bool() {
+                        let _ = ShowWindow(window, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(window);
+                    return;
+                }
+                Err(_) => std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(GUIDE).spawn()),
+            }
+        };
+        if let Err(error) = opened {
+            self.notify(&format!("Can't open the guide: {error}"));
         }
     }
 
@@ -554,7 +622,7 @@ impl App {
         let state = toolbar::State {
             view: self.view(),
             heading,
-            typing: self.view() != View::Preview || self.in_preview(),
+            typing: self.can_type(),
             in_table: self.in_table(),
             in_code: self.in_code(),
             undo: can(SCI_CANUNDO),
@@ -770,6 +838,10 @@ impl App {
     }
 
     fn show_text(&self, content: &str, encoding: Encoding, path: Option<&Path>) {
+        if let Some(view) = self.guide.take() {
+            self.sci.send(SCI_SETREADONLY, 0, 0);
+            self.set_view(view);
+        }
         self.leave_preview();
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.sci.load(content);
@@ -946,7 +1018,8 @@ impl App {
         let mut placement =
             WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         let mut settings = self.settings.borrow_mut();
-        if unsafe { GetWindowPlacement(self.hwnd, &mut placement) }.is_ok() {
+        let guide = self.guide.get();
+        if guide.is_none() && unsafe { GetWindowPlacement(self.hwnd, &mut placement) }.is_ok() {
             let RECT { left, top, right, bottom } = placement.rcNormalPosition;
             settings.window = Some([left, top, right - left, bottom - top]);
             settings.maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32;
@@ -954,7 +1027,9 @@ impl App {
         if let Some(folder) = &self.config {
             // Losing settings is not worth interrupting anyone for.
             let _ = std::fs::create_dir_all(folder);
-            let _ = std::fs::write(folder.join("settings.txt"), settings.serialize());
+            let view = guide.unwrap_or(settings.view);
+            let saved = Settings { view, ..settings.clone() };
+            let _ = std::fs::write(folder.join("settings.txt"), saved.serialize());
         }
     }
 
@@ -1432,7 +1507,7 @@ impl App {
     /// Undo, the clipboard and selecting, for the pane that has the focus.
     fn add_clipboard(&self, menu: &mut Menu, with_undo: bool) -> Result<()> {
         let in_preview = self.in_preview();
-        let editing = self.view() != View::Preview || in_preview;
+        let editing = self.can_type();
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
         // These are for the text in the bar for Find and Replace while the keyboard is there.
         let in_field = with_undo && self.find.focused().is_some();
@@ -1532,7 +1607,7 @@ impl App {
 
     /// Shows the menu of a toolbar button, and then others that the mouse or the arrow keys go to from there.
     fn show_menu(&self, which: u16) -> Result<()> {
-        let menus = [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU];
+        let menus = [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU, cmd::HELP_MENU];
         let bar = MenuBar::new(menus.map(|command| (command, self.toolbar_place(command))).to_vec());
         let mut which = which;
         loop {
@@ -1563,7 +1638,7 @@ impl App {
         let mut menu = Menu::new()?;
         let in_table = self.in_table();
         // Whether text can be changed, whole paragraphs, and lines of the source.
-        let editing = self.view() != View::Preview || self.in_preview();
+        let editing = self.can_type();
         let paragraphs = editing && !in_table;
         let lines = editing && !self.in_preview();
         match which {
@@ -1634,6 +1709,12 @@ impl App {
                 menu.item(cmd::RULE, "Horizontal line", paragraphs, false);
                 menu.item(cmd::FOOTNOTE, "Footnote", paragraphs, false);
             }
+            cmd::HELP_MENU => {
+                menu.item(cmd::HELP, "Help\tF1", true, false);
+                menu.separator();
+                menu.item(cmd::UPDATES, "Check for updates…", true, false);
+                menu.item(cmd::ABOUT, "About Markdown Editor", true, false);
+            }
             _ => {
                 let settings = self.settings.borrow().clone();
                 let view = settings.view;
@@ -1703,8 +1784,11 @@ impl App {
         let send = |message| {
             self.sci.send(message, 0, 0);
         };
+        if self.shows_guide() && cmd::writes(command) {
+            return;
+        }
         if command == cmd::TABLE_SIZE {
-            if self.view() != View::Preview || self.in_preview() {
+            if self.can_type() {
                 self.ask_table_size();
             }
             return;
@@ -1713,7 +1797,7 @@ impl App {
             return;
         }
         match command {
-            cmd::FILE_MENU..=cmd::MORE_INSERT_MENU => {
+            cmd::FILE_MENU..=cmd::HELP_MENU => {
                 let _ = self.show_menu(command);
             }
             cmd::NEW => {
@@ -1729,6 +1813,9 @@ impl App {
             cmd::SAVE_AS => {
                 self.save_as();
             }
+            cmd::HELP => self.open_guide(),
+            cmd::UPDATES => self.show_window("look for updates", updates::show),
+            cmd::ABOUT => self.show_window("show the window", about::show),
             cmd::SETTINGS => self.show_settings(),
             cmd::EXIT => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -2059,14 +2146,19 @@ impl App {
             // Windows is shutting down, or an installer wants to update this program. The question
             // about unsaved changes was already asked by the message above.
             WM_ENDSESSION if wparam.0 != 0 => {
-                self.save_settings();
+                if !self.shows_guide() {
+                    self.save_settings();
+                }
                 unsafe {
                     let _ = DestroyWindow(self.hwnd);
                 }
             }
             WM_CLOSE => {
                 if self.may_discard() {
-                    self.save_settings();
+                    // Its view and its place are not those of documents.
+                    if !self.shows_guide() {
+                        self.save_settings();
+                    }
                     unsafe {
                         let _ = DestroyWindow(self.hwnd);
                     }

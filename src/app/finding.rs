@@ -202,6 +202,9 @@ impl App {
     }
 
     pub(super) fn replace_all(&self) {
+        if self.shows_guide() {
+            return; // Nothing would change, so there would always be a next one.
+        }
         let (needle, replacement) = (self.find.text(), Dialog::text_of(self.find.replacement));
         if needle.is_empty() {
             return;

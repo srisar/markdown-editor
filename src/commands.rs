@@ -12,12 +12,16 @@ pub const ALERT_MENU: u16 = 55;
 /// The buttons that don't fit in each row of the toolbar.
 pub const MORE_MENU: u16 = 56;
 pub const MORE_INSERT_MENU: u16 = 57;
+pub const HELP_MENU: u16 = 58;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;
 pub const SAVE_AS: u16 = 103;
 pub const EXIT: u16 = 104;
 pub const SETTINGS: u16 = 105;
+pub const HELP: u16 = 106;
+pub const UPDATES: u16 = 107;
+pub const ABOUT: u16 = 108;
 pub const UNDO: u16 = 110;
 pub const REDO: u16 = 111;
 pub const CUT: u16 = 112;
@@ -94,7 +98,7 @@ pub const CODE_COPY: u16 = 197;
 pub const RECENT: u16 = 200;
 
 /// Whether a command writes in the document. Its shortcut does nothing while the keyboard is somewhere else.
-fn writes(command: u16) -> bool {
+pub fn writes(command: u16) -> bool {
     matches!(command, MOVE_UP | MOVE_DOWN | BOLD..=IMAGE | NUMBERS..=TABLE_SIZE)
         || (HEADING..=HEADING + 6).contains(&command)
 }
@@ -109,6 +113,7 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (c | s, VK_7, NUMBERS), (c | s, VK_T, TASKS), (c | s, VK_E, CODE_BLOCK), (c | s, VK_8, BULLETS), (c | s, VK_9, QUOTE),
         (c | s, VK_1, VIEW_EDITOR), (c | s, VK_2, VIEW_SPLIT), (c | s, VK_3, VIEW_PREVIEW),
         (a, VK_Z, WRAP), (a, VK_F, FILE_MENU), (a, VK_E, EDIT_MENU), (a, VK_I, INSERT_MENU), (a, VK_V, VIEW_MENU),
+        (a, VK_H, HELP_MENU), (ACCEL_VIRT_FLAGS(0), VK_F1, HELP),
         (a, VK_UP, MOVE_UP), (a, VK_DOWN, MOVE_DOWN),
         (c, VK_OEM_PLUS, ZOOM_IN), (c, VK_ADD, ZOOM_IN), (c, VK_OEM_MINUS, ZOOM_OUT), (c, VK_SUBTRACT, ZOOM_OUT),
         (c, VK_0, ZOOM_RESET),

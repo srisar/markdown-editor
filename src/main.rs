@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 //! A fast, native markdown editor for Windows.
+mod about;
 mod app;
 mod canvas;
 mod clipboard;
@@ -21,6 +22,7 @@ mod settings_window;
 mod table_grid;
 mod theme;
 mod toolbar;
+mod updates;
 mod viewer;
 
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};

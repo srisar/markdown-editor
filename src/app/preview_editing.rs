@@ -130,6 +130,9 @@ impl App {
 
     /// The mouse was pressed in the preview.
     pub(super) fn preview_pressed(&self, on: usize) {
+        if self.shows_guide() {
+            return;
+        }
         self.wait_for_preview();
         match self.viewer.pressed_caret() {
             _ if on == PRESSED_BELOW && !self.viewer.has_selection() => self.go_below(),

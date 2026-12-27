@@ -16,3 +16,4 @@ pub mod style;
 pub mod table;
 pub mod text;
 pub mod typing;
+pub mod update;

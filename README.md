@@ -13,7 +13,7 @@ It has two styles, glossy buttons, with menus and windows to match, and groups w
 colours or not. Choose that in the View menu, below the theme, or in **File > Settings > Toolbar**.
 
 While one of the menus is open, the mouse or the left and right arrow keys go to the others.
-Alt+F, Alt+E and Alt+V open the menus, and Alt+I a menu with what is in the second row. **View > Formatting toolbar**
+Alt+F, Alt+E, Alt+V and Alt+H open the menus, and Alt+I a menu with what is in the second row. **View > Formatting toolbar**
 hides that row.
 
 ## Find and Replace
@@ -79,6 +79,12 @@ the editor.
 | Backspace in an empty block | Removes the block |
 | Ctrl+A | Selects the code; pressed again, the whole document |
 
+## Help
+
+F1 opens the guide, `assets/help.md`, in a window of its own, where it can't be changed. When a shortcut changes, change
+it there too. **Help > Check for updates** asks GitHub for the last release, only then and without sending anything about
+the user. That needs a repository that everybody can see.
+
 ## Build
 
 Needs Rust and the Visual Studio C++ build tools.
@@ -124,6 +130,7 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 - `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glossy menus, lists and buttons. `src/find_bar.rs`: the bar for Find and Replace; `src/app/finding.rs` has what it does.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
+- `src/about.rs`: the window about the program. `src/updates.rs` and `core/src/update.rs`: looking for a newer version.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
   `src/settings_window.rs`. `src/picker.rs`: the searchable list of fonts and languages.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.
