@@ -266,6 +266,14 @@ pub fn alert_title(source: &str, at: usize) -> Option<(usize, String)> {
     is_kind.then(|| (end, format!("{before}> ")))
 }
 
+/// Whether the line below this end of a line has the address of a link, such as `[a]: https://…`, in an alert
+/// that shows no text. Right below text, it would be a part of that.
+pub(crate) fn has_address_below(source: &str, end: usize) -> bool {
+    let below = &source[end..];
+    let below = below.strip_prefix("\r\n").or_else(|| below.strip_prefix(['\n', '\r'])).unwrap_or("");
+    below.trim_start_matches([' ', '\t', '>']).starts_with('[')
+}
+
 /// Whether a block is the title of an alert that shows nothing else.
 pub fn is_empty_alert(blocks: &[Block], title: usize) -> bool {
     let is_title = |block: &Block| matches!(block.kind, Kind::AlertTitle(_));
@@ -336,7 +344,7 @@ pub fn parse_open(source: &str, syntax: Syntax, open: Option<usize>) -> Document
     let Some(open) = open.filter(|at| source.is_char_boundary(*at)) else {
         return parse_with(source, syntax);
     };
-    let mut added = String::new();
+    let (mut added, mut gap) = (String::new(), String::new());
     if let Some((_, lead)) = alert_title(source, open).filter(|(end, _)| *end == open) {
         let whole = parse_with(source, syntax);
         let line = source[..open].rfind(['\n', '\r']).map_or(0, |at| at + 1)..open;
@@ -346,9 +354,13 @@ pub fn parse_open(source: &str, syntax: Syntax, open: Option<usize>) -> Document
             return whole;
         }
         added = format!("\n{lead}");
+        if has_address_below(source, open) {
+            gap = format!("\n{}", lead.trim_end());
+        }
     }
     let place = open + added.len();
     added.push(PLACEHOLDER);
+    added.push_str(&gap);
     let mut changed = String::with_capacity(source.len() + added.len());
     changed.push_str(&source[..open]);
     changed.push_str(&added);

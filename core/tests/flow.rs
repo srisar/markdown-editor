@@ -170,6 +170,14 @@ fn an_empty_alert_gets_a_line_to_type_in() {
 }
 
 #[test]
+fn link_addresses_in_an_alert_stay_apart_from_what_is_typed() {
+    let fill = |source| fill(source, 1).unwrap();
+    assert_eq!(fill("[a]\n\n> [!TIP]\n> [a]: u\n"), "[a]\n\n> [!TIP]\n> ¦\n>\n> [a]: u\n");
+    assert_eq!(fill("[a]\n\n> [!TIP]\n>\n> [a]: u\n"), "[a]\n\n> [!TIP]\n> ¦\n>\n> [a]: u\n");
+    assert_eq!(fill("[a]\r\n\r\n> [!TIP]\r\n> [a]: u"), "[a]\r\n\r\n> [!TIP]\r\n> ¦\r\n>\r\n> [a]: u");
+}
+
+#[test]
 fn an_alert_with_text_needs_no_line() {
     for source in ["> [!TIP]\n> a\n", "> [!TIP]\n> - a\n", "> [!TIP]\n> ```\n> a\n> ```\n", "- > [!TIP]\n  > a\n"] {
         assert_eq!(fill(source, 0), None, "{source:?}");
@@ -186,6 +194,11 @@ fn an_empty_alert_goes_away_from_the_text_beside_it() {
     assert_eq!(backspace("a\n> [!TIP]\n\n¦b\n"), "a\n\n¦b\n");
     assert_eq!(delete("a¦\n\n> [!TIP]\n\nb\n"), "a¦\n\nb\n");
     assert_eq!(delete("a¦\n\n> [!TIP]\n"), "a¦\n\n");
+    // The rest of an item stays in it.
+    assert_eq!(backspace("- > [!TIP]\n\n  ¦b\n"), "- ¦b\n");
+    assert_eq!(backspace("- > [!TIP]\r\n  >\r\n\r\n  ¦b\r\n  c\r\n"), "- ¦b\r\n  c\r\n");
+    assert_eq!(delete("a¦\n\n1. > [!TIP]\n\n   b\n\n   c\n"), "a¦\n\n1. b\n\n   c\n");
+    assert_eq!(backspace("> - > [!TIP]\n>\n>   ¦b\n"), "> - ¦b\n");
     // What isn't shown stays.
     assert_eq!(backspace("> [!TIP]\n> <!-- n -->\n\n¦b\n"), "> <!-- n -->\n\n¦b\n");
     // One with text does too.

@@ -1247,8 +1247,9 @@ impl App {
         let selection = self.sci.selection();
         // In the preview, a link is only looked for in the paragraph or cell with the caret.
         let line = if self.in_preview() { self.source_of_text() } else { None };
+        let needs_line = self.in_preview() && self.needs_alert_line();
         let line = line.unwrap_or_else(|| self.sci.line_range(self.sci.line_at(selection.start)));
-        let found = if line.start <= selection.start && selection.end <= line.end {
+        let found = if !needs_line && line.start <= selection.start && selection.end <= line.end {
             let inside = selection.start - line.start..selection.end - line.start;
             insert::link_at(&self.sci.text_in(line.clone()), inside)
         } else {
@@ -1274,6 +1275,12 @@ impl App {
             Ok(None) => return,
             Err(error) => return self.notify(&format!("Can't show the link box: {error}")),
         };
+        if needs_line {
+            return self.as_one_step(|| {
+                self.add_alert_line();
+                self.replace_in_preview(self.sci.selection(), &text);
+            });
+        }
         if self.in_preview() {
             return self.replace_in_preview(range, &text);
         }
@@ -1430,8 +1437,9 @@ impl App {
         let selected = if in_viewer { self.viewer.has_selection() } else { !self.sci.selection().is_empty() };
         let can_cut = !self.sci.selection().is_empty() || (self.settings.borrow().copy_line && !in_preview);
         if with_undo {
-            menu.item(cmd::UNDO, "Undo\tCtrl+Z", can(SCI_CANUNDO), false);
-            menu.item(cmd::REDO, "Redo\tCtrl+Y", can(SCI_CANREDO), false);
+            let can_undo = if in_field { self.find.can_undo() } else { can(SCI_CANUNDO) };
+            menu.item(cmd::UNDO, "Undo\tCtrl+Z", can_undo, false);
+            menu.item(cmd::REDO, "Redo\tCtrl+Y", !in_field && can(SCI_CANREDO), false);
             menu.separator();
             menu.item(cmd::CUT, "Cut\tCtrl+X", in_field || (editing && can_cut), false);
         }
@@ -1538,8 +1546,11 @@ impl App {
                 continue;
             }
             self.set_hot(None);
-            if let Some(command) = chosen {
-                self.command(command);
+            match chosen {
+                // The Edit menu is about the field with the keyboard, but the button in the toolbar isn't.
+                Some(cmd::UNDO) if which == cmd::EDIT_MENU && self.find.focused().is_some() => self.find.undo(),
+                Some(command) => self.command(command),
+                None => {}
             }
             return Ok(());
         }

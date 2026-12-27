@@ -177,6 +177,17 @@ impl FindBar {
         !window.is_invalid() && (window == self.needle || window == self.replacement)
     }
 
+    /// Whether there is typing to take back in the field with the keyboard.
+    pub fn can_undo(&self) -> bool {
+        self.focused().is_some_and(|field| unsafe { SendMessageW(field, EM_CANUNDO, None, None) }.0 != 0)
+    }
+
+    pub fn undo(&self) {
+        if let Some(field) = self.focused() {
+            unsafe { SendMessageW(field, WM_UNDO, None, None) };
+        }
+    }
+
     /// The field with the keyboard.
     pub fn focused(&self) -> Option<HWND> {
         Some(unsafe { GetFocus() }).filter(|window| self.is_field(*window))

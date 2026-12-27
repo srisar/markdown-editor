@@ -6,7 +6,9 @@
 use std::ops::Range;
 
 use crate::edit::{Change, list_marker};
-use crate::model::{Block, Container, Kind, Marker, Rich, Style, Syntax, alert_title, is_empty_alert, parse_with};
+use crate::model::{
+    Block, Container, Kind, Marker, Rich, Style, Syntax, alert_title, has_address_below, is_empty_alert, parse_with,
+};
 use crate::typing::{
     Target, as_letter, is_marker, is_rule, lines, quotes, settle, settle_closed, settle_start, straight, tighten,
 };
@@ -59,6 +61,7 @@ fn is_empty_line(line: &str) -> bool {
 /// the alert, such as `> [!TIP]`, is on the line with the byte `at`.
 pub fn fill_alert(source: &str, at: usize, eol: &str) -> Option<Change> {
     let (end, lead) = alert_title(source, at)?;
+    let gap = |end| if has_address_below(source, end) { format!("{eol}{}", lead.trim_end()) } else { String::new() };
     let start = end + if source[end..].starts_with("\r\n") { 2 } else { 1 };
     let below = source.get(start..).unwrap_or("");
     let line = &below[..below.find(['\n', '\r']).unwrap_or(below.len())];
@@ -66,11 +69,11 @@ pub fn fill_alert(source: &str, at: usize, eol: &str) -> Option<Change> {
         let end = start + line.len();
         let space = if line.ends_with('>') { " " } else { "" };
         let at = end + space.len();
-        return Some(Change { range: end..end, text: space.to_string(), select: at..at });
+        return Some(Change { range: end..end, text: format!("{space}{}", gap(end)), select: at..at });
     }
     let text = format!("{eol}{lead}");
     let at = end + text.len();
-    Some(Change { range: end..end, text, select: at..at })
+    Some(Change { range: end..end, text: format!("{text}{}", gap(end)), select: at..at })
 }
 
 /// Whether markdown shows two pieces of text next to each other.
@@ -576,6 +579,15 @@ impl<'a> Page<'a> {
         Some(line + self.source[line..kind].rfind('>')?)
     }
 
+    /// Where the next text of an item starts, below the empty lines at `end`. Its lines start with `lead`.
+    fn rest_of_item(&self, end: usize, lead: &str) -> Option<usize> {
+        let mut start = self.next_line(end)?;
+        while is_empty_line(&self.source[start..self.line_end(start)]) {
+            start = self.next_line(self.line_end(start))?;
+        }
+        self.source[start..].starts_with(lead).then_some(start + lead.len())
+    }
+
     /// Takes an alert away that has only its title. What isn't shown in it stays.
     fn without_alert(&self, title: usize) -> Option<Change> {
         if !is_empty_alert(self.blocks, title) {
@@ -592,7 +604,16 @@ impl<'a> Page<'a> {
             end = empty.end;
         }
         if line < mark {
-            // The marks before it are of something that stays.
+            // The marks before it are of something that stays. An item can't start with an empty line and go on
+            // after another one, so what comes next in it goes to where the alert was.
+            let is_in_item = self.blocks[title].containers.iter().rev().nth(1);
+            if is_in_item.is_some_and(|container| !matches!(container, Container::Quote(_)))
+                && !self.source[line..mark].trim().is_empty()
+                && let Some((_, lead)) = alert_title(self.source, mark)
+                && let Some(rest) = self.rest_of_item(end, lead.strip_suffix("> ").unwrap_or(&lead))
+            {
+                end = rest;
+            }
             return Some(Change { range: mark..end, ..Default::default() });
         }
         if !self.touches_above(mark) {

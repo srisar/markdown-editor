@@ -9,7 +9,7 @@ use mdcore::cells;
 use mdcore::edit::Change;
 use mdcore::flow::{Page, Point, fill_alert};
 use mdcore::listing::{Listing, is_code};
-use mdcore::model::{Block, Document, Kind, alert_title, block_at, is_empty_alert, open_place, parse_with};
+use mdcore::model::{Block, Document, Kind, alert_title, block_at, is_empty_alert, open_place, parse_open, parse_with};
 use mdcore::table::Action;
 use mdcore::typing::Target as Text;
 
@@ -167,7 +167,7 @@ impl App {
     }
 
     /// Whether the caret is in an alert that shows a line for it which the source doesn't have.
-    fn needs_alert_line(&self) -> bool {
+    pub(super) fn needs_alert_line(&self) -> bool {
         self.wait_for_preview();
         let doc = self.viewer.document();
         let Some(caret) = self.viewer.caret() else { return false };
@@ -177,7 +177,7 @@ impl App {
             && self.sci.with_text(|text| alert_title(text, self.sci_caret().1)).is_some()
     }
 
-    fn add_alert_line(&self) {
+    pub(super) fn add_alert_line(&self) {
         let (at, eol) = (self.sci_caret().1, self.eol());
         if let Some(line) = self.sci.with_text(|text| fill_alert(text, at, eol)) {
             self.edit(line);
@@ -424,7 +424,27 @@ impl App {
 
     /// Runs `change` on the paragraphs with the selection. Does nothing in a table or in code.
     fn edit_page(&self, change: impl FnOnce(&Page, Point, Point) -> Option<Change>) {
-        self.in_alert_line(|| self.change_page(change));
+        if !self.needs_alert_line() {
+            return self.change_page(change);
+        }
+        // The line only comes into the source if there is something to change.
+        let Some((from, to)) = self.viewer.caret().map(points) else { return };
+        let (at, syntax, eol) = (self.sci_caret().1, self.settings.borrow().syntax, self.eol());
+        let changes = self.sci.with_text(|text| {
+            let line = fill_alert(text, at, eol)?;
+            let mut source = text.to_string();
+            source.replace_range(line.range.clone(), &line.text);
+            let blocks = parse_open(&source, syntax, open_place(&source, line.select.end)).blocks;
+            let change = change(&Page { source: &source, blocks: &blocks, syntax, eol }, from, to)?;
+            Some((line, change))
+        });
+        if let Some((line, change)) = changes {
+            self.as_one_step(|| {
+                self.edit(line);
+                self.wait_for_preview();
+                self.edit(change);
+            });
+        }
     }
 
     fn change_page(&self, change: impl FnOnce(&Page, Point, Point) -> Option<Change>) {
@@ -834,9 +854,6 @@ impl App {
                 if self.is_missing() {
                     self.change_table(Action::Tidy);
                     self.wait_for_preview();
-                }
-                if self.needs_alert_line() {
-                    self.add_alert_line();
                 }
                 if !self.is_across() && !self.preview.all.get() {
                     self.edit_link();
