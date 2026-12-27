@@ -579,13 +579,52 @@ impl<'a> Page<'a> {
         Some(line + self.source[line..kind].rfind('>')?)
     }
 
-    /// Where the next text of an item starts, below the empty lines at `end`. Its lines start with `lead`.
-    fn rest_of_item(&self, end: usize, lead: &str) -> Option<usize> {
-        let mut start = self.next_line(end)?;
-        while is_empty_line(&self.source[start..self.line_end(start)]) {
-            start = self.next_line(self.line_end(start))?;
-        }
-        self.source[start..].starts_with(lead).then_some(start + lead.len())
+    /// Takes away the first thing in an item, from its mark at `mark` to `end`. An item can't start with an
+    /// empty line and go on after another one, so what comes next in it goes to where that was, in the first
+    /// way in which the rest of the document reads as before.
+    fn without_first(&self, title: usize, mark: usize, end: usize) -> Change {
+        let plain = Change { range: mark..end, ..Default::default() };
+        let mut above = end;
+        let start = loop {
+            let Some(start) = self.next_line(above) else { return plain };
+            if !is_empty_line(&self.source[start..self.line_end(start)]) {
+                break start;
+            }
+            above = self.line_end(start);
+        };
+        let lead = alert_title(self.source, mark).map_or(String::new(), |(_, lead)| lead);
+        let lead = lead.strip_suffix("> ").unwrap_or(&lead);
+        let line = &self.source[start..];
+        let inside = line.strip_prefix(lead).map(|text| self.source.len() - text.len());
+        let letters = line.strip_prefix(lead.trim_end()).map(|text| {
+            self.source.len() - text.trim_start_matches([' ', '\t']).len()
+        });
+        let to = |end: usize, text: &str| Change { range: mark..end, text: text.to_string(), ..Default::default() };
+        let ways = [
+            inside.map(|end| to(end, "")),
+            letters.map(|end| to(end, "")),
+            // Such as `- ---`, which would be a line across the page.
+            Some(to(above, "")),
+            // Or `- [ ] a`, which would be a task.
+            letters.map(|end| to(end, "\\")),
+        ];
+        let looks = |block: &Block| {
+            let text = match &block.kind {
+                Kind::Paragraph(rich) | Kind::Heading { text: rich, .. } => rich.text.clone(),
+                Kind::Code { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            (std::mem::discriminant(&block.kind), block.containers.len(), text)
+        };
+        let alert = self.blocks[title].src.start;
+        let now = parse_with(self.source, self.syntax).blocks;
+        let now: Vec<_> = now.iter().filter(|block| block.src.start != alert).map(looks).collect();
+        let reads_the_same = |change: &Change| {
+            let mut source = self.source.to_string();
+            source.replace_range(change.range.clone(), &change.text);
+            parse_with(&source, self.syntax).blocks.iter().map(looks).eq(now.iter().cloned())
+        };
+        ways.into_iter().flatten().find(reads_the_same).unwrap_or(plain)
     }
 
     /// Takes an alert away that has only its title. What isn't shown in it stays.
@@ -604,15 +643,11 @@ impl<'a> Page<'a> {
             end = empty.end;
         }
         if line < mark {
-            // The marks before it are of something that stays. An item can't start with an empty line and go on
-            // after another one, so what comes next in it goes to where the alert was.
-            let is_in_item = self.blocks[title].containers.iter().rev().nth(1);
-            if is_in_item.is_some_and(|container| !matches!(container, Container::Quote(_)))
-                && !self.source[line..mark].trim().is_empty()
-                && let Some((_, lead)) = alert_title(self.source, mark)
-                && let Some(rest) = self.rest_of_item(end, lead.strip_suffix("> ").unwrap_or(&lead))
-            {
-                end = rest;
+            // The marks before it are of something that stays.
+            let around = self.blocks[title].containers.iter().rev().nth(1);
+            let is_first = !self.source[line..mark].trim().is_empty();
+            if is_first && !matches!(around, None | Some(Container::Quote(_))) {
+                return Some(self.without_first(title, mark, end));
             }
             return Some(Change { range: mark..end, ..Default::default() });
         }

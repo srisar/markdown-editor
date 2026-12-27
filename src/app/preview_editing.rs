@@ -968,6 +968,9 @@ impl App {
     fn convert_text(&self, convert: impl FnOnce()) {
         self.as_one_step(|| {
             let all = self.preview.all.get();
+            if self.needs_alert_line() {
+                self.add_alert_line();
+            }
             self.edit_page(|page, from, to| page.unwrap(from.block, to.block));
             if all {
                 self.sci.send(SCI_SELECTALL, 0, 0);

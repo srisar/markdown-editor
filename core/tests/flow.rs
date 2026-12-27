@@ -199,6 +199,32 @@ fn an_empty_alert_goes_away_from_the_text_beside_it() {
     assert_eq!(backspace("- > [!TIP]\r\n  >\r\n\r\n  ¦b\r\n  c\r\n"), "- ¦b\r\n  c\r\n");
     assert_eq!(delete("a¦\n\n1. > [!TIP]\n\n   b\n\n   c\n"), "a¦\n\n1. b\n\n   c\n");
     assert_eq!(backspace("> - > [!TIP]\n>\n>   ¦b\n"), "> - ¦b\n");
+    // But not the text of another quote.
+    assert_eq!(delete("a¦\n\n> - > [!TIP]\n\n>   b\n"), "a¦\n\n> - \n\n>   b\n");
+    // Whatever it is, and however far in it is.
+    let shown = |source: &str| -> Vec<(Kind, usize)> {
+        let blocks = parse(source).blocks.into_iter().filter(|block| !matches!(block.kind, Kind::AlertTitle(_)));
+        let kind = |kind| match kind {
+            Kind::Paragraph(rich) => Kind::Paragraph(Rich { text: rich.text, ..Default::default() }),
+            other => other,
+        };
+        blocks.map(|block| (kind(block.kind), block.containers.len())).collect()
+    };
+    for source in [
+        "a¦\n\n- > [!TIP]\n\n\tb\n",
+        "a¦\n\n-\t> [!TIP]\n\n    b\n",
+        "a¦\n\n- > [!TIP]\n\n    b\n\n  c\n",
+        "a¦\n\n- > [!TIP]\n\n  ---\n\n  b\n",
+        "a¦\n\n- > [!TIP]\n\n  [ ] b\n",
+        "a¦\n\n- > [!TIP]\n\n      b\n\n  c\n",
+        "a¦\n\n- > [!TIP]\n\n  - b\n  - c\n",
+        "a¦\n\n- > [!TIP]\n  b\n",
+        "a¦\n\n- > [!TIP]\n\n  | b |\n  |---|\n",
+    ] {
+        let out = delete(source);
+        assert!(!out.contains("TIP"), "{source:?}: {out:?}");
+        assert_eq!(shown(&out.replace('¦', "")), shown(&source.replace('¦', "")), "{source:?}: {out:?}");
+    }
     // What isn't shown stays.
     assert_eq!(backspace("> [!TIP]\n> <!-- n -->\n\n¦b\n"), "> <!-- n -->\n\n¦b\n");
     // One with text does too.
