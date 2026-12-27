@@ -13,6 +13,8 @@ pub const PRESSED_OTHER: usize = 0;
 pub const PRESSED_TEXT: usize = 1;
 /// Below the last block, or in an empty document.
 pub const PRESSED_BELOW: usize = 2;
+/// On the title of an alert.
+pub const PRESSED_TITLE: usize = 3;
 /// Sent to the owner before a click is handled, so that it can bring the preview up to date.
 pub const WM_VIEWER_PRESSING: u32 = WM_APP + 16;
 /// Sent to the owner for each character typed in the preview; `wparam` is a UTF-16 unit.
@@ -174,9 +176,15 @@ impl State {
             PRESSED_BELOW
         } else if self.editable_at(x, y).is_some() {
             PRESSED_TEXT
+        } else if self.locate(x, y).is_some_and(|(pos, _)| self.is_title(pos.block)) {
+            PRESSED_TITLE
         } else {
             PRESSED_OTHER
         }
+    }
+
+    fn is_title(&self, block: usize) -> bool {
+        matches!(self.doc.blocks.get(block), Some(Block { kind: Kind::AlertTitle(_), .. }))
     }
 
     /// The cell at a point: its block and run.
@@ -346,6 +354,13 @@ impl Viewer {
     /// The place or selection that the mouse has made, if all of it can be edited.
     pub fn pressed_caret(&self) -> Option<Caret> {
         self.state.borrow().caret()
+    }
+
+    /// The title of an alert that was clicked.
+    pub fn pressed_title(&self) -> Option<usize> {
+        let state = self.state.borrow();
+        let (from, to) = state.selection;
+        (from == to && state.is_title(to.block)).then_some(to.block)
     }
 
     /// Shows the caret, or stops editing.

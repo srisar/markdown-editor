@@ -128,6 +128,56 @@ fn an_alert_does_not_stay_without_text() {
     assert_eq!(backspace("> [!TIP]\n> a\n>\n> ¦b\n"), "> [!TIP]\n> a\n>\n¦b\n");
 }
 
+/// Goes into the alert with the title that is block `title`, for typing.
+fn fill(source: &str, title: usize) -> Option<String> {
+    let blocks = parse(source).blocks;
+    assert!(matches!(blocks[title].kind, Kind::AlertTitle(_)), "{source:?}");
+    let eol = if source.contains("\r\n") { "\r\n" } else { "\n" };
+    let change = Page { source, blocks: &blocks, syntax: Syntax::default(), eol }.fill_alert(title)?;
+    let mut out = source.to_string();
+    out.replace_range(change.range, &change.text);
+    out.insert(change.select.end, '¦');
+    Some(out)
+}
+
+#[test]
+fn an_empty_alert_gets_a_line_to_type_in() {
+    let fill = |source, title| fill(source, title).unwrap();
+    assert_eq!(fill("> [!TIP]\n\nnormal text", 0), "> [!TIP]\n> ¦\n\nnormal text");
+    assert_eq!(fill("> [!TIP]\r\n\r\nnormal text", 0), "> [!TIP]\r\n> ¦\r\n\r\nnormal text");
+    assert_eq!(fill("> [!TIP]", 0), "> [!TIP]\n> ¦");
+    assert_eq!(fill("a\n\n> [!TIP]\n>\n\nb\n", 1), "a\n\n> [!TIP]\n> ¦\n\nb\n");
+    assert_eq!(fill("a\n\n> [!TIP]\n> \n\nb\n", 1), "a\n\n> [!TIP]\n> ¦\n\nb\n");
+    assert_eq!(fill("- > [!TIP]\n\nb\n", 0), "- > [!TIP]\n  > ¦\n\nb\n");
+    assert_eq!(fill("> > [!TIP]\n\nb\n", 0), "> > [!TIP]\n> > ¦\n\nb\n");
+    assert_eq!(fill("> [!TIP]\n\n> [!TIP]\n> b\n", 0), "> [!TIP]\n> ¦\n\n> [!TIP]\n> b\n");
+    assert_eq!(fill("> [!TIP]\n> <!-- n -->\n", 0), "> [!TIP]\n> ¦\n> <!-- n -->\n");
+    assert_eq!(fill("x[^a]\n\n[^a]: > [!TIP]\n\nb\n", 1), "x[^a]\n\n[^a]: > [!TIP]\n    > ¦\n\nb\n");
+}
+
+#[test]
+fn an_alert_with_text_needs_no_line() {
+    for source in ["> [!TIP]\n> a\n", "> [!TIP]\n> - a\n", "> [!TIP]\n> ```\n> a\n> ```\n", "- > [!TIP]\n  > a\n"] {
+        assert_eq!(fill(source, 0), None, "{source:?}");
+    }
+    assert_eq!(fill("> [!TIP]\n> > [!NOTE]\n> > a\n", 0), None);
+}
+
+#[test]
+fn an_empty_alert_goes_away_from_the_text_beside_it() {
+    assert_eq!(backspace("> [!TIP]\n\n¦normal text"), "¦normal text");
+    assert_eq!(backspace("> [!TIP]\r\n\r\n¦normal text"), "¦normal text");
+    assert_eq!(backspace("a\n\n> [!TIP]\n\n¦b\n"), "a\n\n¦b\n");
+    assert_eq!(backspace("a\n\n> [!TIP]\n>\n> \n\n¦b\n"), "a\n\n¦b\n");
+    assert_eq!(backspace("a\n> [!TIP]\n\n¦b\n"), "a\n\n¦b\n");
+    assert_eq!(delete("a¦\n\n> [!TIP]\n\nb\n"), "a¦\n\nb\n");
+    assert_eq!(delete("a¦\n\n> [!TIP]\n"), "a¦\n\n");
+    // What isn't shown stays.
+    assert_eq!(backspace("> [!TIP]\n> <!-- n -->\n\n¦b\n"), "> <!-- n -->\n\n¦b\n");
+    // One with text does too.
+    assert_eq!(delete("a¦\n\n> [!TIP]\n> b\n"), "a¦\n\n> [!TIP]\n> b\n");
+}
+
 #[test]
 fn an_alert_is_found_from_any_of_its_text() {
     let source = "a\n\n> [!TIP]\n> b\n>\n> - c\n> - d\n\n> e\n";

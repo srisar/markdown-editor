@@ -34,7 +34,8 @@ mod bar;
 mod editing;
 pub use bar::{BAR_DELETE, BAR_LANGUAGE, BAR_MORE, WM_VIEWER_BUTTON};
 pub use editing::{
-    Caret, PRESSED_BELOW, PRESSED_TEXT, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TYPED, joined, neighbour,
+    Caret, PRESSED_BELOW, PRESSED_TEXT, PRESSED_TITLE, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TYPED,
+    joined, neighbour,
     text_at, text_of,
 };
 use editing::{BLINK, Editing};
@@ -1893,8 +1894,9 @@ impl Viewer {
                         state.selecting = true;
                     }
                 });
-                // The scroll bar of a listing doesn't move the caret.
-                if self.state.borrow().dragging.is_none() {
+                // The scroll bar of a listing doesn't move the caret. For a title the click has to be over: it
+                // can add a line, which would move what the mouse is on.
+                if self.state.borrow().dragging.is_none() && on != PRESSED_TITLE {
                     self.pressed(on);
                 }
             }
@@ -1914,6 +1916,10 @@ impl Viewer {
                     return Some(LRESULT(0));
                 }
                 if self.state.borrow_mut().on_bar(x, y) {
+                    return Some(LRESULT(0));
+                }
+                if self.state.borrow_mut().pressed_at(x, y) == PRESSED_TITLE {
+                    // The first of the two clicks has put the caret in the alert.
                     return Some(LRESULT(0));
                 }
                 self.update(|state| {
@@ -1945,7 +1951,7 @@ impl Viewer {
                     if a != b && on != PRESSED_BELOW && is_inside {
                         None
                     } else {
-                        if let Some(pos) = pos.filter(|_| on == PRESSED_TEXT) {
+                        if let Some(pos) = pos.filter(|_| matches!(on, PRESSED_TEXT | PRESSED_TITLE)) {
                             state.selection = (pos, pos);
                         }
                         Some(on)
@@ -1993,7 +1999,7 @@ impl Viewer {
                 let (x, y) = self.point(lparam);
                 let selected = {
                     let state = self.state.borrow();
-                    state.selecting && state.selection.0 != state.selection.1
+                    state.selecting && (state.selection.0 != state.selection.1 || state.pressed_on == PRESSED_TITLE)
                 };
                 if selected {
                     let on = self.state.borrow().pressed_on;

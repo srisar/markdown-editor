@@ -14,7 +14,7 @@ use mdcore::table::Action;
 use mdcore::typing::Target as Text;
 
 use super::*;
-use crate::viewer::{Caret, PRESSED_BELOW, PRESSED_TEXT, joined, neighbour, text_at, text_of};
+use crate::viewer::{Caret, PRESSED_BELOW, PRESSED_TEXT, PRESSED_TITLE, joined, neighbour, text_at, text_of};
 
 #[derive(Default)]
 pub(super) struct PreviewEditing {
@@ -134,9 +134,28 @@ impl App {
         match self.viewer.pressed_caret() {
             _ if on == PRESSED_BELOW && !self.viewer.has_selection() => self.go_below(),
             Some(caret) if on == PRESSED_TEXT || !caret.is_empty() => self.go_to(caret, false),
+            _ if on == PRESSED_TITLE && self.viewer.pressed_title().is_some() => self.go_into_alert(),
             // Such as code, or a selection that starts in a table and ends below it. That can be
             // copied, but not typed over.
             _ => self.leave_preview(),
+        }
+    }
+
+    /// Goes to the start of the text in the alert whose title was clicked. If it has none, there will be
+    /// a line for it.
+    fn go_into_alert(&self) {
+        let Some(title) = self.viewer.pressed_title() else { return };
+        let doc = self.viewer.document();
+        let (syntax, eol) = (self.settings.borrow().syntax, self.eol());
+        let line = self.sci.with_text(|source| Page { source, blocks: &doc.blocks, syntax, eol }.fill_alert(title));
+        if let Some(change) = line {
+            self.set_in_preview(true);
+            self.edit(change);
+            self.show_open_line();
+        } else if doc.blocks.get(title + 1).is_some_and(|block| text_at(block, 0, 0).is_some()) {
+            self.go_to(self.caret_at(title + 1, 0), false);
+        } else {
+            self.leave_preview();
         }
     }
 

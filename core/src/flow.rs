@@ -551,6 +551,85 @@ impl<'a> Page<'a> {
         Some(self.line_start(self.blocks[title].src.start)..self.end(title + below))
     }
 
+    /// The `>` of the line with the kind of an alert, such as `> [!TIP]`. It can be the first line of an item.
+    fn alert_mark(&self, title: usize) -> Option<usize> {
+        let line = self.line_start(self.blocks[title].src.start);
+        let kind = line + self.source[line..].find("[!")?;
+        Some(line + self.source[line..kind].rfind('>')?)
+    }
+
+    /// Whether a block is the title of an alert that shows nothing else.
+    fn is_empty_alert(&self, title: usize) -> bool {
+        let is_title = |block: &Block| matches!(block.kind, Kind::AlertTitle(_));
+        let Some(block) = self.blocks.get(title).filter(|block| is_title(block)) else { return false };
+        let goes_on = |next: &Block| {
+            let is_same = |(one, other): (&Container, &Container)| match other {
+                Container::Item { marker } => marker.is_none() && matches!(one, Container::Item { .. }),
+                quote => one == quote,
+            };
+            next.containers.len() >= block.containers.len()
+                && block.containers.iter().zip(&next.containers).all(is_same)
+                && !(is_title(next) && next.containers.len() == block.containers.len())
+        };
+        !self.blocks.get(title + 1).is_some_and(goes_on)
+    }
+
+    /// Makes a line to type in for an alert that has only its title, or finds the empty one that is there.
+    pub fn fill_alert(&self, title: usize) -> Option<Change> {
+        if !self.is_empty_alert(title) {
+            return None;
+        }
+        let mark = self.alert_mark(title)?;
+        let end = self.line_end(mark);
+        if let Some(start) = self.next_line(end) {
+            let line = start..self.line_end(start);
+            let quotes = |text: &str| text.matches('>').count();
+            let text = &self.source[line.clone()];
+            if is_empty_line(text) && quotes(text) == quotes(&self.source[self.line_start(mark)..=mark]) {
+                let space = if text.ends_with('>') { " " } else { "" };
+                let at = line.end + space.len();
+                return Some(Change { range: line.end..line.end, text: space.to_string(), select: at..at });
+            }
+        }
+        let before = &self.source[self.line_start(mark)..mark];
+        // However long the mark of a footnote is, its other lines start with four spaces.
+        let lead = if before.starts_with("[^") { "    ".to_string() } else { blank_out(before) };
+        let text = format!("{}{lead}> ", self.eol);
+        let at = end + text.len();
+        Some(Change { range: end..end, text, select: at..at })
+    }
+
+    /// Takes an alert away that has only its title. What isn't shown in it stays.
+    fn without_alert(&self, title: usize) -> Option<Change> {
+        if !self.is_empty_alert(title) {
+            return None;
+        }
+        let mark = self.alert_mark(title)?;
+        let (line, mut end) = (self.line_start(mark), self.line_end(mark));
+        let next = |end| self.next_line(end).map(|start| start..self.line_end(start));
+        let is_quote = |line: &Range<usize>| {
+            let text = &self.source[line.clone()];
+            is_empty_line(text) && text.contains('>')
+        };
+        while let Some(empty) = next(end).filter(is_quote) {
+            end = empty.end;
+        }
+        if line < mark {
+            // The marks before it are of something that stays.
+            return Some(Change { range: mark..end, ..Default::default() });
+        }
+        if !self.touches_above(mark) {
+            // The empty lines above it are enough.
+            while let Some(blank) = next(end).filter(|line| self.source[line.clone()].trim().is_empty()) {
+                if self.next_line(blank.end).is_none() {
+                    break;
+                }
+                end = blank.end;
+            }
+        }
+        Some(Change { range: line..self.next_line(end).unwrap_or(end), ..Default::default() })
+    }
+
     /// The first text of an alert goes out of it, to above it. If that is all, the alert goes too.
     fn leave_alert(&self, block: usize) -> Option<Change> {
         let title = block.checked_sub(1).filter(|title| matches!(self.blocks[*title].kind, Kind::AlertTitle(_)))?;
@@ -559,10 +638,7 @@ impl<'a> Page<'a> {
         let target = self.target(block)?;
         let raw = self.relead(target.raw(), block, &lead);
         let text = settle_start(&raw, &target.place().paragraph(quotes(&self.blocks[block]) - 1));
-        let line = self.line_start(self.blocks[title].src.start);
-        // An item can have its mark on this line.
-        let start = line + self.source[line..].find("[!")?;
-        let start = line + self.source[line..start].rfind('>')?;
+        let start = self.alert_mark(title)?;
         let is_in = |next: &Block| next.containers.get(..=depth) == self.blocks[block].containers.get(..=depth);
         let Some(next) =
             self.blocks.get(block + 1).filter(|next| is_in(next) && !matches!(next.kind, Kind::AlertTitle(_)))
@@ -646,7 +722,7 @@ impl<'a> Page<'a> {
     fn join_above(&self, block: usize) -> Option<Change> {
         let above = block.checked_sub(1)?;
         let start = self.target(block)?.all().start;
-        if let Some(rule) = self.without_rule(above) {
+        if let Some(rule) = self.without_rule(above).or_else(|| self.without_alert(above)) {
             let caret = (start + rule.text.len()).saturating_sub(rule.range.len());
             return Some(Change { select: caret..caret, ..rule });
         }
@@ -676,7 +752,7 @@ impl<'a> Page<'a> {
     pub fn delete_after(&self, block: usize) -> Option<Change> {
         let below = block + 1;
         let caret = self.target(block)?.all();
-        if let Some(rule) = self.without_rule(below) {
+        if let Some(rule) = self.without_rule(below).or_else(|| self.without_alert(below)) {
             return Some(Change { select: caret.end..caret.end, ..rule });
         }
         let next = self.target(below)?;
