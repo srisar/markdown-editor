@@ -7,6 +7,8 @@
 #define AppName "Markdown Editor"
 #define AppExe "markdown-editor.exe"
 #define FileType "MarkdownEditor.Document"
+#define TextType "MarkdownEditor.Text"
+#define Capabilities "Software\MarkdownEditor\Capabilities"
 
 [Setup]
 ; Never change this: it is how Windows recognises an older version to update.
@@ -44,13 +46,29 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
-; Offers the program under "Open with", without changing which program opens these files.
+; Offers the program under "Open with" and in Windows' default apps, without changing which program opens these
+; files. src/default_app.rs writes the same for a copy that isn't installed.
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "{#Capabilities}"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\MarkdownEditor"; Flags: uninsdeletekey
+Root: HKA; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
+Root: HKA; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Writes and shows markdown"
+Root: HKA; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#AppExe},0"
 Root: HKA; Subkey: "Software\Classes\{#FileType}"; ValueType: string; ValueData: "Markdown document"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#FileType}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "Markdown document"
+Root: HKA; Subkey: "Software\Classes\{#FileType}\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
 Root: HKA; Subkey: "Software\Classes\{#FileType}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"
 Root: HKA; Subkey: "Software\Classes\{#FileType}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\{#TextType}"; ValueType: string; ValueData: "Text document"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#TextType}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "Text document"
+Root: HKA; Subkey: "Software\Classes\{#TextType}\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\{#TextType}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"
+Root: HKA; Subkey: "Software\Classes\{#TextType}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".md"; ValueData: "{#FileType}"
 Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "{#FileType}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".markdown"; ValueData: "{#FileType}"
 Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "{#FileType}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".txt"; ValueData: "{#TextType}"
+Root: HKA; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: string; ValueName: "{#TextType}"; ValueData: ""; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

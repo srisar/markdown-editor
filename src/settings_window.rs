@@ -8,10 +8,11 @@ use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{HDC, InvalidateRect};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Result};
+use windows::core::{HSTRING, Result, w};
 
 use crate::dialog::{Content, Dialog, FIELD, Role};
 use crate::menu::Look;
+use crate::default_app;
 use crate::gloss::Gloss;
 use crate::picker::{self, List, Picked};
 
@@ -23,7 +24,7 @@ const ROW: i32 = 40;
 const LEFT: i32 = SIDE + PAD;
 const NAME: i32 = 130;
 
-const PAGES: [&str; 5] = ["Fonts", "Editor", "Markdown", "Code blocks", "Toolbar"];
+const PAGES: [&str; 6] = ["Fonts", "Editor", "Markdown", "Code blocks", "Toolbar", "Files"];
 /// Control numbers. `PAGE + index` for pages; `FONT + 2 * index` for fonts, plus 1 for their sizes.
 const PAGE: i32 = 20;
 const FONT: i32 = 30;
@@ -34,6 +35,7 @@ const NUMBER: i32 = 43;
 const CODE_INDENT: i32 = 44;
 const LANGUAGE: i32 = 45;
 const STYLE: i32 = 46;
+const DEFAULT_APP: i32 = 47;
 /// `CHECK + index` into `CHECKS`.
 const CHECK: i32 = 50;
 
@@ -84,6 +86,8 @@ struct SettingsWindow<'a> {
     page: Cell<usize>,
     /// What is written for each choice of a language.
     languages: Vec<String>,
+    /// Shows which program opens each kind of file.
+    openers: Vec<HWND>,
     controls: [Vec<HWND>; PAGES.len()],
 }
 
@@ -190,6 +194,23 @@ pub fn show(
     add_checks(MARKDOWN, below_lists, &mut markdown)?;
     add_checks(CODE, below_lists, &mut code)?;
     add_checks(TOOLBAR, PAD + ROW + 4, &mut toolbar)?;
+
+    let (mut files, mut openers) = (Vec::new(), Vec::new());
+    for (row, ending) in default_app::ENDINGS.iter().enumerate() {
+        let top = PAD + row as i32 * 32;
+        files.push(dialog.label(&format!("{ending} files"), LEFT, top, NAME)?);
+        openers.push(dialog.label("", LEFT + NAME, top, WIDTH - PAD - LEFT - NAME)?);
+    }
+    files.extend(&openers);
+    let below = PAD + 3 * 32 + 12;
+    let lines = [
+        "Only you can change this, in the settings of Windows.",
+        "Pick Markdown Editor there for each kind of file.",
+    ];
+    for (row, line) in lines.iter().enumerate() {
+        files.push(dialog.label(line, LEFT, below + row as i32 * 24, WIDTH - PAD - LEFT)?);
+    }
+    files.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, below + 64, 220)?);
     dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, HEIGHT - 14 - FIELD, 96)?;
 
     let window = SettingsWindow {
@@ -199,9 +220,11 @@ pub fn show(
         sizes,
         page: Cell::new(0),
         languages,
-        controls: [fonts, editor, markdown, code, toolbar],
+        openers,
+        controls: [fonts, editor, markdown, code, toolbar, files],
     };
     window.show_page(0);
+    window.show_openers();
     dialog.run(&window, first);
     Ok(())
 }
@@ -214,6 +237,15 @@ impl SettingsWindow<'_> {
                 unsafe {
                     let _ = ShowWindow(*control, if index == page { SW_SHOW } else { SW_HIDE });
                 }
+            }
+        }
+    }
+
+    fn show_openers(&self) {
+        for (ending, label) in default_app::ENDINGS.iter().zip(&self.openers) {
+            let name = default_app::current(ending).unwrap_or_else(|| "No program yet".into());
+            unsafe {
+                let _ = SetWindowTextW(*label, &HSTRING::from(name));
             }
         }
     }
@@ -272,6 +304,10 @@ impl Content for SettingsWindow<'_> {
         }
     }
 
+    fn activated(&self, _dialog: &Dialog) {
+        self.show_openers();
+    }
+
     fn default_button(&self) -> i32 {
         IDCANCEL.0
     }
@@ -288,6 +324,11 @@ impl Content for SettingsWindow<'_> {
                 unsafe {
                     let _ = InvalidateRect(Some(dialog.control(PAGE + page)), None, false);
                 }
+            }
+        } else if id == DEFAULT_APP {
+            if let Err(error) = default_app::choose(dialog.window()) {
+                let text = HSTRING::from(format!("Can't show the settings of Windows: {error}"));
+                unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Markdown Editor"), MB_ICONWARNING) };
             }
         } else if fonts.contains(&id) {
             let index = (id - FONT) as usize / 2;

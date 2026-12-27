@@ -4,6 +4,7 @@ mod app;
 mod canvas;
 mod clipboard;
 mod commands;
+mod default_app;
 mod dialog;
 mod files;
 mod find_bar;
