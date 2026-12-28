@@ -32,8 +32,10 @@ impl Family {
 
     fn of(folder: &str, is_admin: bool) -> Family {
         // FNV-1a, which stays the same in every version of the program.
-        let bytes = folder.bytes().chain([is_admin.into()]);
-        let hash = bytes.fold(0xCBF2_9CE4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01B3));
+        let mut hash = 0xCBF2_9CE4_8422_2325u64;
+        for byte in folder.bytes().chain([is_admin.into()]) {
+            hash = (hash ^ byte as u64).wrapping_mul(0x100_0000_01B3);
+        }
         // A property that is 0 looks like none.
         Family(hash as usize | 1)
     }
@@ -50,8 +52,8 @@ impl Family {
     pub fn lock(self, patience: u32) -> Option<Lock> {
         unsafe {
             let mutex = CreateMutexW(None, false, &HSTRING::from(format!("Local\\Stryk-{:x}", self.0))).ok()?;
-            let lock = Lock { mutex, is_mine: matches!(WaitForSingleObject(mutex, patience), WAIT_OBJECT_0 | WAIT_ABANDONED) };
-            lock.is_mine.then_some(lock)
+            let is_mine = matches!(WaitForSingleObject(mutex, patience), WAIT_OBJECT_0 | WAIT_ABANDONED);
+            Some(Lock { mutex, is_mine }).filter(|lock| lock.is_mine)
         }
     }
 

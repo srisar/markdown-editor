@@ -100,7 +100,7 @@ coming file explorer, and the window's own title bar keeps working as Windows ma
 
 - `core/src/tabs.rs`: how wide tabs are, how far the row is scrolled, which place a dragged one gets, which one is next
   after closing, and names with folders. No windows, so all of it has unit tests.
-- `src/tab_bar.rs`: paints the row with `Canvas`, and tells what is under the mouse.
+- `src/app/tab_bar.rs`: paints the row with `Canvas`, and tells what is under the mouse.
 - `src/app/tabs.rs`: the tabs. `App` keeps the state of the document in use where it is today. Going to another tab puts
   that state away into a `Tab`, together with the pointer to Scintilla's document, and takes out the other one.
 - `src/instance.rs`: hands files over to an open window. It runs first in `run`, before anything is loaded, so that a

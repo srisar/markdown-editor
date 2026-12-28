@@ -21,12 +21,13 @@ quickly and stays light. It works offline, and your documents never leave your c
 Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings and the files that open with it.
 
 <p align="center">
-  <img src="docs/images/editor-and-preview.png" width="820" alt="A document about the night sky: the markdown on the left, and on the right how it looks, with a tip, a table, a task list and coloured code">
+  <img src="docs/images/editor-and-preview.png" width="820" alt="Four files in tabs. The one in front is about the night sky: the markdown on the left, and on the right how it looks, with a tip, a table, a task list and coloured code">
 </p>
 
 ## Features
 
 - **Type in the preview:** click in the text and write, as in a word processor. Tables, lists, quotes and code blocks can be changed there too, and the markdown stays tidy.
+- **Tabs:** keep many files open in one window. A double click in Windows opens a file there too, and if you like, Stryk starts with the files from last time.
 - **Three views:** editor, preview, or both side by side, which scroll together.
 - **Everything has a button:** headings, lists, tables, links, pictures, notes and tips, code blocks and footnotes. And a shortcut, if you prefer the keyboard.
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
@@ -78,6 +79,7 @@ Press **F1** in the program for the [whole guide](assets/help.md). These shortcu
 | Open a menu with everything to insert | Alt+I |
 | Find, or find and replace | Ctrl+F, Ctrl+H |
 | Show the editor, both, or the preview | Ctrl+Shift+1, 2 or 3 |
+| Go to the next tab, or close one | Ctrl+Tab, Ctrl+W |
 
 Markdown that you type in the preview works as well: `# `, `- `, `1. `, `> ` or three backticks at the start of a
 paragraph.

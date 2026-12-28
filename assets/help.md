@@ -26,6 +26,22 @@ them more room.
 
 To open files with a double click, go to **File > Settings > Files** and press the button there.
 
+## Tabs
+
+With more than one file open, each has a tab above the text. A dot in front of the name means that it isn't saved.
+
+| To | Press |
+| --- | --- |
+| Go to the next or previous tab | Ctrl+Tab, Ctrl+Shift+Tab |
+| Close a tab | Ctrl+W, or click it with the middle mouse button |
+| Change the order | Drag a tab with the mouse |
+| Close the others, copy the path or show the folder | Right click on a tab |
+
+Files that you open in Windows get a tab in the window you used last. **File > New window** opens another one.
+If there are more tabs than fit, turn the mouse wheel over them, or click the arrow at the end for a list.
+
+**File > Settings > Files** has a setting to open the files from last time when Stryk starts.
+
 ## The minimap
 
 Without a preview beside it, the text has a small picture of itself at its right edge, in place of the scroll bar. The box
