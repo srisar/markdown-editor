@@ -10,7 +10,7 @@ use mdcore::blocks::{self, List};
 use mdcore::edit::{self, Enter};
 use mdcore::emoji;
 use mdcore::insert;
-use mdcore::links::{Target, classify};
+use mdcore::links::{Target, classify, is_markdown};
 use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
 use mdcore::settings::{Font, Settings, Theme as ThemeChoice, ToolbarStyle, View};
@@ -36,6 +36,7 @@ use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
 mod code_editing;
 mod finding;
+mod plain_text;
 mod preview_editing;
 mod table_editing;
 
@@ -109,6 +110,8 @@ pub struct App {
     config: Option<PathBuf>,
     path: RefCell<Option<PathBuf>>,
     encoding: Cell<Encoding>,
+    /// Whether another encoding was chosen since the file was saved.
+    is_recoded: Cell<bool>,
     stamp: Cell<Option<Stamp>>,
     theme: Cell<&'static Theme>,
     /// The default font for code in the preview.
@@ -119,7 +122,9 @@ pub struct App {
     table_size: Cell<(usize, usize)>,
     /// A short message shown in the status bar until the next key press.
     notice: RefCell<String>,
-    status: RefCell<String>,
+    status: RefCell<Vec<plain_text::Part>>,
+    /// The part of the status bar under the mouse, by its command.
+    status_hot: Cell<Option<u16>>,
     dragging_splitter: Cell<bool>,
     /// The toolbar button whose menu is open.
     open_menu: Cell<Option<u16>>,
@@ -141,8 +146,9 @@ pub struct App {
     editor_painted: Cell<Option<f64>>,
 }
 
-/// The text to parse, and the place from `open_place` that is shown as what it is about to be.
-type Job = (String, Syntax, Option<usize>);
+/// The text to parse, and the place from `open_place` that is shown as what it is about to be. Plain text has no
+/// syntax: its words are only counted.
+type Job = (String, Option<Syntax>, Option<usize>);
 
 /// Parses on its own thread, so typing never waits for a large document.
 fn start_parser(hwnd: HWND, jobs: Receiver<Job>) {
@@ -150,7 +156,10 @@ fn start_parser(hwnd: HWND, jobs: Receiver<Job>) {
     std::thread::spawn(move || {
         let mut current = Arc::new(Document::default());
         for (text, syntax, open) in jobs {
-            let doc = Arc::new(parse_open(&text, syntax, open));
+            let doc = Arc::new(match syntax {
+                Some(syntax) => parse_open(&text, syntax, open),
+                None => Document { words: text.split_whitespace().count(), ..Default::default() },
+            });
             let (prefix, suffix) = unchanged(&current.blocks, &doc.blocks);
             current = doc.clone();
             let parsed = Box::into_raw(Box::new(Parsed { doc, prefix, suffix }));
@@ -215,6 +224,7 @@ pub fn run() -> Result<()> {
             undo: false,
             redo: false,
             second: settings.toolbar,
+            plain: false,
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
             find: Shown::Closed,
@@ -237,6 +247,8 @@ pub fn run() -> Result<()> {
             table_size: Cell::new(table_grid::USUAL),
             notice: RefCell::default(),
             status: RefCell::default(),
+            status_hot: Cell::new(None),
+            is_recoded: Cell::new(false),
             dragging_splitter: Cell::new(false),
             open_menu: Cell::new(None),
             guide: Cell::new(None),
@@ -346,7 +358,7 @@ impl App {
     }
 
     fn view(&self) -> View {
-        self.settings.borrow().view
+        if self.is_plain() { View::Editor } else { self.settings.borrow().view }
     }
 
     fn client(&self) -> RECT {
@@ -455,6 +467,9 @@ impl App {
             (settings.indent, settings.typewriter)
         };
         self.sci.send(SCI_SETTABWIDTH, indent as usize, 0);
+        let spaces = self.settings.borrow().spaces as usize;
+        self.sci.send(SCI_SETVIEWWS, spaces, 0);
+        self.sci.send(SCI_SETVIEWEOL, spaces, 0);
         let policy = if typewriter { CARET_STRICT | CARET_EVEN } else { CARET_EVEN };
         self.sci.send(SCI_SETYCARETPOLICY, policy as usize, 0);
         // The last line can only be in the middle if there may be nothing below it.
@@ -632,7 +647,8 @@ impl App {
             in_code: self.in_code(),
             undo: can(SCI_CANUNDO),
             redo: can(SCI_CANREDO),
-            second: self.settings.borrow().toolbar,
+            second: self.settings.borrow().toolbar && !self.is_plain(),
+            plain: self.is_plain(),
             style: self.settings.borrow().toolbar_style,
             coloured: self.settings.borrow().coloured_icons,
             find: self.find.shown.get(),
@@ -652,21 +668,7 @@ impl App {
         // Only the start of the line matters, and lines can be very long.
         let heading = insert::heading_level(&self.sci.text_in(start.start..start.end.min(start.start + 7)));
         self.update_toolbar(heading);
-        let line = line + 1;
-        let column = self.sci.send(SCI_GETCOLUMN, caret, 0) + 1;
-        let encoding = match self.encoding.get() {
-            Encoding::Utf8 => "UTF-8",
-            Encoding::Utf8Bom => "UTF-8 with BOM",
-            Encoding::Utf16Le => "UTF-16 LE",
-            Encoding::Utf16Be => "UTF-16 BE",
-            Encoding::Windows1252 => "Windows-1252",
-        };
-        let eol = ["CRLF", "CR", "LF"][self.sci.send(SCI_GETEOLMODE, 0, 0) as usize % 3];
-        let words = self.words.get();
-        let plural = if words == 1 { "" } else { "s" };
-        let zoom = (self.zoom_factor() * 100.0) as i32;
-        let status =
-            format!("Ln {line}, Col {column}     {words} word{plural}     {zoom}%     {eol}     {encoding}");
+        let status = self.status_parts();
         if *self.status.borrow() != status {
             *self.status.borrow_mut() = status;
             self.redraw_status();
@@ -716,7 +718,7 @@ impl App {
             };
             let pad = self.scale(12);
             let line = area(pad, status + pixel, client.right - pad, client.bottom);
-            write(&self.status.borrow(), line, theme.muted, fonts_text, DT_RIGHT);
+            self.draw_status(dc, |text, area, colour, align| write(text, area, colour, fonts_text, align));
             write(&self.notice.borrow(), line, theme.text, fonts_text, DT_LEFT);
 
             let _ = BitBlt(screen, 0, 0, client.right, client.bottom, Some(dc), 0, 0, SRCCOPY);
@@ -737,7 +739,8 @@ impl App {
         self.parsing.set(true);
         self.stale.set(false);
         let open = self.open_line();
-        let _ = self.parser.send((self.sci.with_text(str::to_string), self.settings.borrow().syntax, open));
+        let syntax = (!self.is_plain()).then(|| self.settings.borrow().syntax);
+        let _ = self.parser.send((self.sci.with_text(str::to_string), syntax, open));
     }
 
     fn parsed(&self, parsed: Parsed) {
@@ -804,7 +807,7 @@ impl App {
     // ---- Files
 
     fn modified(&self) -> bool {
-        self.sci.send(SCI_GETMODIFY, 0, 0) != 0
+        self.is_recoded.get() || self.sci.send(SCI_GETMODIFY, 0, 0) != 0
     }
 
     fn ask(&self, text: &str, buttons: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
@@ -849,10 +852,14 @@ impl App {
             let _ = unsafe { RemovePropW(self.hwnd, GUIDE_MARK) };
         }
         self.leave_preview();
+        // A new document is of the kind that was there before.
+        let plain = path.map_or(self.is_plain(), |path| !is_markdown(path));
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.sci.load(content);
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
+        self.set_plain(plain);
         self.encoding.set(encoding);
+        self.is_recoded.set(false);
         self.stamp.set(path.and_then(files::stamp));
         *self.path.borrow_mut() = path.map(Path::to_path_buf);
         self.viewer_leads.set(false);
@@ -891,7 +898,8 @@ impl App {
         if !self.write(&path) {
             return false;
         }
-        *self.path.borrow_mut() = Some(path.clone());
+        let before = self.path.replace(Some(path.clone()));
+        self.follow_name(before.as_deref(), &path);
         // Pictures are found relative to the file.
         self.viewer.reset(path.parent().map(Path::to_path_buf));
         self.sync_viewer();
@@ -908,6 +916,7 @@ impl App {
             return false;
         }
         self.encoding.set(encoding);
+        self.is_recoded.set(false);
         self.stamp.set(files::stamp(path));
         self.sci.send(SCI_SETSAVEPOINT, 0, 0);
         self.update_title();
@@ -944,13 +953,18 @@ impl App {
         if save {
             let suggested = match &*self.path.borrow() {
                 Some(path) => path.to_string_lossy().into_owned(),
+                None if self.is_plain() => "Untitled.txt".into(),
                 None => "Untitled.md".into(),
             };
             for (slot, unit) in buffer.iter_mut().zip(suggested.encode_utf16().take(32000)) {
                 *slot = unit;
             }
         }
-        let filter = w!("Markdown and text\0*.md;*.markdown;*.mdown;*.mkd;*.txt\0All files\0*.*\0");
+        let filter = match (save, self.is_plain()) {
+            (false, _) => w!("Markdown and text\0*.md;*.markdown;*.mdown;*.mkd;*.txt\0All files\0*.*\0"),
+            (true, false) => w!("Markdown\0*.md;*.markdown;*.mdown;*.mkd\0Text\0*.txt\0All files\0*.*\0"),
+            (true, true) => w!("Text\0*.txt\0Markdown\0*.md;*.markdown;*.mdown;*.mkd\0All files\0*.*\0"),
+        };
         self.file_dialog(filter, save, &mut buffer)
     }
 
@@ -970,7 +984,11 @@ impl App {
             lpstrFilter: filter,
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
-            lpstrDefExt: if save { w!("md") } else { PCWSTR::null() },
+            lpstrDefExt: match (save, self.is_plain()) {
+                (false, _) => PCWSTR::null(),
+                (true, false) => w!("md"),
+                (true, true) => w!("txt"),
+            },
             Flags: flags | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
             ..Default::default()
         };
@@ -990,6 +1008,8 @@ impl App {
             if path.is_file() && self.may_discard() {
                 self.load(path);
             }
+        } else if self.is_plain() {
+            self.notify("Pictures can only go into markdown");
         } else if self.in_code() || (self.view() == View::Preview && !self.in_preview()) {
             self.notify("Click where the picture should go, then drop it again");
         } else if !pictures.is_empty()
@@ -1064,7 +1084,8 @@ impl App {
         }
         let selection = self.sci.selection();
         let line = self.sci.line_at(selection.start);
-        if key == VK_TAB && !down(VK_CONTROL) && !down(VK_MENU) && self.state_before(line).in_code() {
+        let is_plain = self.is_plain();
+        if key == VK_TAB && !is_plain && !down(VK_CONTROL) && !down(VK_MENU) && self.state_before(line).in_code() {
             self.indent_code(down(VK_SHIFT));
             return true;
         }
@@ -1085,6 +1106,14 @@ impl App {
             VK_BACK if pairs::erases_pair(&before, &after, self.pairs(line)) => {
                 self.change(caret - 1..caret + 1, "", caret - 1..caret - 1);
             }
+            VK_RETURN if is_plain => {
+                // The next line starts below the text of this one.
+                let indent = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
+                let inserted = format!("{}{indent}", self.eol());
+                self.change(caret..caret, &inserted, caret + inserted.len()..caret + inserted.len());
+                self.sci.send(SCI_SCROLLCARET, 0, 0);
+            }
+            _ if is_plain => return false,
             VK_RETURN if !down(VK_SHIFT) => match edit::enter(&before, &after) {
                 Enter::Plain => return false,
                 Enter::Continue(prefix) => {
@@ -1183,12 +1212,12 @@ impl App {
         let settings = self.settings.borrow();
         pairs::On {
             brackets: settings.close_brackets,
-            marks: settings.close_marks && !self.is_special(line),
+            marks: settings.close_marks && !self.is_plain() && !self.is_special(line),
         }
     }
 
     fn suggests_emoji(&self, line: usize) -> bool {
-        self.settings.borrow().emoji && !self.is_special(line)
+        self.settings.borrow().emoji && !self.is_plain() && !self.is_special(line)
     }
 
     /// Lists the emoji whose names start with what is before the caret.
@@ -1439,6 +1468,9 @@ impl App {
     /// Pastes copied picture files or a screenshot. Returns false if there are none, so
     /// that text is pasted as usual.
     fn paste_files_or_picture(&self) -> bool {
+        if self.is_plain() {
+            return false;
+        }
         match clipboard::read(self.hwnd) {
             Some(Content::Files(mut paths)) => {
                 paths.retain(|path| insert::is_picture(path));
@@ -1598,6 +1630,9 @@ impl App {
             menu.item(cmd::CODE_LANGUAGE, "Language…", true, false);
             menu.item(cmd::CODE_COPY, "Copy all of the code", true, false);
             menu.item(cmd::CODE_BLOCK, "Turn into text\tCtrl+Shift+E", true, false);
+        } else if self.is_plain() {
+            menu.separator();
+            self.add_text_tools(&mut menu, true)?;
         } else if !in_viewer || self.in_preview() {
             menu.separator();
             self.add_blocks(&mut menu, true)?;
@@ -1696,16 +1731,18 @@ impl App {
                 menu.item(cmd::DUPLICATE, "Duplicate\tCtrl+D", lines, false);
                 menu.item(cmd::MOVE_UP, "Move line up\tAlt+Up", lines, false);
                 menu.item(cmd::MOVE_DOWN, "Move line down\tAlt+Down", lines, false);
+                self.add_text_tools(&mut menu, lines)?;
                 let mut endings = Menu::new()?;
-                let mode = self.sci.send(SCI_GETEOLMODE, 0, 0) as u32;
-                endings.item(cmd::EOL_CRLF, "Windows (CRLF)", true, mode == SC_EOL_CRLF);
-                endings.item(cmd::EOL_LF, "Linux and macOS (LF)", true, mode == SC_EOL_LF);
+                self.add_line_endings(&mut endings);
                 menu.submenu(icons::LINE_ENDS, "Line endings", endings, self.view() != View::Preview);
                 menu.separator();
                 menu.item(cmd::FIND, "Find…\tCtrl+F", true, false);
                 menu.item(cmd::FIND_NEXT, "Find next\tF3", true, false);
                 menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
+                menu.item(cmd::GO_TO, "Go to line…\tCtrl+G", self.view() != View::Preview, false);
+                menu.separator();
+                menu.item(cmd::DATE, "Date and time\tF5", editing, false);
             }
             cmd::INSERT_MENU => {
                 self.add_blocks(&mut menu, paragraphs)?;
@@ -1726,14 +1763,17 @@ impl App {
             }
             _ => {
                 let settings = self.settings.borrow().clone();
-                let view = settings.view;
-                menu.item(cmd::VIEW_EDITOR, "Editor only\tCtrl+Shift+1", true, view == View::Editor);
-                menu.item(cmd::VIEW_SPLIT, "Editor and preview\tCtrl+Shift+2", true, view == View::Split);
-                menu.item(cmd::VIEW_PREVIEW, "Preview only\tCtrl+Shift+3", true, view == View::Preview);
+                let (view, has_views) = (self.view(), !self.is_plain());
+                self.add_modes(&mut menu);
                 menu.separator();
-                menu.item(cmd::TOOLBAR, "Formatting toolbar", true, settings.toolbar);
+                menu.item(cmd::VIEW_EDITOR, "Editor only\tCtrl+Shift+1", has_views, view == View::Editor);
+                menu.item(cmd::VIEW_SPLIT, "Editor and preview\tCtrl+Shift+2", has_views, view == View::Split);
+                menu.item(cmd::VIEW_PREVIEW, "Preview only\tCtrl+Shift+3", has_views, view == View::Preview);
+                menu.separator();
+                menu.item(cmd::TOOLBAR, "Formatting toolbar", has_views, settings.toolbar && has_views);
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
+                menu.item(cmd::SPACES, "Spaces and line ends", true, settings.spaces);
                 menu.separator();
                 menu.item(cmd::ZOOM_IN, "Zoom in\tCtrl++", true, false);
                 menu.item(cmd::ZOOM_OUT, "Zoom out\tCtrl+-", true, false);
@@ -1798,13 +1838,16 @@ impl App {
         if self.shows_guide() && (cmd::writes(command) || command == cmd::SETTINGS) {
             return;
         }
+        if self.is_plain() && cmd::formats(command) {
+            return;
+        }
         if command == cmd::TABLE_SIZE {
             if self.can_type() {
                 self.ask_table_size();
             }
             return;
         }
-        if self.field_command(command) || self.preview_command(command) {
+        if self.field_command(command) || self.preview_command(command) || self.text_command(command) {
             return;
         }
         match command {
@@ -1846,13 +1889,13 @@ impl App {
             cmd::VIEW_EDITOR => self.set_view(View::Editor),
             cmd::VIEW_SPLIT => self.set_view(View::Split),
             cmd::VIEW_PREVIEW => self.set_view(View::Preview),
-            cmd::WRAP | cmd::LINE_NUMBERS => {
+            cmd::WRAP | cmd::LINE_NUMBERS | cmd::SPACES => {
                 {
                     let mut settings = self.settings.borrow_mut();
-                    if command == cmd::WRAP {
-                        settings.wrap = !settings.wrap;
-                    } else {
-                        settings.line_numbers = !settings.line_numbers;
+                    match command {
+                        cmd::WRAP => settings.wrap = !settings.wrap,
+                        cmd::SPACES => settings.spaces = !settings.spaces,
+                        _ => settings.line_numbers = !settings.line_numbers,
                     }
                 }
                 self.apply_editor_options();
@@ -2089,6 +2132,7 @@ impl App {
                     self.arrange();
                 } else {
                     self.set_hot(self.toolbar.button_at(x, y));
+                    self.set_status_hot(self.status_at(x, y));
                     let mut track = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -2100,7 +2144,10 @@ impl App {
                     }
                 }
             }
-            WM_MOUSELEAVE => self.set_hot(None),
+            WM_MOUSELEAVE => {
+                self.set_hot(None);
+                self.set_status_hot(None);
+            }
             WM_LBUTTONDOWN => {
                 let (x, y) = point();
                 if self.on_splitter(x, y) {
@@ -2110,6 +2157,8 @@ impl App {
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
                     self.command(if closes { cmd::FIND_CLOSE } else { command });
+                } else if let Some(command) = self.status_at(x, y) {
+                    self.command(command);
                 }
             }
             WM_LBUTTONUP => {

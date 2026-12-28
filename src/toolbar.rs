@@ -133,6 +133,8 @@ pub struct State {
     pub redo: bool,
     /// Whether the second row is shown.
     pub second: bool,
+    /// Whether the document is plain text, which has no other views.
+    pub plain: bool,
     pub style: ToolbarStyle,
     /// Whether icons have colours.
     pub coloured: bool,
@@ -248,6 +250,9 @@ fn window_buttons(state: &State) -> Vec<Group> {
 
 /// The right side of the first row.
 fn view_buttons(state: &State) -> Vec<Button> {
+    if state.plain {
+        return Vec::new();
+    }
     let view = |command, icon, name, keys, view| Button {
         active: state.view == view,
         group: "View",
@@ -780,6 +785,7 @@ mod tests {
             undo: false,
             redo: false,
             second: true,
+            plain: false,
             style: ToolbarStyle::Glossy,
             coloured: true,
             find: Shown::Replace,

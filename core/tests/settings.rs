@@ -29,6 +29,7 @@ fn settings_round_trip() {
         code_numbers: true,
         code_wrap: false,
         toolbar: false,
+        spaces: true,
         toolbar_style: ToolbarStyle::Groups,
         coloured_icons: false,
         code_indent: 2,

@@ -10,6 +10,7 @@ mod dialog;
 mod files;
 mod find_bar;
 mod gloss;
+mod go_to;
 mod icons;
 mod images;
 mod link_box;

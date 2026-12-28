@@ -13,6 +13,12 @@ pub enum Target {
     Blocked,
 }
 
+/// Whether a file is markdown, going by its name.
+pub fn is_markdown(path: &Path) -> bool {
+    let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    matches!(extension.as_str(), "md" | "markdown" | "mdown" | "mkd")
+}
+
 pub fn classify(base: Option<&Path>, href: &str) -> Target {
     if let Some(anchor) = href.strip_prefix('#') {
         return Target::Anchor(percent_decode(anchor));
@@ -23,8 +29,7 @@ pub fn classify(base: Option<&Path>, href: &str) -> Target {
     }
     let path = href.split('#').next().and_then(|path| local_path(base, path));
     let is_document = |path: &PathBuf| {
-        let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-        matches!(extension.as_str(), "md" | "markdown" | "mdown" | "mkd" | "txt")
+        is_markdown(path) || path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("txt"))
     };
     path.filter(is_document).map_or(Target::Blocked, Target::Document)
 }

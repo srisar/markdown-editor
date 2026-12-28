@@ -46,6 +46,8 @@ pub struct Settings {
     pub theme: Theme,
     pub wrap: bool,
     pub line_numbers: bool,
+    /// Whether spaces, tabs and line ends can be seen.
+    pub spaces: bool,
     /// Whether the toolbar has its second row.
     pub toolbar: bool,
     pub toolbar_style: ToolbarStyle,
@@ -96,6 +98,7 @@ impl Default for Settings {
             theme: Theme::System,
             wrap: true,
             line_numbers: false,
+            spaces: false,
             toolbar: true,
             toolbar_style: ToolbarStyle::Glossy,
             coloured_icons: true,
@@ -138,6 +141,7 @@ impl Settings {
                 ("theme", "dark") => s.theme = Theme::Dark,
                 ("wrap", _) => read_bool(value, &mut s.wrap),
                 ("line_numbers", _) => read_bool(value, &mut s.line_numbers),
+                ("spaces", _) => read_bool(value, &mut s.spaces),
                 ("toolbar", _) => read_bool(value, &mut s.toolbar),
                 ("toolbar_style", "groups") => s.toolbar_style = ToolbarStyle::Groups,
                 ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
@@ -233,6 +237,7 @@ impl Settings {
             ("code_numbers", self.code_numbers),
             ("code_wrap", self.code_wrap),
             ("toolbar", self.toolbar),
+            ("spaces", self.spaces),
             ("coloured_icons", self.coloured_icons),
         ] {
             out += &format!("{key}={}\n", on as u8);

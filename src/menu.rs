@@ -250,6 +250,15 @@ impl Menu {
 
     /// Shows the menu and returns the chosen command, if any.
     pub fn show(&mut self, owner: HWND, x: i32, y: i32, look: &Look) -> Option<u16> {
+        self.track(owner, x, y, look, TPM_TOPALIGN)
+    }
+
+    /// The same, but the place is that of the bottom left corner.
+    pub fn show_above(&mut self, owner: HWND, x: i32, y: i32, look: &Look) -> Option<u16> {
+        self.track(owner, x, y, look, TPM_BOTTOMALIGN)
+    }
+
+    fn track(&mut self, owner: HWND, x: i32, y: i32, look: &Look, align: TRACK_POPUP_MENU_FLAGS) -> Option<u16> {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| unsafe { drop_old_shadow() });
         self.finish();
@@ -263,7 +272,7 @@ impl Menu {
                 ..Default::default()
             };
             let _ = SetMenuInfo(self.handle, &info);
-            let chosen = TrackPopupMenu(self.handle, TPM_RETURNCMD | TPM_NOANIMATION, x, y, None, owner, None);
+            let chosen = TrackPopupMenu(self.handle, TPM_RETURNCMD | TPM_NOANIMATION | align, x, y, None, owner, None);
             let _ = DeleteObject(background.into());
             (chosen.0 != 0).then_some(chosen.0 as u16)
         }

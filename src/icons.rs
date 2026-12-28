@@ -97,6 +97,20 @@ icons! {
     COLUMN_DELETE = "\u{FAF4}";
     TIDY = "\u{EBCB}";
     LANGUAGE = "\u{EBBE}";
+    GO_TO = "\u{EA7D}";
+    TEXT_TOOLS = "\u{EEA5}";
+    UPPER = "\u{EEA4}";
+    LOWER = "\u{EEA2}";
+    SORT = "\u{EF18}";
+    SORT_BACK = "\u{EF1A}";
+    UNIQUE = "\u{F0D8}";
+    NO_EMPTY = "\u{ED56}";
+    TRIM = "\u{EBE5}";
+    DATE = "\u{EE21}";
+    SPACES = "\u{F5F6}";
+    MARKDOWN = "\u{EC41}";
+    PLAIN = "\u{EAA2}";
+    PRINT = "\u{EB0E}";
 }
 
 /// The icon of a command in a menu.
@@ -164,6 +178,18 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::COLUMN_DELETE => COLUMN_DELETE,
         cmd::TABLE_TIDY => TIDY,
         cmd::CODE_LANGUAGE => LANGUAGE,
+        cmd::GO_TO => GO_TO,
+        cmd::UPPER => UPPER,
+        cmd::LOWER => LOWER,
+        cmd::SORT => SORT,
+        cmd::SORT_BACK => SORT_BACK,
+        cmd::UNIQUE => UNIQUE,
+        cmd::NO_EMPTY => NO_EMPTY,
+        cmd::TRIM => TRIM,
+        cmd::DATE => DATE,
+        cmd::SPACES => SPACES,
+        cmd::MARKDOWN => MARKDOWN,
+        cmd::PLAIN => PLAIN,
         // In the order of the kinds of alerts.
         cmd::ALERT.. if command < cmd::ALERT + 5 => {
             [NOTE, TIP, IMPORTANT, WARNING, CAUTION][(command - cmd::ALERT) as usize]
@@ -177,12 +203,15 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
     let [on_light, on_dark] = match icon {
         OPEN | ALERT | PASTE | LIGHT | GLOSSY | WARNING => [0xA86A00, 0xF2C14E],
         SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
+        GO_TO | SORT | SORT_BACK => [0x0B6E63, 0x5CCFB4],
+        TEXT_TOOLS | UPPER | LOWER | MARKDOWN | PRINT => [0x0A55B8, 0x6CAEFF],
+        DATE => [0x1C7430, 0x7FD08A],
         FIND | REPLACE | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
         ROW_ABOVE | ROW_BELOW | COLUMN_BEFORE | COLUMN_AFTER => [0x0B6E63, 0x5CCFB4],
         UPDATES | BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],
         HELP | QUOTE | CODE_BLOCK | FOOTNOTE | DARK | COLOURS | IMPORTANT => [0x6A37C2, 0xC3A2FF],
         EDITOR => [0xB3421B, 0xFF9D7A],
-        DELETE | EXIT | CAUTION | ROW_DELETE | COLUMN_DELETE => [0xB3261E, 0xFF8A80],
+        UNIQUE | NO_EMPTY | TRIM | DELETE | EXIT | CAUTION | ROW_DELETE | COLUMN_DELETE => [0xB3261E, 0xFF8A80],
         _ => return None,
     };
     Some(if dark { on_dark } else { on_light })
