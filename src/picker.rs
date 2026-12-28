@@ -43,6 +43,8 @@ pub struct List {
     pub names: Vec<String>,
     /// The font to show each name in, for a list of fonts.
     pub fonts: Vec<String>,
+    /// Written beside each name, in its font.
+    pub sample: &'static str,
     /// What to look for in the search instead of the names, if there is something else.
     pub words: Vec<String>,
     /// Whether something else can be typed.
@@ -358,7 +360,7 @@ impl Picker<'_> {
             text: if selected && glossy { 0xFFFFFF } else { theme.text },
         };
         // Nothing useful can be done if a row can't be drawn; the others still can.
-        let _ = self.drawing.row(item, &self.name(index), self.names.fonts.get(index), row);
+        let _ = self.drawing.row(item, &self.name(index), self.names.fonts.get(index), self.names.sample, row);
     }
 }
 
@@ -431,23 +433,36 @@ impl Drawing {
     }
 
     /// Writes a name, in its own font if it is one of those.
-    fn row(&self, item: &DRAWITEMSTRUCT, name: &str, font: Option<&String>, row: Row) -> Result<()> {
-        let own = font.map(HSTRING::from).filter(|font| self.can_write(font, name).unwrap_or(false));
+    fn row(&self, item: &DRAWITEMSTRUCT, name: &str, font: Option<&String>, sample: &str, row: Row) -> Result<()> {
+        let writes = |text: &str| font.map(HSTRING::from).filter(|font| self.can_write(font, text).unwrap_or(false));
+        let own = writes(name);
         let (family, size) = own.as_ref().map_or((&self.plain.0, self.plain.1), |own| (own, SAMPLE));
         unsafe {
-            let format = self.dwrite.CreateTextFormat(
-                family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                size, w!(""),
-            )?;
-            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            // The same line for every font, because some claim far too much room above or below.
-            format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, ROW as f32, ROW as f32 * 0.66)?;
+            let format = |family: &HSTRING, size: f32| -> Result<IDWriteTextFormat> {
+                let format = self.dwrite.CreateTextFormat(
+                    family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                    size, w!(""),
+                )?;
+                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                // The same line for every font, because some claim far too much room above or below.
+                format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, ROW as f32, ROW as f32 * 0.66)?;
+                Ok(format)
+            };
+            let name_format = format(family, size)?;
+            let sample_format = match writes(sample) {
+                Some(font) if !sample.is_empty() => {
+                    let format = format(&font, SAMPLE)?;
+                    format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+                    Some(format)
+                }
+                _ => None,
+            };
             let units: Vec<u16> = name.encode_utf16().collect();
             let target = &self.target;
             target.BindDC(item.hDC, &item.rcItem)?;
             let brush = target.CreateSolidColorBrush(&colour(row.text), None)?;
             let size = target.GetSize();
-            let area = D2D_RECT_F { left: PAD as f32, top: 0.0, right: size.width - 6.0, bottom: size.height };
+            let area = D2D_RECT_F { left: PAD as f32, top: 0.0, right: size.width - PAD as f32, bottom: size.height };
             let options = D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
             let bar = if row.is_raised { Some(self.bar(size)?) } else { None };
             target.BeginDraw();
@@ -460,7 +475,11 @@ impl Drawing {
                 target.FillRoundedRectangle(&bar, shades);
                 target.DrawRoundedRectangle(&bar, border, 1.0, None);
             }
-            target.DrawText(&units, &format, &area, &brush, options, DWRITE_MEASURING_MODE_NATURAL);
+            target.DrawText(&units, &name_format, &area, &brush, options, DWRITE_MEASURING_MODE_NATURAL);
+            if let Some(format) = sample_format {
+                let units: Vec<u16> = sample.encode_utf16().collect();
+                target.DrawText(&units, &format, &area, &brush, options, DWRITE_MEASURING_MODE_NATURAL);
+            }
             target.EndDraw(None, None)
         }
     }

@@ -20,6 +20,7 @@ mod picker;
 mod printing;
 mod sci;
 mod sci_consts;
+mod script_fonts;
 mod settings_window;
 mod table_grid;
 mod theme;

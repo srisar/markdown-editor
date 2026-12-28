@@ -1,13 +1,17 @@
 # Vendored code
 
-`scintilla/` is Scintilla 5.7.0, with one change, from https://www.scintilla.org/scintilla570.zip
+`scintilla/` is Scintilla 5.7.0, with two changes, from https://www.scintilla.org/scintilla570.zip
 (SHA-256 `3c295e5d84694b35e5cb7094b78fad617fcc0287390935e381ec2b66d09bb32e`).
 Only `src`, `include`, `win32`, the licence and the version file are kept.
 
-The change: in `win32/ScintillaWin.cxx`, `D2D1_RENDER_TARGET_TYPE_DEFAULT` is replaced by
+The first change: in `win32/ScintillaWin.cxx`, `D2D1_RENDER_TARGET_TYPE_DEFAULT` is replaced by
 `D2D1_RENDER_TARGET_TYPE_SOFTWARE` (three places). Loading the graphics driver took about
-200 ms at start-up and 50 MB of memory, and did not make drawing text faster. Make the same
-change after updating Scintilla.
+200 ms at start-up and 50 MB of memory, and did not make drawing text faster.
+
+The second: `Scintilla_SetLayoutHook` in `win32/SurfaceD2D.cxx`, which `LayoutCreate` calls for every piece
+of text that is measured or drawn. `src/script_fonts.rs` uses it for the fonts of other languages.
+
+Make the same changes after updating Scintilla.
 
 `tabler/icons.ttf` has the icons that `src/icons.rs` names, from Tabler Icons 3.62.0 (MIT):
 https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.62.0/dist/fonts/tabler-icons.ttf

@@ -1723,12 +1723,23 @@ StrokeStyle StrokeStyleCreate(const D2D1_STROKE_STYLE_PROPERTIES &strokeStylePro
 	return strokeStyle;
 }
 
+// Not in the original: lets the application change each text layout, for example its fonts.
+using LayoutHook = void (*)(void *layout, const wchar_t *text, UINT32 length);
+static LayoutHook layoutHook = nullptr;
+
+extern "C" void Scintilla_SetLayoutHook(LayoutHook hook) {
+	layoutHook = hook;
+}
+
 TextLayout LayoutCreate(std::wstring_view wsv, IDWriteTextFormat *pTextFormat, FLOAT maxWidth, FLOAT maxHeight) noexcept {
 	TextLayout layout;
 	const HRESULT hr = pIDWriteFactory->CreateTextLayout(wsv.data(), static_cast<UINT32>(wsv.length()),
 		pTextFormat, maxWidth, maxHeight, layout.GetAddressOf());
 	if (FAILED(hr)) {
 		return {};
+	}
+	if (layoutHook) {
+		layoutHook(layout.Get(), wsv.data(), static_cast<UINT32>(wsv.length()));
 	}
 	return layout;
 }

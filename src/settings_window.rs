@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 
 use mdcore::blocks::ListStyle;
 use mdcore::code::LANGUAGES;
+use mdcore::scripts::{self, SCRIPTS};
 use mdcore::settings::{Font, Settings, ToolbarStyle};
 use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -15,6 +16,7 @@ use crate::menu::Look;
 use crate::default_app;
 use crate::gloss::Gloss;
 use crate::picker::{self, List, Picked};
+use crate::viewer;
 
 const WIDTH: i32 = 610;
 const HEIGHT: i32 = 360;
@@ -36,8 +38,13 @@ const CODE_INDENT: i32 = 44;
 const LANGUAGE: i32 = 45;
 const STYLE: i32 = 46;
 const DEFAULT_APP: i32 = 47;
+const SCRIPT: i32 = 48;
+const SCRIPT_FONT: i32 = 49;
 /// `CHECK + index` into `CHECKS`.
 const CHECK: i32 = 50;
+
+/// If no font is chosen for a language.
+const AUTOMATIC: &str = "Chosen by Windows";
 
 const SIZES: [i32; 14] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28];
 const INDENTS: std::ops::RangeInclusive<i32> = 1..=8;
@@ -83,6 +90,10 @@ struct SettingsWindow<'a> {
     /// The choices for each font: its default first, then the installed fonts.
     choices: [List; 3],
     sizes: [Vec<i32>; 3],
+    /// The language whose font is shown, as a place in `SCRIPTS`.
+    script: Cell<usize>,
+    /// Says which fonts are chosen for other languages.
+    chosen_scripts: HWND,
     page: Cell<usize>,
     /// What is written for each choice of a language.
     languages: Vec<String>,
@@ -92,10 +103,11 @@ struct SettingsWindow<'a> {
 }
 
 /// Shows the settings until the window is closed. `families` are the installed fonts, and
-/// `defaults` the names of the fonts used for the editor, the preview and code by default.
+/// `defaults` the names of the fonts used for the editor, the preview and code by default. `script` is the
+/// language to choose a font for first.
 pub fn show(
     owner: HWND, look: Look, settings: &Settings, families: &[String], defaults: [&str; 3],
-    apply: &dyn Fn(&Settings),
+    script: Option<usize>, apply: &dyn Fn(&Settings),
 ) -> Result<()> {
     let dialog = Dialog::new(owner, look, "Settings", WIDTH, HEIGHT)?;
     let mut settings = settings.clone();
@@ -115,6 +127,7 @@ pub fn show(
             title: "fonts",
             names: with(format!("Default ({default})")),
             fonts: with(default.to_string()),
+            sample: "",
             words: Vec::new(),
             can_type: false,
         }
@@ -136,6 +149,17 @@ pub fn show(
         fonts.push(dialog.button(id, family, LEFT + NAME, top, size_left - 8 - LEFT - NAME)?);
         fonts.push(dialog.list(id + 1, &points, size, size_left, top, 66)?);
     }
+
+    let first_chosen = || settings.script_fonts.first().and_then(|(key, _)| scripts::find(key));
+    let script = script.or_else(first_chosen).unwrap_or(0);
+    let names = SCRIPTS.each_ref().map(|script| format!("{}   {}", script.name, script.sample));
+    let (top, width) = (PAD + 3 * ROW + 8, 208);
+    fonts.push(dialog.label("Fonts for other languages", LEFT, top, WIDTH - PAD - LEFT)?);
+    fonts.push(dialog.list(SCRIPT, &names, script, LEFT, top + 32, width)?);
+    let left = LEFT + width + 8;
+    fonts.push(dialog.button(SCRIPT_FONT, "", left, top + 32, WIDTH - PAD - left)?);
+    let chosen_scripts = dialog.note("", LEFT, top + 72, WIDTH - PAD - LEFT, 56)?;
+    fonts.push(chosen_scripts);
 
     let mut editor = Vec::new();
     let widths = INDENTS.map(|width| format!("{width} space{}", if width == 1 { "" } else { "s" }));
@@ -218,6 +242,8 @@ pub fn show(
         apply,
         choices,
         sizes,
+        script: Cell::new(script),
+        chosen_scripts,
         page: Cell::new(0),
         languages,
         openers,
@@ -225,6 +251,7 @@ pub fn show(
     };
     window.show_page(0);
     window.show_openers();
+    window.show_script(&dialog);
     dialog.run(&window, first);
     Ok(())
 }
@@ -250,6 +277,56 @@ impl SettingsWindow<'_> {
         }
     }
 
+    /// The font chosen for the language that is shown.
+    fn script_font(&self) -> Option<String> {
+        let key = SCRIPTS[self.script.get()].key;
+        self.settings.borrow().script_fonts.iter().find(|(other, _)| other == key).map(|(_, font)| font.clone())
+    }
+
+    fn show_script(&self, dialog: &Dialog) {
+        let chosen: Vec<String> = {
+            let settings = self.settings.borrow();
+            let name = |key: &str| scripts::find(key).map_or("", |script| SCRIPTS[script].name);
+            settings.script_fonts.iter().map(|(key, font)| format!("{}: {font}", name(key))).collect()
+        };
+        let chosen = match chosen.len() {
+            0 => "If a font lacks the letters of a language, Windows chooses another one for them.".to_string(),
+            _ => chosen.join("  ·  "),
+        };
+        let field = dialog.control(SCRIPT_FONT);
+        unsafe {
+            let _ = SetWindowTextW(field, &HSTRING::from(self.script_font().as_deref().unwrap_or(AUTOMATIC)));
+            let _ = InvalidateRect(Some(field), None, false);
+            let _ = SetWindowTextW(self.chosen_scripts, &HSTRING::from(chosen));
+        }
+    }
+
+    fn choose_script_font(&self, dialog: &Dialog) {
+        let script = &SCRIPTS[self.script.get()];
+        let Ok(families) = viewer::font_families(script.sample) else { return };
+        let names: Vec<String> = std::iter::once(AUTOMATIC.to_string()).chain(families).collect();
+        let mut fonts = names.clone();
+        fonts[0].clear();
+        let choices =
+            List { title: "fonts", names, fonts, sample: script.sample, words: Vec::new(), can_type: false };
+        let chosen = match self.script_font() {
+            None => Some(0),
+            Some(font) => choices.names.iter().position(|name| name.eq_ignore_ascii_case(&font)),
+        };
+        let Some(picked) = pick(dialog, SCRIPT_FONT, &choices, chosen) else { return };
+        self.change(|settings| {
+            let place = settings.script_fonts.iter().position(|(key, _)| key == script.key);
+            let font = choices.names[picked].clone();
+            match place {
+                Some(place) if picked == 0 => drop(settings.script_fonts.remove(place)),
+                Some(place) => settings.script_fonts[place].1 = font,
+                None if picked == 0 => {}
+                None => settings.script_fonts.push((script.key.to_string(), font)),
+            }
+        });
+        self.show_script(dialog);
+    }
+
     fn choose_font(&self, dialog: &Dialog, index: usize) {
         let field = dialog.control(FONT + 2 * index as i32);
         let choices = &self.choices[index];
@@ -258,13 +335,7 @@ impl SettingsWindow<'_> {
             "" => Some(0),
             name => choices.names.iter().position(|other| other.eq_ignore_ascii_case(name)),
         };
-        // If the list can't be shown, the font stays as it is.
-        let mut area = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(field, &mut area);
-        }
-        let picked = picker::pick(field, area, &dialog.look, choices, chosen);
-        let Ok(Some(Picked::Item(picked))) = picked else { return };
+        let Some(picked) = pick(dialog, FONT + 2 * index as i32, choices, chosen) else { return };
         unsafe {
             let _ = SetWindowTextW(field, &HSTRING::from(&choices.names[picked]));
             let _ = InvalidateRect(Some(field), None, false);
@@ -280,6 +351,19 @@ impl SettingsWindow<'_> {
             (self.apply)(&settings);
             *self.settings.borrow_mut() = settings;
         }
+    }
+}
+
+/// Shows a list under a field. If that isn't possible, the font stays as it is.
+fn pick(dialog: &Dialog, id: i32, choices: &List, chosen: Option<usize>) -> Option<usize> {
+    let field = dialog.control(id);
+    let mut area = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(field, &mut area);
+    }
+    match picker::pick(field, area, &dialog.look, choices, chosen) {
+        Ok(Some(Picked::Item(picked))) => Some(picked),
+        _ => None,
     }
 }
 
@@ -299,6 +383,7 @@ impl Content for SettingsWindow<'_> {
     fn role(&self, id: i32) -> Role {
         match usize::try_from(id - PAGE) {
             Ok(page) if page < PAGES.len() => Role::Page(page == self.page.get()),
+            _ if id == SCRIPT_FONT => Role::Field,
             _ if (0..FONTS.len() as i32).any(|index| id == FONT + 2 * index) => Role::Field,
             _ => Role::Normal,
         }
@@ -330,6 +415,11 @@ impl Content for SettingsWindow<'_> {
                 let text = HSTRING::from(format!("Can't show the settings of Windows: {error}"));
                 unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Markdown Editor"), MB_ICONWARNING) };
             }
+        } else if id == SCRIPT_FONT {
+            self.choose_script_font(dialog);
+        } else if let (SCRIPT, Some(chosen)) = (id, chosen()) {
+            self.script.set(chosen);
+            self.show_script(dialog);
         } else if fonts.contains(&id) {
             let index = (id - FONT) as usize / 2;
             if (id - FONT) % 2 == 0 {

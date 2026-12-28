@@ -30,6 +30,7 @@ browser inside, so it opens quickly and stays light. It works offline, and your 
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked.
 - **A plain text editor too:** `.txt` and other files open as they are, without markdown. Sort lines, change the case, go to a line, see spaces, and change the encoding or the line endings.
+- **A font for each language:** choose one font for Tamil, another for Hindi or Japanese, and keep your favourite for English, all in the same document.
 - **Print** a document as the preview shows it, on paper or as a PDF file.
 - **Pictures by pasting or dropping:** they are kept next to your document, so both can move together.
 - **GitHub's markdown:** tables, task lists, footnotes, alerts such as `> [!TIP]`, and emoji names. Highlight, subscript and superscript can be turned on.

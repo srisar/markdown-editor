@@ -13,6 +13,7 @@ use mdcore::insert;
 use mdcore::links::{Target, classify, is_markdown};
 use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
+use mdcore::scripts;
 use mdcore::settings::{Font, Settings, Theme as ThemeChoice, ToolbarStyle, View};
 use mdcore::style::State;
 use mdcore::text::{self, Encoding, Eol};
@@ -51,6 +52,7 @@ use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
 use crate::sci::*;
+use crate::script_fonts::{self, ScriptFonts};
 use crate::settings_window;
 use crate::table_grid;
 use crate::theme::{self, DARK, LIGHT, Theme, bgr};
@@ -441,6 +443,7 @@ impl App {
         let theme = if dark { &DARK } else { &LIGHT };
         self.theme.set(theme);
         let Font { name, size } = self.settings.borrow().editor_font.clone();
+        script_fonts::set_editor(ScriptFonts::new(&self.settings.borrow()));
         self.sci.set_look(theme, if name.is_empty() { EDITOR_FONT } else { &name }, size);
         self.apply_zoom();
         unsafe {
@@ -505,12 +508,25 @@ impl App {
     fn apply_zoom(&self) {
         let zoom = self.settings.borrow().zoom;
         self.sci.send(SCI_SETZOOM, zoom as usize, 0);
+        self.give_lines_room();
         let (fonts, code) = {
             let settings = self.settings.borrow();
             (viewer_fonts(&settings, self.mono), code_look(&settings))
         };
         self.viewer.set_look(self.theme.get(), fonts, code, self.zoom_factor());
         self.size_margins();
+    }
+
+    /// Makes the lines of the editor high enough for the fonts of other languages.
+    fn give_lines_room(&self) {
+        let settings = self.settings.borrow();
+        let Font { name, size } = &settings.editor_font;
+        let dpi = unsafe { GetDpiForWindow(self.sci.hwnd) } as f32;
+        let pixels = (size + settings.zoom).max(2) as f32 * dpi / 72.0;
+        let name = if name.is_empty() { EDITOR_FONT } else { name };
+        let room = ScriptFonts::new(&settings).line_room(name, pixels);
+        drop(settings);
+        self.sci.set_line_room(room);
     }
 
     /// Zooming adds points to the editor's text; the preview grows by the same factor.
@@ -522,12 +538,13 @@ impl App {
 
     fn show_settings(&self) {
         let field = self.find.focused();
-        let shown = viewer::font_families().and_then(|families| {
+        let shown = viewer::font_families("").and_then(|families| {
             let settings = self.settings.borrow().clone();
             let defaults = [EDITOR_FONT, SANS, self.mono];
-            settings_window::show(self.hwnd, self.menu_look(), &settings, &families, defaults, &|settings| {
-                self.apply_settings(settings);
-            })
+            // The language that is in the text is probably the one that needs another font.
+            let script = self.sci.with_text(scripts::first_in);
+            let apply = |settings: &Settings| self.apply_settings(settings);
+            settings_window::show(self.hwnd, self.menu_look(), &settings, &families, defaults, script, &apply)
         });
         match field {
             Some(field) => self.find.focus(field),
@@ -557,7 +574,7 @@ impl App {
         let fonts = |settings: &Settings| {
             [&settings.editor_font, &settings.preview_font, &settings.code_font].map(Font::clone)
         };
-        if fonts(&before) != fonts(settings) {
+        if fonts(&before) != fonts(settings) || before.script_fonts != settings.script_fonts {
             self.apply_look();
         } else if code_look(&before) != code_look(settings) {
             self.apply_zoom();
@@ -2087,6 +2104,7 @@ impl App {
                     );
                 }
                 set_window_icons(self.hwnd, (wparam.0 & 0xFFFF) as u32);
+                self.give_lines_room();
                 self.size_margins();
             }
             WM_SETFOCUS => {
@@ -2290,6 +2308,7 @@ fn viewer_fonts(settings: &Settings, mono: &str) -> viewer::Fonts {
         text_size: pixels(text),
         code: name(code, mono),
         code_size: pixels(code),
+        scripts: ScriptFonts::new(settings),
     }
 }
 

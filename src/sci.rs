@@ -92,8 +92,6 @@ impl Sci {
         self.send(SCI_SETWRAPINDENTMODE, SC_WRAPINDENT_SAME as usize, 0);
         self.send(SCI_SETSCROLLWIDTH, 1, 0);
         self.send(SCI_SETSCROLLWIDTHTRACKING, 1, 0);
-        self.send(SCI_SETEXTRAASCENT, 2, 0);
-        self.send(SCI_SETEXTRADESCENT, 2, 0);
         self.send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER as isize);
         self.send(SCI_SETMARGINWIDTHN, 1, 0);
         // The program shows its own menu for a right click.
@@ -115,6 +113,12 @@ impl Sci {
         self.send(SCI_INDICSETUNDER, mark, 1);
         self.send(SCI_INDICSETALPHA, mark, 255);
         self.send(SCI_INDICSETOUTLINEALPHA, mark, 255);
+    }
+
+    /// Room above and below each line, in pixels.
+    pub fn set_line_room(&self, [above, below]: [i32; 2]) {
+        self.send(SCI_SETEXTRAASCENT, above as usize, 0);
+        self.send(SCI_SETEXTRADESCENT, below as usize, 0);
     }
 
     pub fn set_look(&self, theme: &Theme, font: &str, size: i32) {

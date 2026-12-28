@@ -12,6 +12,7 @@ pub mod listing;
 pub mod model;
 pub mod pages;
 pub mod pairs;
+pub mod scripts;
 pub mod search;
 pub mod settings;
 pub mod style;

@@ -43,6 +43,7 @@ use editing::{BLINK, Editing};
 
 use crate::icons;
 use crate::images::{self, Pixels, decode};
+use crate::script_fonts::ScriptFonts;
 use crate::theme::{LIGHT, PAPER, Theme};
 
 /// Sent to the owner after the user scrolls the preview.
@@ -214,6 +215,8 @@ pub struct Fonts {
     pub text_size: f32,
     pub code: HSTRING,
     pub code_size: f32,
+    /// For other languages, in text and in code.
+    pub scripts: ScriptFonts,
 }
 
 /// How code blocks are shown.
@@ -312,8 +315,8 @@ pub fn mono_font(dwrite: &IDWriteFactory) -> &'static str {
     if found.as_bool() { "Cascadia Mono" } else { "Consolas" }
 }
 
-/// The names of the installed fonts, in order.
-pub fn font_families() -> Result<Vec<String>> {
+/// The names of the installed fonts that have all of these letters, in order.
+pub fn font_families(letters: &str) -> Result<Vec<String>> {
     unsafe {
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let mut fonts = None;
@@ -321,7 +324,17 @@ pub fn font_families() -> Result<Vec<String>> {
         let fonts = fonts.ok_or_else(windows::core::Error::empty)?;
         let mut names = Vec::new();
         for index in 0..fonts.GetFontFamilyCount() {
-            let family = fonts.GetFontFamily(index)?.GetFamilyNames()?;
+            let family = fonts.GetFontFamily(index)?;
+            if !letters.is_empty() {
+                let has = |font: IDWriteFont| {
+                    letters.chars().all(|c| font.HasCharacter(c as u32).is_ok_and(|has| has.as_bool()))
+                };
+                // One that can't be read is of no use.
+                if !family.GetFont(0).is_ok_and(has) {
+                    continue;
+                }
+            }
+            let family = family.GetFamilyNames()?;
             let (mut language, mut found) = (0, windows::core::BOOL(0));
             let _ = family.FindLocaleName(w!("en-us"), &mut language, &mut found);
             let language = if found.as_bool() { language } else { 0 };
@@ -376,7 +389,9 @@ impl Gfx {
     fn plain(&self, text: &str, size: f32, bold: bool, mono: bool, width: f32) -> Result<IDWriteTextLayout> {
         let units: Vec<u16> = text.encode_utf16().collect();
         let format = self.format(size, bold, mono)?;
-        unsafe { self.dwrite.CreateTextLayout(&units, &format, width.max(1.0), f32::MAX) }
+        let layout = unsafe { self.dwrite.CreateTextLayout(&units, &format, width.max(1.0), f32::MAX)? };
+        self.fonts.scripts.apply(&layout, &units);
+        Ok(layout)
     }
 
     fn space_lines(&self, layout: &IDWriteTextLayout) {
@@ -952,6 +967,11 @@ impl State {
             if span.style.has(Style::SUP) || span.style.has(Style::SUB) {
                 self.gfx.paint_range(&layout, CLEAR, range);
             }
+        }
+        if rich.spans.iter().any(|span| span.style.has(Style::CODE)) {
+            // The font for code has just replaced these.
+            let units: Vec<u16> = rich.text.encode_utf16().collect();
+            self.gfx.fonts.scripts.apply(&layout, &units);
         }
         for image in &rich.images {
             let (width, height, _) = self.picture_size(image, width, size);

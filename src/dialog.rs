@@ -177,6 +177,12 @@ impl Dialog {
         self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, FIELD))
     }
 
+    /// Text that goes on in the next line where it is too long.
+    pub fn note(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
+        // SS_NOPREFIX
+        self.child(w!("STATIC"), text, 0x80, -1, self.area(left, top, width, height))
+    }
+
     pub fn text_field(&self, id: i32, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
         let frame = self.area(left, top, width, FIELD);
         let (pad, line) = (self.look.scale(8), self.look.text_height());

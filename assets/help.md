@@ -131,6 +131,10 @@ The **View** menu has the light and the dark theme, two styles for the toolbar, 
 **File > Settings** has the fonts, how new lists are written, and which extras of markdown are used, such as
 `==highlight==`. The settings are chosen in the window of a document; in this guide they are grey.
 
+**Settings > Fonts > Fonts for other languages:** choose a language, such as Tamil, and then the font for it. The list
+only has fonts with the letters of that language. English and other text keeps its own font. If two languages share
+letters, such as Chinese and Japanese, the one you chose a font for first gets them.
+
 ## Menus
 
 Alt+F, Alt+E, Alt+V and Alt+H open the menus. While one is open, the left and right arrow keys go to the others.

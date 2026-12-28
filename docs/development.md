@@ -62,6 +62,8 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the box for a line.
+- Fonts for other languages: `core/src/scripts.rs` knows which letters belong to which, and `src/script_fonts.rs` gives
+  them their fonts in the editor, the preview and on paper.
 - Printing: `core/src/pages.rs` divides a document into pages, `src/viewer/print.rs` draws them, and `src/printing.rs`
   sends them to the printer.
 - `src/about.rs`: the window about the program. `src/updates.rs` and `core/src/update.rs`: looking for a newer version.

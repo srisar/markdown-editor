@@ -157,9 +157,11 @@ mod tests {
     use std::path::Path;
 
     use mdcore::model::{Syntax, parse_with};
+    use mdcore::settings::Settings;
     use windows::Win32::System::Ole::OleInitialize;
 
     use super::*;
+    use crate::script_fonts::ScriptFonts;
     use crate::viewer::{CodeLook, Fonts};
 
     #[test]
@@ -215,9 +217,17 @@ mod tests {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
         let name = HSTRING::from("Microsoft Print to PDF");
         let printer = Printer { mode: landscape(&name), name };
-        let fonts = Fonts { text: "Segoe UI".into(), text_size: 15.0, code: "Consolas".into(), code_size: 13.0 };
+        let script_fonts = vec![("tamil".to_string(), "Latha".to_string())];
+        let settings = Settings { script_fonts, ..Settings::default() };
+        let fonts = Fonts {
+            text: "Segoe UI".into(),
+            text_size: 15.0,
+            code: "Consolas".into(),
+            code_size: 13.0,
+            scripts: ScriptFonts::new(&settings),
+        };
         let code = CodeLook { numbers: true, wrap: true, indent: 4 };
-        let markdown = std::fs::read_to_string(base.join("everything.md")).unwrap();
+        let markdown = std::fs::read_to_string(base.join("everything.md")).unwrap() + "\n\nதமிழ் எழுத்து\n";
         let line = |number| format!("{number}\tSome text that is so long that it has to go on in the next line of the page, here for number {number}\n");
         let long: String = (1..=70).map(line).collect();
         unsafe { OleInitialize(None).unwrap() };

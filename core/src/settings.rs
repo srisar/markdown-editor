@@ -1,6 +1,7 @@
 //! User settings, stored as `key=value` lines.
 use crate::blocks::ListStyle;
 use crate::model::Syntax;
+use crate::scripts;
 use crate::text::Eol;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,8 @@ pub struct Settings {
     pub preview_font: Font,
     /// For code in the preview.
     pub code_font: Font,
+    /// The names of the fonts for other scripts, by the keys in `scripts`.
+    pub script_fonts: Vec<(String, String)>,
     /// Spaces per level.
     pub indent: i32,
     /// Line endings for files that have none yet.
@@ -109,6 +112,7 @@ impl Default for Settings {
             editor_font: Font::default(11),
             preview_font: Font::default(11),
             code_font: Font::default(10),
+            script_fonts: Vec::new(),
             indent: 4,
             new_eol: Eol::CrLf,
             close_brackets: true,
@@ -150,6 +154,13 @@ impl Settings {
                 ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
                 ("preview_font", _) => s.preview_font.name = value.trim().to_string(),
                 ("code_font", _) => s.code_font.name = value.trim().to_string(),
+                (key, name) if key.starts_with("font_for_") => {
+                    let (key, name) = (&key["font_for_".len()..], name.trim());
+                    let is_new = s.script_fonts.iter().all(|(other, _)| other != key);
+                    if is_new && !name.is_empty() && scripts::find(key).is_some() {
+                        s.script_fonts.push((key.to_string(), name.to_string()));
+                    }
+                }
                 ("editor_size", _) => read_number(value, 6, 72, &mut s.editor_font.size),
                 ("preview_size", _) => read_number(value, 6, 72, &mut s.preview_font.size),
                 ("code_size", _) => read_number(value, 6, 72, &mut s.code_font.size),
@@ -215,6 +226,9 @@ impl Settings {
             [("editor", &self.editor_font), ("preview", &self.preview_font), ("code", &self.code_font)]
         {
             out += &format!("{key}_font={}\n{key}_size={}\n", font.name, font.size);
+        }
+        for (key, name) in &self.script_fonts {
+            out += &format!("font_for_{key}={name}\n");
         }
         out += &format!(
             "indent={}\nnew_eol={}\nclose_brackets={}\nclose_marks={}\nemoji={}\ncopy_line={}\ntypewriter={}\n",
