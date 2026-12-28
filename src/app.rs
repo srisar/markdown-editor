@@ -10,7 +10,7 @@ use mdcore::blocks::{self, List};
 use mdcore::edit::{self, Enter};
 use mdcore::emoji;
 use mdcore::insert;
-use mdcore::languages::{Kind, LANGUAGES, Language, kind_of};
+use mdcore::languages::{Kind, LANGUAGES, Language, kind_of, without_added};
 use mdcore::links::{Target, classify};
 use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
@@ -76,6 +76,8 @@ const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
 
 const STATUS: i32 = 26;
+/// Between the toolbar and the text of the editor.
+const ABOVE_TEXT: i32 = 10;
 /// Which of the kinds of files in a file dialog is all of them, counted from 1. It always comes last.
 const ALL_FILES: u32 = 3;
 const SPLITTER: i32 = 6;
@@ -427,8 +429,8 @@ impl App {
             }
             None => [None, None],
         };
-        place(self.sci.hwnd, text, self.scale(10));
-        place(self.map.hwnd, map, self.scale(10));
+        place(self.sci.hwnd, text, self.scale(ABOVE_TEXT));
+        place(self.map.hwnd, map, self.scale(ABOVE_TEXT));
         // Until there is something to show, the window's own background looks calmer.
         place(self.viewer.hwnd, preview.filter(|_| self.viewer_ready.get()), 0);
         self.arrange_find();
@@ -624,8 +626,10 @@ impl App {
         if places(&before) != places(settings) {
             self.arrange();
         }
-        if (before.minimap_side, before.minimap_colour) != (settings.minimap_side, settings.minimap_colour) {
+        let look = |settings: &Settings| (settings.minimap_side, settings.minimap_colour, settings.minimap_background);
+        if look(&before) != look(settings) {
             self.map_changed();
+            self.redraw();
         }
     }
 
@@ -744,6 +748,9 @@ impl App {
             let area = |left, top, right, bottom| RECT { left, top, right, bottom };
             let pixel = self.scale(1).max(1);
             fill(client, theme.page);
+            if let Some(above) = self.above_map() {
+                fill(above, self.map_background());
+            }
             self.toolbar.draw(dc, client.right, &look);
             if let Some(places) = self.toolbar.find_places(client.right, &look) {
                 self.find.draw(dc, &places, &look);
@@ -813,6 +820,18 @@ impl App {
             self.viewer.paint_now();
             self.report_startup(empty);
         }
+    }
+
+    /// The first line on the screen, and which part of it if it is wrapped. Folding doesn't change what it means.
+    fn top_line(&self) -> (usize, isize) {
+        let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
+        let line = self.sci.send(SCI_DOCLINEFROMVISIBLE, first as usize, 0) as usize;
+        (line, first - self.sci.send(SCI_VISIBLEFROMDOCLINE, line, 0))
+    }
+
+    fn show_at_top(&self, (line, part): (usize, isize)) {
+        let first = self.sci.send(SCI_VISIBLEFROMDOCLINE, line, 0) + part;
+        self.sci.send(SCI_SETFIRSTVISIBLELINE, first.max(0) as usize, 0);
     }
 
     /// Number of screen lines in the document, counting wrapped lines.
@@ -994,12 +1013,11 @@ impl App {
         if self.modified() && self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
             return;
         }
-        let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
-        let caret = self.sci.selection().start;
+        let (top, caret) = (self.top_line(), self.sci.selection().start);
         self.load(&path);
         let caret = caret.min(self.sci.len());
         self.sci.select(caret..caret);
-        self.sci.send(SCI_SETFIRSTVISIBLELINE, first as usize, 0);
+        self.show_at_top(top);
         self.notify("Reloaded: the file was changed by another program");
     }
 
@@ -1076,7 +1094,13 @@ impl App {
             if save { GetSaveFileNameW(&mut request) } else { GetOpenFileNameW(&mut request) }
         };
         let end = buffer.iter().position(|&unit| unit == 0)?;
-        chosen.as_bool().then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..end])))
+        let path = chosen.as_bool().then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..end])))?;
+        // One that is there already was picked with its ending.
+        let without = ending.filter(|_| save && !path.exists()).and_then(|ending| without_added(&path, ending));
+        let Some(without) = without else { return Some(path) };
+        let question = format!("{} already exists.\n\nReplace it?", without.display());
+        let is_free = !without.exists();
+        (is_free || self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES).then_some(without)
     }
 
     /// Pictures dropped on the window are added to the document; other files are opened.

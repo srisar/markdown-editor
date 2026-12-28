@@ -1,4 +1,4 @@
-use mdcore::comments::{Edit, Marks, marks, toggle};
+use mdcore::comments::{Edit, Marks, is_in_style, marks, toggle};
 use mdcore::languages::{LANGUAGES, named};
 
 const SLASHES: Marks = Marks::Line("//");
@@ -43,6 +43,30 @@ fn removes_marks_as_others_write_them() {
 fn some_without_a_mark_all_get_one() {
     assert_eq!(apply("// a\nb", SLASHES).as_deref(), Some("// // a\n// b"));
     assert_eq!(apply("\ta\n  b", SLASHES).as_deref(), Some("// \ta\n//   b"));
+}
+
+#[test]
+fn old_line_ends_and_wide_spaces() {
+    both("a\r  b\r\rc", SLASHES, "// a\r//   b\r\r// c");
+    // These two spaces begin with the same byte.
+    both("\u{2002}a\n\u{2003}b", SLASHES, "// \u{2002}a\n// \u{2003}b");
+}
+
+#[test]
+fn finds_the_styles_of_a_page() {
+    for (before, want) in [
+        ("<p>", false),
+        ("<style>\n", true),
+        ("<STYLE media=\"print\">a{}", true),
+        ("<style>a{}</style>\n", false),
+        ("<style>a{}</style><Style>b > c", true),
+        ("<style", false),
+        ("<styled>", false),
+        ("é<", false),
+        ("", false),
+    ] {
+        assert_eq!(is_in_style(before), want, "{before}");
+    }
 }
 
 #[test]

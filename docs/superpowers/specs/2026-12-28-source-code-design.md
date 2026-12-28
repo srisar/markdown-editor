@@ -37,7 +37,12 @@ the language of a file stays apart from the menus, so that the explorer can use 
    written and kept up by hand. It stays for code blocks in the preview.
 3. Tree-sitter. Understands code better, but is known for much more size per language. Not measured.
 
-Known gaps: CSS inside HTML has no colours, and the last letter of a comment at the very end of a shell script has none.
+Known gaps, all of them in Lexilla's modules:
+
+- CSS inside HTML has no colours, and the last letter of a comment at the very end of a shell script has none.
+- These end a string or comment too early or too late: `'''` in Groovy, `@$"\"` in C#, a comment inside of another in
+  Kotlin, `\'` in SQL, a quote or `//` in the text of JSX, and `#[[` over several lines in CMake.
+- Batch and Perl files with a line over 20,000 bytes open without colours, since those modules get very slow then.
 
 ## How
 

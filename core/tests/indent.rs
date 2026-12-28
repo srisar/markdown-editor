@@ -62,3 +62,9 @@ fn finds_the_indentation_of_a_file() {
     assert_eq!(of("a\n\tb\n\tc\n  d\n"), Some(Indent { tabs: true, width: None }));
     assert_eq!(of("a\n b\n"), spaces(None));
 }
+
+#[test]
+fn old_line_ends_count_too() {
+    assert_eq!(of("a\r  b\r    c"), Some(Indent { tabs: false, width: Some(2) }));
+    assert_eq!(of("a\r\n   b\r\n"), Some(Indent { tabs: false, width: Some(3) }));
+}

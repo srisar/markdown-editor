@@ -54,13 +54,13 @@ pub fn toggle(text: &str, marks: Marks) -> Option<Vec<Edit>> {
 fn toggle_lines(text: &str, mark: &str) -> Vec<Edit> {
     let mut lines = Vec::new();
     let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        let body = line.trim_end_matches(['\r', '\n']);
-        if !body.trim().is_empty() {
-            let indent = &body[..body.len() - body.trim_start().len()];
-            lines.push((start, indent, &body[indent.len()..]));
+    // Between the two that end a line there is an empty one, which is left out.
+    for line in text.split(['\r', '\n']) {
+        if !line.trim().is_empty() {
+            let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+            lines.push((start, indent, &line[indent.len()..]));
         }
-        start += line.len();
+        start += line.len() + 1;
     }
     let Some((_, first, _)) = lines.first() else {
         return vec![Edit { at: end_of_first(text), remove: 0, insert: format!("{mark} ") }];
@@ -107,6 +107,25 @@ fn toggle_around(text: &str, open: &str, close: &str) -> Option<Vec<Edit>> {
     let after = (inside.len() > before && inside.ends_with(' ')) as usize;
     let last = close.len() + after;
     Some(vec![edit(start, open.len() + before, String::new()), edit(end - last, last, String::new())])
+}
+
+/// Whether the text of a page ends in its styles, which have other marks than the page.
+pub fn is_in_style(before: &str) -> bool {
+    for (at, _) in before.rmatch_indices('<') {
+        let tag = &before.as_bytes()[at + 1..];
+        let is = |name: &[u8]| {
+            let is_end = |byte: &u8| !byte.is_ascii_alphanumeric() && *byte != b'-';
+            tag.get(..name.len()).is_some_and(|start| start.eq_ignore_ascii_case(name))
+                && tag.get(name.len()).is_some_and(is_end)
+        };
+        if is(b"/style") {
+            return false;
+        }
+        if is(b"style") {
+            return tag.contains(&b'>');
+        }
+    }
+    false
 }
 
 /// Where the first line ends.

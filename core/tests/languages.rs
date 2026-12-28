@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use mdcore::languages::{Kind, LANGUAGES, Look, MOST_COLOURED, kind_by_name, kind_of, look, named, search_words};
+use mdcore::languages::{
+    Kind, LANGUAGES, Look, MOST_COLOURED, kind_by_name, kind_of, look, named, search_words, without_added,
+};
 
 fn kind(name: &str, text: &str) -> &'static str {
     match kind_of(Path::new(name), text) {
@@ -130,4 +132,28 @@ fn styles_have_a_look() {
         // These belong to Scintilla.
         assert!((32..=39).all(|style| look(language.lexer, style) == Look::Text), "{}", language.name);
     }
+}
+
+#[test]
+fn json_for_people_is_javascript() {
+    assert!(kind_by_name(Path::new("a.json5")) == named("JavaScript").map(Kind::Code));
+    assert!(kind_by_name(Path::new("a.json")) == named("JSON").map(Kind::Code));
+}
+
+#[test]
+fn some_languages_have_no_colours_with_huge_lines() {
+    let text = format!("a\n{}\n", "(".repeat(30_000));
+    for (name, is_plain) in [("a.bat", true), ("a.pl", true), ("a.js", false)] {
+        assert_eq!(kind_of(Path::new(name), &text) == Kind::Plain, is_plain, "{name}");
+        assert!(kind_of(Path::new(name), "a\nb\n") != Kind::Plain);
+    }
+}
+
+#[test]
+fn a_makefile_loses_the_ending_it_was_given() {
+    let without = |name, ending| without_added(Path::new(name), ending);
+    assert_eq!(without("C:/a/Makefile.txt", "txt"), Some("C:/a/Makefile".into()));
+    assert_eq!(without("dockerfile.md", "md"), Some("dockerfile".into()));
+    assert_eq!(without("Makefile.txt", "md"), None);
+    assert_eq!((without("notes.txt", "txt"), without("Makefile", "txt")), (None, None));
 }

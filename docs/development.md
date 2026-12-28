@@ -35,7 +35,7 @@ The test about cancelling is for running on its own: `cargo test cancelling -- -
 - `THIRD-PARTY.txt` has the licences of the crates that end up in the program. Update it when those change.
 - `build.rs` has Windows load the libraries for printing and for the internet only when they are used, because loading
   them at the start takes time.
-- `vendor/README.md` says where Scintilla and the icons come from, and what was changed.
+- `vendor/README.md` says where Scintilla, Lexilla and the icons come from, and what was changed.
 
 ## Installer and releases
 
@@ -80,7 +80,7 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
   `src/app/preview_editing.rs`, `src/app/table_editing.rs` and `src/app/code_editing.rs`.
 - `assets/`: the guide, and the program's icon. `icon.svg` is the drawing; `app.ico` has every size, with the small ones drawn
   separately so that they are sharp. `build.rs` puts it into the program.
-- `vendor/`: Scintilla's source code, and the font with the icons.
+- `vendor/`: the source code of Scintilla and Lexilla, and the font with the icons.
 
 Settings are kept in `%APPDATA%\Markdown Editor\settings.txt`; set `MARKDOWN_EDITOR_CONFIG` to use another folder.
 `--measure-startup <report> [file]` writes the milliseconds until the editor and the preview were drawn, then closes.

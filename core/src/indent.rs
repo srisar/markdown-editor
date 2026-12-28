@@ -16,7 +16,7 @@ const WIDEST: usize = 8;
 pub fn of(text: &str) -> Option<Indent> {
     let (mut tabs, mut spaces, mut before) = (0, 0, 0);
     let mut steps = [0; WIDEST + 1];
-    for line in text.lines().take(ENOUGH) {
+    for line in text.split(['\r', '\n']).filter(|line| !line.is_empty()).take(ENOUGH) {
         let body = line.trim_start_matches([' ', '\t']);
         // The stars of a long comment are one off.
         if body.is_empty() || body.starts_with('*') {

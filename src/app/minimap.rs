@@ -2,10 +2,10 @@
 use std::ops::Range;
 
 use mdcore::minimap::{Scroll, ink, letter, part};
-use mdcore::settings::{MapColour, Side};
+use mdcore::settings::{MapBackground, MapColour, Side};
 
 use super::*;
-use crate::canvas::{Canvas, Round};
+use crate::canvas::{Canvas, Round, mix};
 
 /// How wide the thin bar beside the picture is.
 const BAR: i32 = 12;
@@ -106,6 +106,30 @@ impl App {
             Side::Left => [bar..width, 0..bar],
             Side::Right => [0..width - bar, width - bar..width],
         }
+    }
+
+    pub(super) fn map_background(&self) -> u32 {
+        let theme = self.theme.get();
+        match self.settings.borrow().minimap_background {
+            MapBackground::Soft => mix(theme.editor, theme.text, 14),
+            MapBackground::Darker => theme.desk,
+            MapBackground::Same => theme.editor,
+        }
+    }
+
+    /// The map goes up to the toolbar, but its window starts where the text does. This is the part above, for the
+    /// main window to paint.
+    pub(super) fn above_map(&self) -> Option<RECT> {
+        if !self.map.is_shown.get() {
+            return None;
+        }
+        let mut area = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.map.hwnd, &mut area);
+            let corners = std::slice::from_raw_parts_mut((&raw mut area).cast::<POINT>(), 2);
+            MapWindowPoints(None, Some(self.hwnd), corners);
+        }
+        Some(RECT { top: area.top - self.scale(ABOVE_TEXT), bottom: area.top, ..area })
     }
 
     /// The only colour of the picture, unless it has those of the text.
@@ -263,7 +287,7 @@ impl App {
         let (width, height) = self.map.size();
         let mut canvas = Canvas::new(width, height);
         let theme = self.theme.get();
-        canvas.fill(RECT { left: 0, top: 0, right: width, bottom: height }, &[theme.editor]);
+        canvas.fill(RECT { left: 0, top: 0, right: width, bottom: height }, &[self.map_background()]);
         let scroll = self.map_scroll();
         self.draw_text(&mut canvas, &scroll);
 

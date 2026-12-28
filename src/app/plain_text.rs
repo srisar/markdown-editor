@@ -128,13 +128,13 @@ impl App {
         if text == before {
             return self.notify("Nothing to change");
         }
-        let (line, first) = (self.sci.line_at(selection.start), self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0));
+        let (line, top) = (self.sci.line_at(selection.start), self.top_line());
         self.sci.replace(range.clone(), &text);
         if is_all {
             let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
             let start = self.sci.line_range(line.min(last)).start;
             self.sci.select(start..start);
-            self.sci.send(SCI_SETFIRSTVISIBLELINE, first as usize, 0);
+            self.show_at_top(top);
         } else {
             let shown = text.strip_suffix('\n').unwrap_or(&text);
             let shown = shown.strip_suffix('\r').unwrap_or(shown);

@@ -2,7 +2,7 @@
 //!
 //! The colouring itself is Lexilla's. It takes words in numbered lists, and gives every piece of the text a style
 //! number, with a meaning that differs from module to module.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::links::is_markdown;
 
@@ -88,6 +88,8 @@ pub enum Look {
 
 /// Bigger files open as plain text, because a jump to their end would take too long.
 pub const MOST_COLOURED: usize = 50_000_000;
+/// The same for a single line in the languages that are slow with it.
+const LONGEST_LINE: usize = 20_000;
 
 pub fn named(name: &str) -> Option<&'static Language> {
     LANGUAGES.iter().find(|language| language.name == name)
@@ -110,8 +112,24 @@ pub fn kind_of(path: &Path, text: &str) -> Kind {
     let kind = kind_by_name(path).or_else(|| by_first_line(text).map(Kind::Code));
     match kind {
         Some(Kind::Code(_)) if text.len() > MOST_COLOURED => Kind::Plain,
+        // These need minutes for a line of a megabyte.
+        Some(Kind::Code(language))
+            if matches!(language.lexer, "batch" | "perl")
+                && text.split(['\r', '\n']).any(|line| line.len() > LONGEST_LINE) =>
+        {
+            Kind::Plain
+        }
         kind => kind.unwrap_or(Kind::Plain),
     }
+}
+
+/// The name without an ending that was added to it, if it is one that a language has without, such as a Makefile.
+pub fn without_added(path: &Path, ending: &str) -> Option<PathBuf> {
+    let name = path.file_stem()?;
+    let is_added = path.extension().is_some_and(|end| end.eq_ignore_ascii_case(ending));
+    let lower = name.to_string_lossy().to_lowercase();
+    let is_known = LANGUAGES.iter().any(|language| language.names.contains(&lower.as_str()));
+    (is_added && is_known).then(|| path.with_file_name(name))
 }
 
 /// What a file is, if its name says so.
@@ -176,8 +194,9 @@ fn looks(lexer: &str) -> &'static [(Look, &'static [u8])] {
         "haskell" => &[(Keyword, &[2, 20]), (Type, &[6, 8, 9, 12]), (Name, &[7, 10]), (Str, &[4, 5, 19]),
             (Number, &[3]), (Comment, &[13, 14, 15, 16, 21]), (Special, &[17, 18, 22])],
         "hypertext" | "xml" => &[(Name, &[1, 2, 11, 14]), (Type, &[3, 4, 104, 123, 126]),
-            (Str, &[6, 7, 19, 24, 25, 48, 49, 51, 52, 53, 94, 95, 97, 98, 119, 120]), (Number, &[5, 45, 93, 122]),
-            (Keyword, &[10, 47, 96, 121]), (Comment, &[9, 20, 29, 30, 42, 43, 44, 92, 124, 125]),
+            (Str, &[6, 7, 19, 24, 25, 48, 49, 51, 52, 53, 63, 64, 66, 67, 68, 94, 95, 97, 98, 119, 120]),
+            (Number, &[5, 45, 60, 93, 122]), (Keyword, &[10, 47, 62, 96, 121]),
+            (Comment, &[9, 20, 29, 30, 42, 43, 44, 57, 58, 59, 92, 124, 125]),
             (Special, &[12, 13, 15, 16, 17, 18, 21, 22, 23, 27, 28, 31]), (Bad, &[26])],
         "json" => &[(Name, &[4, 12]), (Str, &[2, 3, 9, 10]), (Special, &[5]), (Number, &[1]), (Keyword, &[11]),
             (Comment, &[6, 7]), (Bad, &[13])],
@@ -234,10 +253,12 @@ const C_LIKE: &[(&str, &str)] = &[PREPROCESSOR];
 const TRIPLE: &[(&str, &str)] = &[PREPROCESSOR, TRIPLE_QUOTES];
 /// A dollar sign comes before a string there, not in a name.
 const C_SHARP: &[(&str, &str)] = &[PREPROCESSOR, TRIPLE_QUOTES, ("lexer.cpp.allow.dollars", "0")];
-const SWIFT: &[(&str, &str)] = &[PREPROCESSOR, TRIPLE_QUOTES, ("lexer.cpp.hashquoted.strings", "1")];
+/// Only the word after a hash belongs to it, since that isn't a line for a preprocessor but a name, such as `#count`.
+const HASH_WORDS: (&str, &str) = ("styling.within.preprocessor", "1");
+const SWIFT: &[(&str, &str)] = &[PREPROCESSOR, TRIPLE_QUOTES, HASH_WORDS];
 const GO: &[(&str, &str)] = &[PREPROCESSOR, (BACKQUOTES, "1")];
 /// With code inside of strings.
-const SCRIPT: &[(&str, &str)] = &[PREPROCESSOR, (BACKQUOTES, "2")];
+const SCRIPT: &[(&str, &str)] = &[PREPROCESSOR, HASH_WORDS, (BACKQUOTES, "2")];
 
 const NONE: Language =
     Language { name: "", lexer: "", ends: &[], names: &[], programs: &[], words: &[], options: &[], tabs: false };
@@ -486,7 +507,7 @@ pub static LANGUAGES: &[Language] = &[
     Language {
         name: "JavaScript",
         lexer: "cpp",
-        ends: &["js", "mjs", "cjs", "jsx"],
+        ends: &["js", "mjs", "cjs", "jsx", "json5"],
         programs: &["node", "nodejs"],
         words: &[
             (0, "async await break case catch class const continue debugger default delete do else export extends \
@@ -501,7 +522,7 @@ pub static LANGUAGES: &[Language] = &[
     Language {
         name: "JSON",
         lexer: "json",
-        ends: &["json", "jsonc", "json5", "geojson", "webmanifest", "ipynb"],
+        ends: &["json", "jsonc", "geojson", "webmanifest", "ipynb"],
         names: &[".babelrc", ".eslintrc", ".prettierrc", "composer.lock"],
         words: &[
             (0, "true false null"),

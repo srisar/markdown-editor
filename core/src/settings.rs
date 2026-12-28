@@ -61,6 +61,22 @@ impl MapColour {
     ];
 }
 
+/// What is behind the minimap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapBackground {
+    /// A little different from the editor.
+    Soft,
+    Darker,
+    /// That of the editor.
+    Same,
+}
+
+impl MapBackground {
+    /// With their names in the settings file.
+    pub const ALL: [(&str, MapBackground); 3] =
+        [("soft", MapBackground::Soft), ("darker", MapBackground::Darker), ("same", MapBackground::Same)];
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Font {
     /// Empty for the program's own choice.
@@ -89,6 +105,7 @@ pub struct Settings {
     pub minimap_width: i32,
     pub minimap_side: Side,
     pub minimap_colour: MapColour,
+    pub minimap_background: MapBackground,
     /// Whether the toolbar has its second row.
     pub toolbar: bool,
     pub toolbar_style: ToolbarStyle,
@@ -146,6 +163,7 @@ impl Default for Settings {
             minimap_width: 80,
             minimap_side: Side::Right,
             minimap_colour: MapColour::Text,
+            minimap_background: MapBackground::Soft,
             toolbar: true,
             toolbar_style: ToolbarStyle::Glossy,
             coloured_icons: true,
@@ -197,11 +215,8 @@ impl Settings {
                 ("minimap_width", _) => read_number(value, 40, 300, &mut s.minimap_width),
                 ("minimap_side", "left") => s.minimap_side = Side::Left,
                 ("minimap_side", "right") => s.minimap_side = Side::Right,
-                ("minimap_colour", name) => {
-                    if let Some((_, colour)) = MapColour::ALL.iter().find(|(other, _)| *other == name) {
-                        s.minimap_colour = *colour;
-                    }
-                }
+                ("minimap_colour", name) => read_name(name, &MapColour::ALL, &mut s.minimap_colour),
+                ("minimap_background", name) => read_name(name, &MapBackground::ALL, &mut s.minimap_background),
                 ("coloured_icons", _) => read_bool(value, &mut s.coloured_icons),
                 ("maximized", _) => read_bool(value, &mut s.maximized),
                 ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
@@ -315,10 +330,11 @@ impl Settings {
             ToolbarStyle::Glossy => "toolbar_style=glossy\n",
         };
         out += &format!(
-            "minimap_width={}\nminimap_side={}\nminimap_colour={}\n",
+            "minimap_width={}\nminimap_side={}\nminimap_colour={}\nminimap_background={}\n",
             self.minimap_width,
             if self.minimap_side == Side::Left { "left" } else { "right" },
-            MapColour::ALL.iter().find(|(_, colour)| *colour == self.minimap_colour).map_or("text", |(name, _)| name),
+            name_of(self.minimap_colour, &MapColour::ALL),
+            name_of(self.minimap_background, &MapBackground::ALL),
         );
         out += &format!(
             "bullet={}\nnumber={}\ncode_indent={}\ncode_language={}\n",
@@ -344,6 +360,16 @@ fn read_number(value: &str, least: i32, most: i32, target: &mut i32) {
     if let Ok(number) = value.parse::<i32>() {
         *target = number.clamp(least, most);
     }
+}
+
+fn read_name<T: Copy>(name: &str, all: &[(&str, T)], target: &mut T) {
+    if let Some((_, value)) = all.iter().find(|(other, _)| *other == name) {
+        *target = *value;
+    }
+}
+
+fn name_of<'a, T: PartialEq>(value: T, all: &[(&'a str, T)]) -> &'a str {
+    all.iter().find(|(_, other)| *other == value).map_or("", |(name, _)| name)
 }
 
 fn read_bool(value: &str, target: &mut bool) {

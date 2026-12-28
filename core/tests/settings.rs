@@ -35,6 +35,7 @@ fn settings_round_trip() {
         minimap_width: 120,
         minimap_side: Side::Left,
         minimap_colour: MapColour::Teal,
+        minimap_background: MapBackground::Darker,
         toolbar_style: ToolbarStyle::Groups,
         coloured_icons: false,
         code_indent: 2,
@@ -65,6 +66,12 @@ fn out_of_range_values_are_limited() {
 fn the_minimap_has_limits() {
     let s = Settings::parse("minimap_width=5\nminimap_side=top\nminimap_colour=pink");
     assert_eq!((s.minimap_width, s.minimap_side, s.minimap_colour), (40, Side::Right, MapColour::Text));
+    assert_eq!(Settings::parse("minimap_background=x").minimap_background, MapBackground::Soft);
+    for (name, background) in MapBackground::ALL {
+        let s = Settings::parse(&format!("minimap_background={name}"));
+        assert_eq!(s.minimap_background, background);
+        assert!(s.serialize().contains(&format!("minimap_background={name}\n")));
+    }
     assert_eq!(Settings::parse("minimap_width=9999").minimap_width, 300);
     for (name, colour) in MapColour::ALL {
         let s = Settings::parse(&format!("minimap_colour={name}"));

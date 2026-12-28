@@ -17,7 +17,8 @@ a place that looks right.
   the usual scroll bar stays. View > Minimap switches it off.
 
 - The settings have a page for it: its width, with bigger letters in a wider one, its side, and its colour, which is
-  that of the text or a single one. The thin bar is always at the edge of the window.
+  that of the text or a single one. The thin bar is always at the edge of the window. Its background is a bit different
+  from that of the editor, so that it stays a part of its own, or darker, or the same.
 
 Not in this step: marks for what was found, and lines for headings.
 

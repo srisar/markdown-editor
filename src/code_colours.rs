@@ -170,14 +170,28 @@ impl Sci {
         matches!(self.look_at(place), Look::Str | Look::Comment)
     }
 
-    /// The bracket beside the caret, first of all the one before it, and its partner if it has one.
-    pub fn bracket_at(&self, caret: usize) -> Option<(usize, Option<usize>)> {
+    /// The bracket beside the caret, first of all the one before it, and its partner if it has one. Brackets in text
+    /// only don't count where it has its colours, so more of it gets them, at most `most` bytes. `None` if that isn't
+    /// enough to tell.
+    pub fn bracket_at(&self, caret: usize, most: usize) -> Option<(usize, Option<usize>)> {
         let is_bracket = |place: &usize| {
             let c = self.send(SCI_GETCHARAT, *place, 0) as u8;
             b"()[]{}".contains(&c) && !self.is_quoted(*place)
         };
         let place = caret.checked_sub(1).into_iter().chain([caret]).find(is_bracket)?;
-        Some((place, usize::try_from(self.send(SCI_BRACEMATCH, place, 0)).ok()))
+        let limit = (self.send(SCI_GETENDSTYLED, 0, 0) as usize).saturating_add(most);
+        loop {
+            let partner = usize::try_from(self.send(SCI_BRACEMATCH, place, 0)).ok();
+            let needed = partner.map_or(self.len(), |partner| partner + 1);
+            let coloured = self.send(SCI_GETENDSTYLED, 0, 0) as usize;
+            if needed > coloured && needed > limit {
+                return None;
+            }
+            self.colour_to(needed);
+            if self.send(SCI_GETENDSTYLED, 0, 0) as usize <= coloured {
+                return Some((place, partner));
+            }
+        }
     }
 
     /// The colours for code, or none for plain text.
@@ -501,11 +515,45 @@ mod tests {
     }
 
     #[test]
+    fn a_hash_in_a_script_is_only_a_name() {
+        let text = "class A {\n  #a = 0;\n  #inc(x) {\n    b();\n  }\n}\n";
+        with_editor(|sci| {
+            for name in ["JavaScript", "TypeScript", "Swift"] {
+                looks(sci, named(name).unwrap(), text);
+                let at = |mark: &str| text.find(mark).unwrap();
+                let partner = |place: usize| sci.bracket_at(place + 1, usize::MAX);
+                let (method, class) = (at(") {") + 2, at("A {") + 2);
+                assert_eq!(partner(method), Some((method, Some(at("  }") + 2))), "{name}");
+                assert_eq!(partner(class), Some((class, Some(text.len() - 2))), "{name}");
+            }
+        });
+        check("Swift", "let p = #\"\"\"\nx\n\"\"\"#\nlet q = 1\n", &[("x", Str), ("1", Number)]);
+        check("HTML", "<% if (a) { // it\n b = \"(\"; %>", &[("if", Keyword), ("// it", Comment), ("\"(", Str)]);
+    }
+
+    #[test]
+    fn brackets_beyond_the_colours() {
+        with_editor(|sci| {
+            let text = "fn f() {\n    g(\"}\");\n}";
+            looks(sci, named("Rust").unwrap(), text);
+            let last = Some((7, Some(text.len() - 1)));
+            sci.send(SCI_STARTSTYLING, 9, 0);
+            assert_eq!(sci.bracket_at(8, usize::MAX), last);
+            sci.send(SCI_STARTSTYLING, 9, 0);
+            assert_eq!(sci.bracket_at(8, 2), None);
+            // What has no partner takes all of the text to tell.
+            looks(sci, named("Rust").unwrap(), "f(\")\"\n");
+            sci.send(SCI_STARTSTYLING, 2, 0);
+            assert_eq!(sci.bracket_at(2, usize::MAX), Some((1, None)));
+        });
+    }
+
+    #[test]
     fn brackets_find_their_partners() {
         with_editor(|sci| {
             let text = "f(\")\", [1, 2]) // (\n)";
             looks(sci, named("Rust").unwrap(), text);
-            let at = |place: usize| sci.bracket_at(place);
+            let at = |place: usize| sci.bracket_at(place, usize::MAX);
             assert_eq!(at(1), Some((1, Some(13))));
             assert_eq!(at(2), Some((1, Some(13))));
             assert_eq!(at(14), Some((13, Some(1))));
@@ -515,7 +563,7 @@ mod tests {
             assert_eq!((at(4), at(text.find("(\n").unwrap() + 1)), (None, None));
             assert_eq!(at(text.len()), Some((text.len() - 1, None)));
             assert_eq!(at(0), None);
-            assert_eq!(sci.bracket_at(6), None);
+            assert_eq!(sci.bracket_at(6, usize::MAX), None);
         });
     }
 

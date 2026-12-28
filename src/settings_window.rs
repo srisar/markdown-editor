@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use mdcore::blocks::ListStyle;
 use mdcore::code::LANGUAGES;
 use mdcore::scripts::{self, SCRIPTS};
-use mdcore::settings::{Font, MapColour, Settings, Side, ToolbarStyle};
+use mdcore::settings::{Font, MapBackground, MapColour, Settings, Side, ToolbarStyle};
 use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
@@ -57,6 +57,7 @@ const FONT: i32 = 30;
 const MAP_WIDTH: i32 = 36;
 const MAP_SIDE: i32 = 37;
 const MAP_COLOUR: i32 = 38;
+const MAP_BACKGROUND: i32 = 39;
 const INDENT: i32 = 40;
 const NEW_EOL: i32 = 41;
 const BULLET: i32 = 42;
@@ -87,6 +88,8 @@ const MAP_WIDTHS: [i32; 9] = [40, 60, 80, 100, 120, 160, 200, 250, 300];
 /// For `MapColour::ALL`, in the same order.
 const MAP_COLOURS: [&str; MapColour::ALL.len()] =
     ["As in the text", "Grey", "Blue", "Teal", "Green", "Orange", "Red", "Purple"];
+/// The same for `MapBackground::ALL`.
+const MAP_BACKGROUNDS: [&str; MapBackground::ALL.len()] = ["A bit different", "Darker", "Same as the editor"];
 
 type Get<T> = fn(&mut Settings) -> &mut T;
 
@@ -326,6 +329,8 @@ pub fn show(
     map.list(&dialog, MAP_SIDE, "Side", &["Left", "Right"], (settings.minimap_side == Side::Right) as usize)?;
     let chosen = MapColour::ALL.iter().position(|(_, colour)| *colour == settings.minimap_colour).unwrap_or(0);
     map.list(&dialog, MAP_COLOUR, "Colour", &MAP_COLOURS, chosen)?;
+    let place = MapBackground::ALL.iter().position(|(_, back)| *back == settings.minimap_background).unwrap_or(0);
+    map.list(&dialog, MAP_BACKGROUND, "Background", &MAP_BACKGROUNDS, place)?;
     map.lines(&dialog, ["It is there for code and plain text, and for markdown", "while the preview is hidden."])?;
 
     let (mut files, mut openers) = (Page::new(), Vec::new());
@@ -642,6 +647,8 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.minimap_side = if chosen == 0 { Side::Left } else { Side::Right });
         } else if let (MAP_COLOUR, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.minimap_colour = MapColour::ALL[chosen].1);
+        } else if let (MAP_BACKGROUND, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.minimap_background = MapBackground::ALL[chosen].1);
         } else if let (STYLE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.toolbar_style = STYLES[chosen].1);
             dialog.set_glossy(STYLES[chosen].1 == ToolbarStyle::Glossy);

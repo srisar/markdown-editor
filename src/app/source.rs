@@ -1,7 +1,13 @@
 //! Editing source code: comments, indentation, brackets and folding.
+use mdcore::languages::Look;
 use mdcore::{comments, indent};
 
 use super::*;
+
+/// With more changes than this, all of the lines are replaced at once, which is a lot faster.
+const MANY: usize = 500;
+/// How many bytes can get their colours to find a bracket's partner, each time the caret moves.
+const NEARBY: usize = 100_000;
 
 impl App {
     fn code(&self) -> Option<&'static Language> {
@@ -66,12 +72,40 @@ impl App {
         // A page can have scripts, which have marks of their own.
         let start = range.start + text.len() - text.trim_start().len();
         self.sci.colour_to(start + 1);
-        let style = self.sci.send(SCI_GETSTYLEINDEXAT, start, 0) as u8;
-        let Some(marks) = comments::marks(language, end, style) else { return };
-        let Some(edits) = comments::toggle(&text, marks) else {
+        // There is no style after the end.
+        let styled = start.min(self.sci.len().saturating_sub(1));
+        let style = self.sci.send(SCI_GETSTYLEINDEXAT, styled, 0) as u8;
+        let Some(mut marks) = comments::marks(language, end, style) else { return };
+        let is_page = language.lexer == "hypertext" && matches!(marks, comments::Marks::Around(..));
+        if is_page && self.sci.with_text(|text| text.get(..start).is_some_and(comments::is_in_style)) {
+            marks = comments::Marks::Around("/*", "*/");
+        }
+        // Lines in the middle of a comment would end it.
+        let is_inside = match marks {
+            comments::Marks::Around(open, _) => {
+                start < self.sci.len()
+                    && self.sci.look_at(start) == Look::Comment
+                    && !text.trim_start().starts_with(open)
+            }
+            comments::Marks::Line(_) => false,
+        };
+        let Some(edits) = comments::toggle(&text, marks).filter(|_| !is_inside) else {
             self.notify("There is a comment in these lines already");
             return;
         };
+        if edits.len() > MANY {
+            let (mut changed, mut from) = (String::with_capacity(text.len() + 4 * edits.len()), 0);
+            for edit in &edits {
+                changed += &text[from..edit.at];
+                changed += &edit.insert;
+                from = edit.at + edit.remove;
+            }
+            changed += &text[from..];
+            self.sci.replace(range.clone(), &changed);
+            self.sci.select(range.start..range.start + changed.len());
+            self.sci.send(SCI_CHOOSECARETX, 0, 0);
+            return;
+        }
         self.as_one_step(|| {
             for edit in edits.iter().rev() {
                 let at = range.start + edit.at;
@@ -163,7 +197,7 @@ impl App {
     pub(super) fn show_brackets(&self) {
         let selection = self.sci.selection();
         let is_caret = self.code().is_some() && selection.is_empty();
-        let found = is_caret.then(|| self.sci.bracket_at(selection.end)).flatten();
+        let found = is_caret.then(|| self.sci.bracket_at(selection.end, NEARBY)).flatten();
         match found {
             Some((place, Some(partner))) => self.sci.send(SCI_BRACEHIGHLIGHT, place, partner as isize),
             Some((place, None)) => self.sci.send(SCI_BRACEBADLIGHT, place, 0),
@@ -173,7 +207,7 @@ impl App {
 
     /// Goes behind the partner of the bracket beside the caret, so that the next time leads back.
     fn go_to_partner(&self) {
-        if let Some((_, Some(partner))) = self.sci.bracket_at(self.sci.selection().end) {
+        if let Some((_, Some(partner))) = self.sci.bracket_at(self.sci.selection().end, usize::MAX) {
             self.sci.select(partner + 1..partner + 1);
             self.sci.send(SCI_CHOOSECARETX, 0, 0);
         }
@@ -192,7 +226,8 @@ impl App {
     /// Folds the innermost block with the caret that isn't folded yet.
     fn fold_here(&self) {
         let line = self.sci.line_at(self.sci.selection().end);
-        self.sci.colour_to(self.sci.line_range(line).end + 1);
+        // Up to a line's end, some languages lose what can be folded.
+        self.sci.colour_to(self.sci.send(SCI_POSITIONFROMLINE, line + 1, 0) as usize);
         let mut block = Some(line);
         while let Some(line) = block {
             if self.is_fold(line) && self.sci.send(SCI_GETFOLDEXPANDED, line, 0) != 0 {
