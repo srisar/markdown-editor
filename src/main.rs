@@ -25,6 +25,7 @@ mod script_fonts;
 mod settings_window;
 mod table_grid;
 mod theme;
+mod tip;
 mod toolbar;
 mod updates;
 mod viewer;

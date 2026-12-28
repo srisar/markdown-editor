@@ -42,6 +42,7 @@ mod minimap;
 mod plain_text;
 mod preview_editing;
 mod source;
+mod tab_bar;
 mod table_editing;
 mod tabs;
 
@@ -126,6 +127,7 @@ pub struct App {
     /// All documents, in the order of their tabs, and which of them is in use.
     tabs: RefCell<Vec<tabs::Tab>>,
     tab: Cell<usize>,
+    tab_bar: tab_bar::TabBar,
     path: RefCell<Option<PathBuf>>,
     encoding: Cell<Encoding>,
     /// Whether another encoding was chosen since the file was saved.
@@ -268,6 +270,7 @@ pub fn run() -> Result<()> {
             config,
             tabs: RefCell::default(),
             tab: Cell::new(0),
+            tab_bar: tab_bar::TabBar::new(hwnd, instance)?,
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
@@ -337,7 +340,7 @@ impl App {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
             self.sci.send(SCI_SETDRAGDROPENABLED, 0, 0);
-            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd] {
+            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd] {
                 DragAcceptFiles(window, true);
             }
         }
@@ -410,10 +413,24 @@ impl App {
         ((width as f32 * self.settings.borrow().split) as i32).clamp(least, (width - least).max(least))
     }
 
-    /// Positions the editor and the preview.
+    /// Where the text starts, below the toolbar and the tabs.
+    fn top(&self) -> i32 {
+        self.toolbar.height(self.client().right, &self.menu_look()) + self.tab_bar_height()
+    }
+
+    /// Positions the tabs, the editor and the preview.
     fn arrange(&self) {
         let client = self.client();
-        let top = self.toolbar.height(client.right, &self.menu_look());
+        let (top, tabs) = (self.top(), self.tab_bar_height());
+        unsafe {
+            let shown = if tabs > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let _ = SetWindowPos(
+                self.tab_bar.hwnd, None, 0, top - tabs, client.right, tabs, SWP_NOZORDER | SWP_NOACTIVATE | shown,
+            );
+        }
+        if tabs > 0 {
+            self.show_tab();
+        }
         let height = (client.bottom - top - self.scale(STATUS)).max(0);
         let (editor, preview) = match self.view() {
             View::Editor => (Some((0, client.right)), None),
@@ -500,6 +517,7 @@ impl App {
             set_menu_theme(dark);
         }
         self.toolbar.set_look(&self.menu_look());
+        self.tab_bar.set_look(&self.menu_look());
         self.find.set_look(&self.menu_look());
         self.map_changed();
         self.redraw();
@@ -659,6 +677,7 @@ impl App {
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{mark}{name} — {NAME}")));
         }
+        self.tab_bar.redraw();
     }
 
     fn shows_guide(&self) -> bool {
@@ -750,7 +769,7 @@ impl App {
         let theme = self.theme.get();
         let client = self.client();
         let look = self.menu_look();
-        let (bar, status) = (self.toolbar.height(client.right, &look), client.bottom - self.scale(STATUS));
+        let (bar, status) = (self.top(), client.bottom - self.scale(STATUS));
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let screen = BeginPaint(self.hwnd, &mut paint);
@@ -2035,7 +2054,9 @@ impl App {
             cmd::TAB_NEXT => self.go_to_neighbour(true),
             cmd::TAB_PREVIOUS => self.go_to_neighbour(false),
             cmd::TAB_CLOSE if self.shows_guide() => self.command(cmd::EXIT),
-            cmd::TAB_CLOSE => self.close_tab(self.tab.get()),
+            cmd::TAB_CLOSE => {
+                self.close_tab(self.tab.get());
+            }
             cmd::OPEN => self.open(),
             cmd::SAVE => {
                 self.save();
@@ -2223,7 +2244,7 @@ impl App {
         let (left, client) = (self.splitter_x(), self.client());
         self.view() == View::Split
             && (left..left + self.scale(SPLITTER)).contains(&x)
-            && y >= self.toolbar.height(client.right, &self.menu_look())
+            && y >= self.top()
             && y < client.bottom - self.scale(STATUS)
     }
 
@@ -2264,6 +2285,7 @@ impl App {
             WM_DPICHANGED => {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
                 self.toolbar.set_look(&self.menu_look());
+                self.tab_bar.set_look(&self.menu_look());
                 self.find.set_look(&self.menu_look());
                 unsafe {
                     let _ = DeleteObject(old.text.into());

@@ -67,6 +67,67 @@ pub fn scrolled(scroll: i32, shown: Range<i32>, room: i32, total: i32) -> i32 {
     scroll.max(least).min(shown.start).min(total - room).max(0)
 }
 
+/// Sizes of the parts of the row, in pixels.
+pub struct Sizes {
+    /// Before the first tab.
+    pub margin: i32,
+    /// The width of the buttons at the end.
+    pub button: i32,
+    /// The least and the greatest width of a tab.
+    pub least: i32,
+    pub most: i32,
+}
+
+/// Where everything in the row is, from left to right.
+#[derive(Debug, PartialEq)]
+pub struct Row {
+    /// Those that are scrolled out are partly or fully outside of `room`.
+    pub tabs: Vec<Range<i32>>,
+    /// Where tabs can be seen.
+    pub room: Range<i32>,
+    /// The button for a new document.
+    pub add: Range<i32>,
+    /// The button for the list of all tabs, if not all can be seen.
+    pub list: Option<Range<i32>>,
+    pub scroll: i32,
+}
+
+/// Places the tabs in a row of this width. `scroll` is how far it was scrolled, and `shown` a tab that has to be in
+/// sight.
+pub fn lay_out(wanted: &[i32], width: i32, sizes: &Sizes, scroll: i32, shown: Option<usize>) -> Row {
+    let wanted: Vec<i32> = wanted.iter().map(|width| (*width).min(sizes.most)).collect();
+    let all = width - sizes.margin - sizes.button;
+    let widths = widths(&wanted, all, sizes.least);
+    let total: i32 = widths.iter().sum();
+    let fits = total <= all;
+    let end = sizes.margin + if fits { total } else { (all - sizes.button).max(0) };
+    let room = sizes.margin..end;
+    let shown = shown.filter(|shown| *shown < widths.len()).map(|shown| {
+        let start = widths[..shown].iter().sum::<i32>();
+        start..start + widths[shown]
+    });
+    let last = (total - room.len() as i32).max(0);
+    let scroll = match shown {
+        Some(shown) => scrolled(scroll, shown, room.len() as i32, total),
+        None => scroll.clamp(0, last),
+    };
+    let mut left = sizes.margin - scroll;
+    let tabs = widths.iter().map(|width| {
+        left += width;
+        left - width..left
+    });
+    let tabs = tabs.collect();
+    let add = end..end + sizes.button;
+    let list = (!fits).then_some(add.end..add.end + sizes.button);
+    Row { tabs, room, add, list, scroll }
+}
+
+impl Row {
+    pub fn tab_at(&self, x: i32) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.contains(&x)).filter(|_| self.room.contains(&x))
+    }
+}
+
 /// The place that the tab `from` gets when its middle was dragged to `middle`.
 pub fn dropped_at(widths: &[i32], from: usize, middle: i32) -> usize {
     let mut left = 0;
@@ -84,7 +145,8 @@ pub fn names(paths: &[Option<&str>]) -> Vec<String> {
     let end = |parts: &[String], count: usize| parts[parts.len().saturating_sub(count)..].join("\\");
     let name = |(index, own): (usize, &Option<Vec<String>>)| {
         let Some(own) = own else { return "Untitled".to_string() };
-        let others = all.iter().enumerate().filter(|(other, _)| *other != index).filter_map(|(_, parts)| parts.as_ref());
+        let others = all.iter().enumerate().filter(|(other, _)| *other != index);
+        let others = others.filter_map(|(_, parts)| parts.as_ref());
         // With how many parts of the path no other file has the same.
         let is_shared = |count: usize| {
             let own = end(own, count).to_lowercase();
@@ -157,6 +219,46 @@ mod tests {
         // Nothing is left empty at the end after a tab is closed.
         assert_eq!(scrolled(200, 200..250, 100, 250), 150);
         assert_eq!(scrolled(80, 0..50, 100, 60), 0);
+    }
+
+    const SIZES: Sizes = Sizes { margin: 6, button: 30, least: 50, most: 200 };
+
+    #[test]
+    fn the_button_for_a_new_document_follows_the_last_tab() {
+        let row = lay_out(&[100, 60], 400, &SIZES, 0, Some(0));
+        assert_eq!(row, Row { tabs: vec![6..106, 106..166], room: 6..166, add: 166..196, list: None, scroll: 0 });
+        assert_eq!(lay_out(&[900], 400, &SIZES, 0, None).tabs, [6..206]);
+    }
+
+    #[test]
+    fn narrower_tabs_fill_the_row() {
+        let row = lay_out(&[200, 200, 200], 336, &SIZES, 0, Some(2));
+        assert_eq!((row.tabs, row.add, row.list), (vec![6..106, 106..206, 206..306], 306..336, None));
+    }
+
+    #[test]
+    fn too_many_tabs_scroll_and_can_be_listed() {
+        let row = lay_out(&[200; 6], 266, &SIZES, 0, Some(5));
+        // There is room for 200 of the 300 pixels.
+        assert_eq!((row.room.clone(), row.add.clone(), row.list.clone()), (6..206, 206..236, Some(236..266)));
+        assert_eq!((row.scroll, row.tabs[5].clone(), row.tabs[0].clone()), (100, 156..206, -94..-44));
+        // Without a tab that has to be seen, it stays where it was scrolled to, but not past the ends.
+        assert_eq!(lay_out(&[200; 6], 266, &SIZES, 40, None).scroll, 40);
+        assert_eq!(lay_out(&[200; 6], 266, &SIZES, 900, None).scroll, 100);
+        assert_eq!(lay_out(&[200; 6], 266, &SIZES, -9, None).scroll, 0);
+        assert_eq!(lay_out(&[200; 2], 266, &SIZES, 40, None).scroll, 0);
+    }
+
+    #[test]
+    fn only_tabs_in_sight_are_under_the_mouse() {
+        let row = lay_out(&[200; 6], 266, &SIZES, 0, Some(5));
+        assert_eq!([0, 6, 205, 206].map(|x| row.tab_at(x)), [None, Some(2), Some(5), None]);
+    }
+
+    #[test]
+    fn a_very_narrow_window_has_no_room_but_does_no_harm() {
+        let row = lay_out(&[200; 6], 40, &SIZES, 0, Some(5));
+        assert!(row.room.is_empty() && row.tab_at(6).is_none());
     }
 
     #[test]

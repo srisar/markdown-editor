@@ -92,6 +92,26 @@ impl App {
         // It has no colours yet, not even for the kind that was there before.
         self.sci.set_kind(self.kind(), self.theme.get());
         self.sci.send(SCI_SETTABWIDTH, self.settings.borrow().indent as usize, 0);
+        self.tabs_changed();
+    }
+
+    /// The names on the tabs.
+    pub(super) fn tab_names(&self) -> Vec<String> {
+        let paths: Vec<_> = (0..self.tabs.borrow().len()).map(|tab| self.path_of(tab)).collect();
+        let paths: Vec<_> = paths.iter().map(|path| path.as_ref().map(|path| path.to_string_lossy())).collect();
+        tabs::names(&paths.iter().map(Option::as_deref).collect::<Vec<_>>())
+    }
+
+    pub(super) fn path_of(&self, tab: usize) -> Option<PathBuf> {
+        let tabs = self.tabs.borrow();
+        tabs[tab].away.as_ref().map_or_else(|| self.path.borrow().clone(), |away| away.path.clone())
+    }
+
+    pub(super) fn move_tab(&self, from: usize, to: usize) {
+        let mut tabs = self.tabs.borrow_mut();
+        let tab = tabs.remove(from);
+        tabs.insert(to, tab);
+        self.tab.set(tabs::after_moving(self.tab.get(), from, to));
     }
 
     // ---- From one to another
@@ -164,6 +184,8 @@ impl App {
             self.hide_find();
         }
         self.size_margins();
+        // The toolbar has more rows for markdown than for code.
+        self.update_status();
         self.arrange();
         self.sci.fold_again(&away.folded);
         self.sci.select_again(&away.selected);
@@ -193,19 +215,30 @@ impl App {
 
     // ---- Closing
 
-    /// Closes a tab, unless the user wants to keep what isn't saved. After the last one there is an empty document.
-    pub(super) fn close_tab(&self, tab: usize) {
+    /// Closes all tabs, or all but one.
+    pub(super) fn close_tabs(&self, keep: Option<usize>) {
+        let count = self.tabs.borrow().len();
+        // From the end, so that the others keep their places.
+        let all_closed = (0..count).rev().filter(|tab| Some(*tab) != keep).all(|tab| self.close_tab(tab));
+        if keep.is_some() && all_closed {
+            self.go_to_tab(0);
+        }
+    }
+
+    /// Closes a tab. After the last one there is an empty document. Returns false if the user wants to keep what isn't
+    /// saved.
+    pub(super) fn close_tab(&self, tab: usize) -> bool {
         if self.is_tab_modified(tab) {
             self.go_to_tab(tab);
             if !self.may_discard() {
-                return;
+                return false;
             }
         }
         let count = self.tabs.borrow().len();
         let Some(next) = tabs::after_closing(self.tab.get(), tab, count) else {
             self.show_text("", Encoding::Utf8, None);
             self.focus_document();
-            return;
+            return true;
         };
         let is_shown = tab == self.tab.get();
         if is_shown {
@@ -217,9 +250,11 @@ impl App {
             self.take_out();
         }
         self.sci.release(closed.text);
+        self.tabs_changed();
+        true
     }
 
-    fn is_tab_modified(&self, tab: usize) -> bool {
+    pub(super) fn is_tab_modified(&self, tab: usize) -> bool {
         let tabs = self.tabs.borrow();
         tabs[tab].away.as_ref().map_or_else(|| self.modified(), |away| away.is_modified)
     }

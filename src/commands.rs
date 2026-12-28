@@ -49,6 +49,10 @@ pub const MINIMAP: u16 = 87;
 pub const TAB_NEXT: u16 = 88;
 pub const TAB_PREVIOUS: u16 = 89;
 pub const TAB_CLOSE: u16 = 90;
+pub const TAB_CLOSE_OTHERS: u16 = 91;
+pub const TAB_CLOSE_ALL: u16 = 92;
+pub const TAB_COPY_PATH: u16 = 93;
+pub const TAB_FOLDER: u16 = 94;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;
@@ -132,6 +136,8 @@ pub const CODE_LANGUAGE: u16 = 196;
 pub const CODE_COPY: u16 = 197;
 /// `RECENT + index`.
 pub const RECENT: u16 = 200;
+/// `TAB + index`, only in the list of tabs.
+pub const TAB: u16 = 300;
 
 /// Whether a command writes in the document. Its shortcut does nothing while the keyboard is somewhere else.
 pub fn writes(command: u16) -> bool {

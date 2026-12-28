@@ -126,6 +126,8 @@ icons! {
     FOLD_ALL = "\u{EA29}";
     UNFOLD_ALL = "\u{EA28}";
     MINIMAP = "\u{EAD9}";
+    PLUS = "\u{EB0B}";
+    FOLDER = "\u{F918}";
 }
 
 /// The icon of a command in a menu.
@@ -137,6 +139,9 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::SAVE_AS => SAVE_AS,
         cmd::SETTINGS => SETTINGS,
         cmd::EXIT => EXIT,
+        cmd::TAB_CLOSE => CLOSE,
+        cmd::TAB_COPY_PATH => COPY,
+        cmd::TAB_FOLDER => FOLDER,
         cmd::HELP => HELP,
         cmd::UPDATES => UPDATES,
         cmd::ABOUT => NOTE,
@@ -231,7 +236,7 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         GO_TO | SORT | SORT_BACK => [0x0B6E63, 0x5CCFB4],
         TEXT_TOOLS | UPPER | LOWER | MARKDOWN | PRINT => [0x0A55B8, 0x6CAEFF],
         DATE | KEYBOARD => [0x1C7430, 0x7FD08A],
-        FILES => [0xA86A00, 0xF2C14E],
+        FILES | FOLDER => [0xA86A00, 0xF2C14E],
         INDENT => [0x0B6E63, 0x5CCFB4],
         WINDOW => [0x6A37C2, 0xC3A2FF],
         FIND | REPLACE | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
