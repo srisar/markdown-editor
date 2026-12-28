@@ -1,6 +1,7 @@
 //! A drop-down for choosing from a long list, such as the fonts: a search box above the names.
 use std::cell::{Cell, RefCell};
 
+use mdcore::minimap::Scroll;
 use mdcore::search::search;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -16,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
+use crate::canvas::{Canvas, Round};
 use crate::gloss::{CHOSEN, EDGE, Gloss, ROUND};
 use crate::icons;
 use crate::menu::{self, Look, round};
@@ -28,6 +30,13 @@ const SEARCH: i32 = 38;
 const ROW: i32 = 32;
 const ROWS: i32 = 11;
 const PAD: i32 = 12;
+/// The part with the search box in the glossy look, and the space around the box.
+const GLOSSY_SEARCH: i32 = 44;
+const AROUND: i32 = 7;
+/// The thin bar for scrolling: the room for it, how wide it is, and its least height.
+const BAR: i32 = 12;
+const THUMB: i32 = 5;
+const LEAST: i32 = 24;
 const SAMPLE: f32 = 16.0;
 
 const EDIT: i32 = 1;
@@ -71,6 +80,11 @@ struct Picker<'a> {
     shown: RefCell<Vec<usize>>,
     /// Where the mouse was last seen, to tell real movement from the list scrolling under it.
     mouse: Cell<LPARAM>,
+    /// Where the mouse took the thin bar, and which row was the first one then.
+    drag: Cell<Option<(i32, usize)>>,
+    is_hot: Cell<bool>,
+    /// How far the wheel has turned that wasn't enough for a row yet.
+    wheel: Cell<i32>,
     /// Whether the button went down on the list. The window can open while it is still down from a double-click.
     pressed: Cell<bool>,
     done: Cell<bool>,
@@ -125,17 +139,17 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             )
         };
         let line = look.text_height();
-        let top = (look.scale(SEARCH) - line) / 2;
+        let top = (header(look) - line) / 2;
         let inside = RECT {
-            left: look.scale(PAD + 24),
+            left: icon_left(look) + look.scale(24),
             top,
-            right: area.right - area.left - look.scale(PAD),
+            right: area.right - area.left - icon_left(look),
             bottom: top + line,
         };
-        let list_style = LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL.0 as i32;
+        let list_style = LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT;
         let below = RECT {
             left: 1,
-            top: look.scale(SEARCH) + edge(look),
+            top: header(look) + edge(look),
             right: area.right - area.left - 1,
             bottom: area.bottom - area.top - 1 - edge(look),
         };
@@ -151,6 +165,9 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             drawing,
             shown: RefCell::default(),
             mouse: Cell::new(LPARAM(-1)),
+            drag: Cell::new(None),
+            is_hot: Cell::new(false),
+            wheel: Cell::new(0),
             pressed: Cell::new(false),
             done: Cell::new(false),
             picked: RefCell::new(None),
@@ -161,6 +178,16 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
         let _ = DeleteObject(picker.surface.into());
         Ok(picker.picked.take())
     }
+}
+
+/// The height of the part with the search box.
+fn header(look: &Look) -> i32 {
+    look.scale(if look.glossy.get() { GLOSSY_SEARCH } else { SEARCH })
+}
+
+/// Where the icon for searching starts.
+fn icon_left(look: &Look) -> i32 {
+    look.scale(if look.glossy.get() { AROUND + 8 } else { PAD })
 }
 
 /// The room above and below the names.
@@ -181,7 +208,7 @@ unsafe fn place(around: RECT, look: &Look) -> RECT {
     }
     let (screen, gap) = (monitor.rcWork, look.scale(3));
     let width = look.scale(WIDTH).max(around.right - around.left);
-    let height = look.scale(SEARCH + ROWS * ROW) + 2 * edge(look) + 1;
+    let height = header(look) + look.scale(ROWS * ROW) + 2 * edge(look) + 1;
     let below = around.bottom + gap;
     let above = around.top - gap - height;
     let top = if below + height > screen.bottom && above >= screen.top { above } else { below };
@@ -192,12 +219,8 @@ unsafe fn place(around: RECT, look: &Look) -> RECT {
 impl Picker<'_> {
     unsafe fn run(&self, field: RECT) {
         unsafe {
-            let dark = self.look.theme.dark;
-            let _ = SetWindowTheme(self.list, if dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
             round(self.window);
-            let cue = HSTRING::from(self.cue());
             self.ask(self.edit, WM_SETFONT, self.look.text.0 as usize, 0);
-            self.ask(self.edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
             self.ask(self.list, LB_SETITEMHEIGHT, 0, self.look.scale(ROW) as isize);
             let this = std::ptr::from_ref(self) as usize;
             SetWindowLongPtrW(self.window, GWLP_USERDATA, this as isize);
@@ -233,6 +256,29 @@ impl Picker<'_> {
 
     fn cue(&self) -> String {
         if self.names.can_type { "Search, or type another name".into() } else { format!("Search {}", self.names.title) }
+    }
+
+    /// Writes what the empty search box is for. Windows would do it in a grey that is hard to read on a dark
+    /// background.
+    unsafe fn paint_cue(&self) {
+        unsafe {
+            if GetWindowTextLengthW(self.edit) > 0 {
+                return;
+            }
+            let mut units: Vec<u16> = self.cue().encode_utf16().collect();
+            let mut area = RECT::default();
+            // Where typed text goes.
+            self.ask(self.edit, EM_GETRECT, 0, &raw mut area as isize);
+            let _ = HideCaret(Some(self.edit));
+            let dc = GetDC(Some(self.edit));
+            let before = SelectObject(dc, self.look.text.into());
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(bgr(self.look.theme.muted) as u32));
+            DrawTextW(dc, &mut units, &mut area, DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, before);
+            ReleaseDC(Some(self.edit), dc);
+            let _ = ShowCaret(Some(self.edit));
+        }
     }
 
     /// What is in the search box.
@@ -271,6 +317,7 @@ impl Picker<'_> {
             // Not drawn from this text, but screen readers read it.
             self.ask(self.list, LB_ADDSTRING, 0, HSTRING::from(self.name(*index)).as_ptr() as isize);
         }
+        self.make_room();
         self.ask(self.list, LB_SETCURSEL, current, 0);
         self.ask(self.list, LB_SETTOPINDEX, current.saturating_sub(ROWS as usize / 2), 0);
         self.ask(self.list, WM_SETREDRAW, 1, 0);
@@ -279,6 +326,110 @@ impl Picker<'_> {
             let _ = ShowWindow(self.list, if shown.is_empty() { SW_HIDE } else { SW_SHOWNA });
             let _ = InvalidateRect(Some(self.list), None, true);
             let _ = InvalidateRect(Some(self.window), None, false);
+            let _ = InvalidateRect(Some(self.edit), None, true);
+        }
+    }
+
+    // ---- Scrolling
+
+    fn scroll(&self) -> Scroll {
+        let first = self.ask(self.list, LB_GETTOPINDEX, 0, 0).max(0) as usize;
+        Scroll { lines: self.shown.borrow().len(), first, page: ROWS as usize, rows: 0 }
+    }
+
+    fn client(&self) -> RECT {
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.window, &mut client);
+        }
+        client
+    }
+
+    /// The room for the thin bar, beside the names.
+    fn bar(&self) -> RECT {
+        let (client, look) = (self.client(), self.look);
+        RECT {
+            left: client.right - 1 - look.scale(BAR),
+            top: header(look) + edge(look),
+            right: client.right - 1,
+            bottom: client.bottom - 1 - edge(look),
+        }
+    }
+
+    /// The names have the whole width if all of them can be seen.
+    fn make_room(&self) {
+        let bar = self.bar();
+        let right = if self.scroll().moves() { bar.left } else { bar.right };
+        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        unsafe {
+            let _ = SetWindowPos(self.list, None, 0, 0, right - 1, bar.bottom - bar.top, flags);
+        }
+    }
+
+    fn redraw_bar(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.window), Some(&self.bar()), false);
+        }
+    }
+
+    fn scroll_to(&self, first: usize) {
+        self.ask(self.list, LB_SETTOPINDEX, first, 0);
+        self.redraw_bar();
+    }
+
+    fn turn_wheel(&self, wparam: WPARAM) {
+        // How many rows go with a step of the wheel is a setting of Windows. All bits mean a whole page.
+        let mut rows = 3u32;
+        unsafe {
+            let _ = SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut rows).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+        }
+        let rows = rows.min(ROWS as u32) as i32;
+        let turned = self.wheel.get() + (wparam.0 >> 16) as i16 as i32 * rows;
+        let step = WHEEL_DELTA as i32;
+        self.wheel.set(turned % step);
+        let first = self.scroll().first as i32 - turned / step;
+        self.scroll_to(first.max(0) as usize);
+    }
+
+    /// Takes the thin bar at the mouse. Elsewhere, it comes to the mouse first.
+    fn press_bar(&self, x: i32, y: i32) {
+        let (bar, least) = (self.bar(), self.look.scale(LEAST));
+        let height = bar.bottom - bar.top;
+        let Some((at, long)) = self.scroll().thumb(height, least) else { return };
+        if x < bar.left || y < bar.top || y >= bar.bottom {
+            return;
+        }
+        if !(at..at + long).contains(&(y - bar.top)) {
+            self.scroll_to(self.scroll().first_for_thumb(y - bar.top - long / 2, height, least));
+        }
+        self.drag.set(Some((y, self.scroll().first)));
+        self.redraw_bar();
+        unsafe { SetCapture(self.window) };
+    }
+
+    fn mouse_moved(&self, x: i32, y: i32) {
+        let bar = self.bar();
+        if let Some((from, first)) = self.drag.get() {
+            let first = self.scroll().thumb_moved(first, y - from, bar.bottom - bar.top, self.look.scale(LEAST));
+            return self.scroll_to(first);
+        }
+        self.set_hot(x >= bar.left && y >= bar.top && y < bar.bottom);
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: self.window,
+            dwHoverTime: 0,
+        };
+        unsafe {
+            let _ = TrackMouseEvent(&mut track);
+        }
+    }
+
+    fn set_hot(&self, is_hot: bool) {
+        if self.is_hot.replace(is_hot) != is_hot {
+            self.redraw_bar();
         }
     }
 
@@ -303,6 +454,7 @@ impl Picker<'_> {
         let last = self.shown.borrow().len() as isize - 1;
         let current = self.ask(self.list, LB_GETCURSEL, 0, 0);
         self.ask(self.list, LB_SETCURSEL, (current + rows).clamp(0, last.max(0)) as usize, 0);
+        self.redraw_bar();
     }
 
     /// Handles a key in the search box. Returns true if it did.
@@ -319,21 +471,56 @@ impl Picker<'_> {
         true
     }
 
+    /// Everything but the names and the text.
+    fn draw_behind(&self, client: RECT) -> Canvas {
+        let (look, theme) = (self.look, self.look.theme);
+        let (header, pixel) = (header(look), look.scale(1).max(1));
+        let top = RECT { bottom: header, ..client };
+        let mut canvas = Canvas::new(client.right, client.bottom);
+        canvas.fill(client, &[surface(look)]);
+        let border = if look.glossy.get() {
+            let gloss = Gloss::of(theme);
+            canvas.fill(top, &[gloss.shades[0], surface(look)]);
+            canvas.fill(RECT { top: header - 2 * pixel, bottom: header - pixel, ..client }, &gloss.line[..1]);
+            canvas.fill(RECT { top: header - pixel, ..top }, &gloss.line[1..]);
+            // The box is let into the surface, so it has a bright line below.
+            let (side, round) = (look.scale(AROUND), Round::all(look.scale(6)));
+            let area = RECT { left: side, top: side, right: client.right - side, bottom: header - side - pixel };
+            let below = RECT { top: area.top + pixel, bottom: area.bottom + pixel, ..area };
+            canvas.shape(below, round, &[gloss.shine], 256);
+            canvas.framed(area, round, pixel, theme.accent, &[theme.editor]);
+            gloss.border
+        } else {
+            canvas.fill(top, &[theme.editor]);
+            canvas.fill(RECT { top: header - 1, ..top }, &[theme.border]);
+            theme.border
+        };
+        for edge in [
+            RECT { bottom: 1, ..client },
+            RECT { top: client.bottom - 1, ..client },
+            RECT { right: 1, ..client },
+            RECT { left: client.right - 1, ..client },
+        ] {
+            canvas.fill(edge, &[border]);
+        }
+        let bar = self.bar();
+        if let Some((at, long)) = self.scroll().thumb(bar.bottom - bar.top, look.scale(LEAST)) {
+            let is_hot = self.is_hot.get() || self.drag.get().is_some();
+            let (wide, end) = (look.scale(THUMB), bar.right - look.scale(EDGE) + 1);
+            let area = RECT { left: end - wide, top: bar.top + at, right: end, bottom: bar.top + at + long };
+            canvas.shape(area, Round::all(wide / 2), &[if is_hot { theme.text } else { theme.muted }], 170);
+        }
+        canvas
+    }
+
     unsafe fn paint(&self) {
         let (look, theme) = (self.look, self.look.theme);
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.window, &mut paint);
-            let mut client = RECT::default();
-            let _ = GetClientRect(self.window, &mut client);
-            FillRect(dc, &client, self.background);
-            let under = look.scale(SEARCH) - 1;
-            FillRect(dc, &RECT { top: under, ..client }, self.surface);
-            let border = if look.glossy.get() { Gloss::of(theme).border } else { theme.border };
-            let line = CreateSolidBrush(COLORREF(bgr(border) as u32));
-            FrameRect(dc, &client, line);
-            FillRect(dc, &RECT { top: under, bottom: under + 1, ..client }, line);
-            let _ = DeleteObject(line.into());
+            let client = self.client();
+            let under = header(look) - 1;
+            self.draw_behind(client).show(dc);
 
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(bgr(theme.muted) as u32));
@@ -343,7 +530,7 @@ impl Picker<'_> {
                 DrawTextW(dc, &mut units, &mut area, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 SelectObject(dc, before);
             };
-            write(icons::FIND, look.icons, RECT { left: look.scale(PAD), bottom: under, ..client }, DT_LEFT);
+            write(icons::FIND, look.icons, RECT { left: icon_left(look), bottom: under, ..client }, DT_LEFT);
             if self.shown.borrow().is_empty() {
                 let row = RECT { top: under, bottom: under + look.scale(3 * ROW), ..client };
                 write("Nothing found", look.text, row, DT_CENTER);
@@ -512,10 +699,22 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
     unsafe {
         let picker = (GetWindowLongPtrW(window, GWLP_USERDATA) as *const Picker).as_ref();
         let Some(picker) = picker else { return DefWindowProcW(window, message, wparam, lparam) };
+        let point = || (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
         match message {
             WM_PAINT => picker.paint(),
             WM_ERASEBKGND => return LRESULT(1),
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => picker.close(None),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => picker.press_bar(point().0, point().1),
+            WM_MOUSEMOVE => picker.mouse_moved(point().0, point().1),
+            WM_MOUSELEAVE => picker.set_hot(false),
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+            }
+            WM_CAPTURECHANGED => {
+                picker.drag.set(None);
+                picker.redraw_bar();
+            }
+            WM_MOUSEWHEEL => picker.turn_wheel(wparam),
             WM_CTLCOLORLISTBOX => return LRESULT(picker.surface.0 as isize),
             WM_CTLCOLOREDIT => {
                 let dc = HDC(wparam.0 as _);
@@ -556,13 +755,21 @@ extern "system" fn edit_procedure(
         let picker = &*(picker as *const Picker);
         match message {
             WM_KEYDOWN if picker.key(VIRTUAL_KEY(wparam.0 as u16)) => LRESULT(0),
+            WM_PAINT => {
+                let result = DefSubclassProc(edit, message, wparam, lparam);
+                picker.paint_cue();
+                result
+            }
             // Without this, Windows beeps for keys the box can't use.
             WM_CHAR if matches!(wparam.0, 9 | 13 | 27) => LRESULT(0),
             WM_CONTEXTMENU => {
                 let _ = menu::show_for_text_box(edit, picker.window, picker.look, lparam);
                 LRESULT(0)
             }
-            WM_MOUSEWHEEL => SendMessageW(picker.list, message, Some(wparam), Some(lparam)),
+            WM_MOUSEWHEEL => {
+                picker.turn_wheel(wparam);
+                LRESULT(0)
+            }
             _ => DefSubclassProc(edit, message, wparam, lparam),
         }
     }
@@ -586,6 +793,10 @@ extern "system" fn list_procedure(
                 {
                     picker.ask(list, LB_SETCURSEL, row, 0);
                 }
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                picker.turn_wheel(wparam);
                 LRESULT(0)
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
