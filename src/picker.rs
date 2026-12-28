@@ -104,7 +104,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             lpfnWndProc: Some(procedure),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: w!("MarkdownEditorPicker"),
+            lpszClassName: w!("StrykPicker"),
             ..Default::default()
         };
         // Fails harmlessly when the class is already there.
@@ -113,7 +113,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
         let owner = GetAncestor(owner, GA_ROOT);
         let area = place(field, look);
         let window = CreateWindowExW(
-            WS_EX_TOOLWINDOW, w!("MarkdownEditorPicker"), &HSTRING::from(names.title), WS_POPUP | WS_CLIPCHILDREN,
+            WS_EX_TOOLWINDOW, w!("StrykPicker"), &HSTRING::from(names.title), WS_POPUP | WS_CLIPCHILDREN,
             area.left, area.top, area.right - area.left, area.bottom - area.top,
             Some(owner), None, Some(instance), None,
         )?;

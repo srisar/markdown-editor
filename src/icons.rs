@@ -2,13 +2,16 @@
 use windows::Win32::Foundation::E_NOINTERFACE;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::AddFontMemResourceEx;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::LoadIconWithScaleDown;
+use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows::core::{Interface, PCWSTR, Result, w};
 
 use crate::commands as cmd;
 
 /// Only what is named here is in it.
 static FONT: &[u8] = include_bytes!("../vendor/tabler/icons.ttf");
-pub const NAME: PCWSTR = w!("Markdown Editor Icons");
+pub const NAME: PCWSTR = w!("Stryk Icons");
 
 macro_rules! icons {
     ($($name:ident = $icon:literal;)*) => {
@@ -115,6 +118,14 @@ icons! {
     KEYBOARD = "\u{EBD6}";
     INDENT = "\u{EB92}";
     WINDOW = "\u{EFE6}";
+    COMMENT = "\u{F588}";
+    PARTNER = "\u{EBCD}";
+    FOLDING = "\u{FAFA}";
+    FOLD = "\u{EE42}";
+    UNFOLD = "\u{EE43}";
+    FOLD_ALL = "\u{EA29}";
+    UNFOLD_ALL = "\u{EA28}";
+    MINIMAP = "\u{EAD9}";
 }
 
 /// The icon of a command in a menu.
@@ -181,9 +192,15 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::COLUMN_AFTER => COLUMN_AFTER,
         cmd::COLUMN_DELETE => COLUMN_DELETE,
         cmd::TABLE_TIDY => TIDY,
-        cmd::CODE_LANGUAGE => LANGUAGE,
+        cmd::CODE_LANGUAGE | cmd::MODE_MENU => LANGUAGE,
         cmd::PRINT => PRINT,
         cmd::GO_TO => GO_TO,
+        cmd::COMMENT => COMMENT,
+        cmd::PARTNER => PARTNER,
+        cmd::FOLD => FOLD,
+        cmd::UNFOLD => UNFOLD,
+        cmd::FOLD_ALL => FOLD_ALL,
+        cmd::UNFOLD_ALL => UNFOLD_ALL,
         cmd::UPPER => UPPER,
         cmd::LOWER => LOWER,
         cmd::SORT => SORT,
@@ -193,6 +210,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::TRIM => TRIM,
         cmd::DATE => DATE,
         cmd::SPACES => SPACES,
+        cmd::MINIMAP => MINIMAP,
         cmd::MARKDOWN => MARKDOWN,
         cmd::PLAIN => PLAIN,
         // In the order of the kinds of alerts.
@@ -208,6 +226,8 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
     let [on_light, on_dark] = match icon {
         OPEN | ALERT | PASTE | LIGHT | GLOSSY | WARNING => [0xA86A00, 0xF2C14E],
         SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
+        COMMENT => [0x1C7430, 0x7FD08A],
+        PARTNER | FOLDING => [0x6A37C2, 0xC3A2FF],
         GO_TO | SORT | SORT_BACK => [0x0B6E63, 0x5CCFB4],
         TEXT_TOOLS | UPPER | LOWER | MARKDOWN | PRINT => [0x0A55B8, 0x6CAEFF],
         DATE | KEYBOARD => [0x1C7430, 0x7FD08A],
@@ -223,6 +243,15 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         _ => return None,
     };
     Some(if dark { on_dark } else { on_light })
+}
+
+/// The program's own icon, made smooth in sizes that its file doesn't have.
+pub fn program(size: i32) -> Result<HICON> {
+    unsafe {
+        let module = GetModuleHandleW(None)?;
+        // The number that `build.rs` gives it.
+        LoadIconWithScaleDown(Some(module.into()), PCWSTR(1 as *const u16), size, size)
+    }
 }
 
 /// Makes the font known to GDI in this program. Windows takes it out when the program ends.

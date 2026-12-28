@@ -5,6 +5,8 @@
 pub struct On {
     /// `()`, `[]`, `{}` and quotes.
     pub brackets: bool,
+    /// Whether `'` is one of the quotes. In some languages it often stands alone.
+    pub apostrophes: bool,
     /// `*`, `_`, `~` and backticks.
     pub marks: bool,
 }
@@ -37,7 +39,8 @@ fn class(c: char, on: On) -> Option<Class> {
         ')' if on.brackets => Class::Close('('),
         ']' if on.brackets => Class::Close('['),
         '}' if on.brackets => Class::Close('{'),
-        '"' | '\'' if on.brackets => Class::Quote,
+        '"' if on.brackets => Class::Quote,
+        '\'' if on.brackets && on.apostrophes => Class::Quote,
         '*' | '_' | '~' | '`' if on.marks => Class::Mark,
         _ => return None,
     })

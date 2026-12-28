@@ -35,6 +35,16 @@ pub const EOL_MENU: u16 = 74;
 pub const ENCODING_MENU: u16 = 75;
 /// `ENCODING + index` into the encodings.
 pub const ENCODING: u16 = 76;
+/// For documents that are code.
+pub const COMMENT: u16 = 81;
+/// Goes to the other bracket.
+pub const PARTNER: u16 = 82;
+pub const FOLD: u16 = 83;
+pub const UNFOLD: u16 = 84;
+pub const FOLD_ALL: u16 = 85;
+pub const UNFOLD_ALL: u16 = 86;
+/// Shows or hides the small picture of the text.
+pub const MINIMAP: u16 = 87;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;
@@ -121,7 +131,7 @@ pub const RECENT: u16 = 200;
 
 /// Whether a command writes in the document. Its shortcut does nothing while the keyboard is somewhere else.
 pub fn writes(command: u16) -> bool {
-    matches!(command, MOVE_UP | MOVE_DOWN | BOLD..=IMAGE | NUMBERS..=TABLE_SIZE | UPPER..=DATE)
+    matches!(command, MOVE_UP | MOVE_DOWN | BOLD..=IMAGE | NUMBERS..=TABLE_SIZE | UPPER..=DATE | COMMENT)
         || (HEADING..=HEADING + 6).contains(&command)
 }
 
@@ -144,6 +154,8 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (a, VK_Z, WRAP), (a, VK_F, FILE_MENU), (a, VK_E, EDIT_MENU), (a, VK_I, INSERT_MENU), (a, VK_V, VIEW_MENU),
         (c, VK_P, PRINT), (c, VK_G, GO_TO), (c | s, VK_U, UPPER), (c, VK_U, LOWER), (ACCEL_VIRT_FLAGS(0), VK_F5, DATE),
         (a, VK_H, HELP_MENU), (ACCEL_VIRT_FLAGS(0), VK_F1, HELP),
+        (c, VK_OEM_2, COMMENT), (c, VK_DIVIDE, COMMENT), (c, VK_M, PARTNER),
+        (c | s, VK_OEM_4, FOLD), (c | s, VK_OEM_6, UNFOLD),
         (a, VK_UP, MOVE_UP), (a, VK_DOWN, MOVE_DOWN),
         (c, VK_OEM_PLUS, ZOOM_IN), (c, VK_ADD, ZOOM_IN), (c, VK_OEM_MINUS, ZOOM_OUT), (c, VK_SUBTRACT, ZOOM_OUT),
         (c, VK_0, ZOOM_RESET),

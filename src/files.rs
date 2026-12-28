@@ -54,6 +54,12 @@ pub fn add_picture(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBu
     Ok(path)
 }
 
+/// The settings in `folder`. Until there are any, those that the program had under its old name.
+pub fn read_settings(folder: &Path) -> Option<String> {
+    let read = |folder: &Path| std::fs::read_to_string(folder.join("settings.txt")).ok();
+    read(folder).or_else(|| read(&folder.with_file_name("Markdown Editor")))
+}
+
 fn temporary_name(target: &Path) -> PathBuf {
     let mut name = std::ffi::OsString::from(".");
     name.push(target.file_name().unwrap_or_default());
@@ -131,6 +137,22 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         std::fs::set_permissions(&path, permissions).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn settings_from_before_the_new_name_are_used_until_there_are_new_ones() {
+        let dir = folder("old name");
+        let (new, old) = (dir.join("Stryk"), dir.join("Markdown Editor"));
+        assert_eq!(read_settings(&new), None);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("settings.txt"), "theme=dark").unwrap();
+        assert_eq!(read_settings(&new).as_deref(), Some("theme=dark"));
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(read_settings(&new).as_deref(), Some("theme=dark"));
+        std::fs::write(new.join("settings.txt"), "theme=light").unwrap();
+        assert_eq!(read_settings(&new).as_deref(), Some("theme=light"));
+        assert_eq!(std::fs::read(old.join("settings.txt")).unwrap(), b"theme=dark");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

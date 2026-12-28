@@ -44,7 +44,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look) -> Result<Option<(usize, usiz
             lpfnWndProc: Some(procedure),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: w!("MarkdownEditorGrid"),
+            lpszClassName: w!("StrykGrid"),
             ..Default::default()
         };
         // Fails harmlessly when the class is already there.
@@ -54,7 +54,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look) -> Result<Option<(usize, usiz
         let (left, top) = place(field, width, height, look.scale(3));
         let window = CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            w!("MarkdownEditorGrid"),
+            w!("StrykGrid"),
             w!("Table size"),
             WS_POPUP,
             left,

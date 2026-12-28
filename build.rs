@@ -1,4 +1,4 @@
-//! Compiles the vendored Scintilla sources and embeds the application manifest and icon.
+//! Compiles the vendored Scintilla and Lexilla sources and embeds the application manifest and icon.
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -9,30 +9,17 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
     // The tests don't use all of them, which is no reason for a warning.
     println!("cargo:rustc-link-arg-bins=/IGNORE:4199");
-    let root = Path::new("vendor/scintilla");
-    let mut build = cc::Build::new();
-    build
-        .cpp(true)
-        .std("c++20")
-        .opt_level(2)
-        .define("NDEBUG", None)
-        .flag_if_supported("/utf-8")
-        .flag_if_supported("/EHsc")
-        .warnings(false)
-        .include(root.join("include"))
-        .include(root.join("src"));
-    for dir in ["src", "win32"] {
-        let mut files: Vec<_> = std::fs::read_dir(root.join(dir))
-            .expect("vendored Scintilla is missing")
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "cxx"))
-            // Only the DLL build needs an entry point.
-            .filter(|path| path.file_name().is_some_and(|name| name != "ScintillaDLL.cxx"))
-            .collect();
-        files.sort();
-        build.files(files);
-    }
+    let (root, lexilla) = (Path::new("vendor/scintilla"), Path::new("vendor/lexilla"));
+    let mut build = cpp();
+    build.include(root.join("include")).include(root.join("src"));
+    // Only the DLL build needs an entry point.
+    let is_used = |path: &PathBuf| path.file_name().is_some_and(|name| name != "ScintillaDLL.cxx");
+    build.files(sources(&root.join("src")).into_iter().chain(sources(&root.join("win32"))).filter(is_used));
     build.compile("scintilla");
+    let mut build = cpp();
+    build.include(root.join("include")).include(lexilla.join("include")).include(lexilla.join("lexlib"));
+    build.files(sources(&lexilla.join("lexlib")).into_iter().chain(sources(&lexilla.join("lexers"))));
+    build.file("src/lexers.cxx").compile("lexilla");
     for lib in ["user32", "gdi32", "imm32", "ole32", "oleaut32", "advapi32"] {
         println!("cargo:rustc-link-lib={lib}");
     }
@@ -47,6 +34,31 @@ fn main() {
     println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=vendor/scintilla");
+    println!("cargo:rerun-if-changed=vendor/lexilla");
+    println!("cargo:rerun-if-changed=src/lexers.cxx");
+}
+
+fn cpp() -> cc::Build {
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .std("c++20")
+        .opt_level(2)
+        .define("NDEBUG", None)
+        .flag_if_supported("/utf-8")
+        .flag_if_supported("/EHsc")
+        .warnings(false);
+    build
+}
+
+fn sources(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("{} is missing: {error}", dir.display()))
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "cxx"))
+        .collect();
+    files.sort();
+    files
 }
 
 /// The contents of a `.res` file, which the linker takes, with an icon as number 1. This is what Windows'

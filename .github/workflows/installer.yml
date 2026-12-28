@@ -28,7 +28,7 @@ jobs:
         id: version
         run: |
           $package = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages |
-            Where-Object name -eq 'markdown-editor'
+            Where-Object name -eq 'stryk'
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$($package.version)") {
             throw "The tag is $env:GITHUB_REF_NAME but Cargo.toml says $($package.version)."
           }
@@ -44,13 +44,13 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$env:VERSION" installer\markdown-editor.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$env:VERSION" installer\stryk.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Test the installer
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: ./installer/test.ps1 -Setup "target\installer\markdown-editor-$env:VERSION-setup.exe"
+        run: ./installer/test.ps1 -Setup "target\installer\stryk-$env:VERSION-setup.exe"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -73,4 +73,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" ./*.exe --repo "$GITHUB_REPOSITORY" --title "Markdown Editor $TAG" --generate-notes --verify-tag
+        run: gh release create "$TAG" ./*.exe --repo "$GITHUB_REPOSITORY" --title "Stryk $TAG" --generate-notes --verify-tag

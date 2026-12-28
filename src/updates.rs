@@ -15,10 +15,10 @@ use crate::dialog::{Content, Dialog, FIELD, Role};
 use crate::menu::Look;
 
 const HOST: PCWSTR = w!("github.com");
-const LATEST: PCWSTR = w!("/srisar/markdown-editor/releases/latest");
+const LATEST: PCWSTR = w!("/srisar/stryk/releases/latest");
 /// Where the user can download it. It leads on to the page of the newest version. Asking for that has no limit, which
 /// GitHub's service for programs does have, for everybody behind the same address together.
-const PAGE: PCWSTR = w!("https://github.com/srisar/markdown-editor/releases/latest");
+const PAGE: PCWSTR = w!("https://github.com/srisar/stryk/releases/latest");
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -144,7 +144,7 @@ fn ask<T>(get: impl Fn() -> Result<T>) -> Result<T> {
 fn get(host: PCWSTR, path: PCWSTR) -> Result<(u32, String)> {
     unsafe {
         // GitHub wants every program to have a name.
-        let name = w!("Markdown-Editor");
+        let name = w!("Stryk");
         let session = Handle::new(WinHttpOpen(name, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
         WinHttpSetTimeouts(session.0, PATIENCE, PATIENCE, PATIENCE, PATIENCE)?;
         let server = Handle::new(WinHttpConnect(session.0, host, INTERNET_DEFAULT_HTTPS_PORT, 0))?;

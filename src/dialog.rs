@@ -93,7 +93,7 @@ impl Dialog {
                 lpfnWndProc: Some(procedure),
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
-                lpszClassName: w!("MarkdownEditorDialog"),
+                lpszClassName: w!("StrykDialog"),
                 ..Default::default()
             };
             // Fails harmlessly when the class is already there.
@@ -107,7 +107,7 @@ impl Dialog {
             let mut around = RECT::default();
             GetWindowRect(owner, &mut around)?;
             let window = CreateWindowExW(
-                extended, w!("MarkdownEditorDialog"), &HSTRING::from(title), style,
+                extended, w!("StrykDialog"), &HSTRING::from(title), style,
                 (around.left + around.right - width) / 2, (around.top + around.bottom - height) / 2, width, height,
                 Some(owner), None, Some(instance), None,
             )?;

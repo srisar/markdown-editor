@@ -1,21 +1,24 @@
 <p align="center">
-  <img src="assets/icon.svg" width="112" alt="Markdown Editor logo">
+  <img src="assets/logo.png" width="112" alt="The Stryk logo: a slanted S of glass">
 </p>
 
-<h1 align="center">Markdown Editor</h1>
+<h1 align="center">Stryk</h1>
 
 <p align="center">
-  <strong>A fast, native markdown editor for Windows.</strong><br>
-  Write markdown on one side, or type straight into the preview on the other.
+  <strong>Instant editing. Zero friction.</strong><br>
+  A fast, native editor for markdown, text and source code on Windows.
 </p>
 
 <p align="center">
-  <a href="https://github.com/srisar/markdown-editor/releases/latest"><img src="https://img.shields.io/github/v/release/srisar/markdown-editor?label=download" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/srisar/markdown-editor" alt="MIT license"></a>
+  <a href="https://github.com/srisar/stryk/releases/latest"><img src="https://img.shields.io/github/v/release/srisar/stryk?label=download" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/srisar/stryk" alt="MIT license"></a>
 </p>
 
-Markdown Editor is a free, open-source editor for markdown files. It is a single native program of about 3 MB, without a
-browser inside, so it opens quickly and stays light. It works offline, and your documents never leave your computer.
+Stryk is a free, open-source editor for markdown, plain text and source code. Write markdown on one side, or type straight
+into the preview on the other. It is a single native program of less than 4 MB, without a browser inside, so it opens
+quickly and stays light. It works offline, and your documents never leave your computer.
+
+Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings and the files that open with it.
 
 <p align="center">
   <img src="docs/images/editor-and-preview.png" width="820" alt="A document about the night sky: the markdown on the left, and on the right how it looks, with a tip, a table, a task list and coloured code">
@@ -29,7 +32,9 @@ browser inside, so it opens quickly and stays light. It works offline, and your 
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked.
-- **A plain text editor too:** `.txt` and other files open as they are, without markdown. Sort lines, change the case, go to a line, see spaces, and change the encoding or the line endings.
+- **Source code too:** about 50 languages with colours, from Python and JavaScript to C++ and SQL, also in files of many megabytes. With matching brackets, folding, comments by shortcut and indentation that follows the file.
+- **A minimap:** a small picture of the text next to the scroll bar or in place of it, to see where you are and go anywhere with one click.
+- **A plain text editor as well:** `.txt` and other files open as they are, without markdown. Sort lines, change the case, go to a line, see spaces, and change the encoding or the line endings.
 - **A font for each language:** choose one font for Tamil, another for Hindi or Japanese, and keep your favourite for English, all in the same document.
 - **Print** a document as the preview shows it, on paper or as a PDF file.
 - **Pictures by pasting or dropping:** they are kept next to your document, so both can move together.
@@ -44,11 +49,15 @@ browser inside, so it opens quickly and stays light. It works offline, and your 
   </tr>
 </table>
 
+<p align="center">
+  <img src="docs/images/source-code.png" width="820" alt="Source code in Rust with colours, marked brackets, folding in the margin and the minimap on the right">
+</p>
+
 ## Install
 
 Needs Windows 10 (version 1703 or later) or Windows 11, 64-bit.
 
-1. Download `markdown-editor-<version>-setup.exe` from the [latest release](https://github.com/srisar/markdown-editor/releases/latest).
+1. Download `stryk-<version>-setup.exe` from the [latest release](https://github.com/srisar/stryk/releases/latest).
 2. Run it. The setup isn't signed yet, so Windows SmartScreen may warn the first time. Choose **More info > Run anyway**.
 
 It installs for you only, so it needs no administrator rights. To update, run a newer setup; your settings stay. To
@@ -79,30 +88,30 @@ There is no account, no advertising and no tracking. The program goes online onl
 updates**, which asks GitHub for the number of the newest version. Links open in your browser, and only when you click
 them. Pictures on the web aren't loaded.
 
-Settings are in `%APPDATA%\Markdown Editor`.
+Settings are in `%APPDATA%\Stryk`.
 
 ## Build it yourself
 
 You need [Rust](https://rustup.rs) and the C++ build tools of Visual Studio.
 
 ```powershell
-git clone https://github.com/srisar/markdown-editor
-cd markdown-editor
+git clone https://github.com/srisar/stryk
+cd stryk
 cargo run --release
 ```
 
 [docs/development.md](docs/development.md) explains how the code is organised, how to test it and how releases are made.
-Found a bug or missing something? [Open an issue](https://github.com/srisar/markdown-editor/issues).
+Found a bug or missing something? [Open an issue](https://github.com/srisar/stryk/issues).
 
 ## Credits
 
-- **Editor:** [Scintilla](https://www.scintilla.org) by Neil Hodgson, under [its own licence](vendor/scintilla/License.txt).
+- **Editor:** [Scintilla](https://www.scintilla.org) and, for the colours of source code, [Lexilla](https://www.scintilla.org/Lexilla.html), both by Neil Hodgson, under [their own licence](vendor/lexilla/License.txt).
 - **Icons:** [Tabler Icons](https://tabler.io/icons) by Paweł Kuna (MIT).
 - **Reading markdown:** [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) (MIT). This and the other crates are listed in [THIRD-PARTY.txt](THIRD-PARTY.txt).
 
 ## License
 
-Markdown Editor is free and open source under the [MIT License](LICENSE). The parts above keep their own licences. The
+Stryk is free and open source under the [MIT License](LICENSE). The parts above keep their own licences. The
 Gravitide name belongs to Gravitide and is not covered by the MIT License.
 
 <p align="center">Built by <a href="https://gravitide.dev">Gravitide</a> from Sri Lanka with Love ❤️</p>

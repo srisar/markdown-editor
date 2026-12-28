@@ -1,8 +1,10 @@
-//! Being a plain text editor: documents that aren't markdown, tools for any text, and the status bar.
+//! Being a text editor: documents that are plain text or code, tools for any text, and the status bar.
+use mdcore::languages::{Kind, LANGUAGES, kind_by_name, kind_of, search_words};
 use mdcore::lines;
 use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
 
 use super::*;
+use crate::picker::{self, List, Picked};
 use crate::{go_to, printing};
 use mdcore::model::parse_with;
 
@@ -30,23 +32,32 @@ pub(super) struct Part {
 impl App {
     // ---- What kind of document it is
 
-    /// Whether the document isn't markdown. Then there is no preview, and nothing gets a look of its own.
-    pub(super) fn is_plain(&self) -> bool {
-        self.sci.plain.get()
+    pub(super) fn kind(&self) -> Kind {
+        self.sci.kind.get()
     }
 
-    /// Shows the document as plain text or as markdown.
-    pub(super) fn set_plain(&self, plain: bool) {
-        // Tabs are kept in files that are made with them, such as tables for other programs.
-        let has_tabs = plain && self.sci.with_text(|text| text.contains('\t'));
-        self.sci.send(SCI_SETUSETABS, has_tabs as usize, 0);
-        if plain == self.is_plain() {
+    /// Whether the document isn't markdown, but plain text or code. Then there is no preview.
+    pub(super) fn is_plain(&self) -> bool {
+        self.kind() != Kind::Markdown
+    }
+
+    /// Shows the document as markdown, as plain text or as code in a language.
+    pub(super) fn set_kind(&self, kind: Kind) {
+        self.set_indent(kind);
+        if kind == self.kind() {
             return;
         }
-        if plain {
+        let was_plain = self.is_plain();
+        if kind != Kind::Markdown {
             self.leave_preview();
         }
-        self.sci.set_plain(plain);
+        self.sci.set_kind(kind, self.theme.get());
+        self.size_margins();
+        self.show_brackets();
+        self.map_changed();
+        if was_plain && self.is_plain() {
+            return self.update_status();
+        }
         // The toolbar has one row less for plain text.
         self.update_status();
         self.arrange();
@@ -62,8 +73,37 @@ impl App {
 
     /// Goes by the name of the file, unless the new name says the same as the one before.
     pub(super) fn follow_name(&self, before: Option<&Path>, path: &Path) {
-        if before.is_none_or(|before| is_markdown(before) != is_markdown(path)) {
-            self.set_plain(!is_markdown(path));
+        if matches!(self.kind(), Kind::Code(_)) && kind_by_name(path).is_none() {
+            // Such as a copy with another ending. It is still the same code.
+            return;
+        }
+        let (old, new) = self.sci.with_text(|text| (before.map(|path| kind_of(path, text)), kind_of(path, text)));
+        if old != Some(new) {
+            self.set_kind(new);
+        }
+    }
+
+    /// Shows the list of what the document can be.
+    fn choose_kind(&self) {
+        let mut names = vec!["Markdown".to_string(), "Plain text".to_string()];
+        let mut words = vec!["Markdown md".to_string(), "Plain text txt".to_string()];
+        let mut kinds = vec![Kind::Markdown, Kind::Plain];
+        for language in LANGUAGES {
+            names.push(language.name.to_string());
+            words.push(search_words(language));
+            kinds.push(Kind::Code(language));
+        }
+        let chosen = kinds.iter().position(|kind| *kind == self.kind());
+        let Some(area) = self.status_place(cmd::MODE_MENU) else { return };
+        let list = List { title: "languages", names, fonts: Vec::new(), sample: "", words, can_type: false };
+        self.set_status_hot(Some(cmd::MODE_MENU));
+        let picked = picker::pick(self.hwnd, area, &self.menu_look(), &list, chosen);
+        self.set_status_hot(None);
+        self.focus_document();
+        match picked {
+            Ok(Some(Picked::Item(index))) => self.set_kind(kinds[index]),
+            Ok(_) => {}
+            Err(error) => self.notify(&format!("Can't show the languages: {error}")),
         }
     }
 
@@ -88,13 +128,13 @@ impl App {
         if text == before {
             return self.notify("Nothing to change");
         }
-        let (line, first) = (self.sci.line_at(selection.start), self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0));
+        let (line, top) = (self.sci.line_at(selection.start), self.top_line());
         self.sci.replace(range.clone(), &text);
         if is_all {
             let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
             let start = self.sci.line_range(line.min(last)).start;
             self.sci.select(start..start);
-            self.sci.send(SCI_SETFIRSTVISIBLELINE, first as usize, 0);
+            self.show_at_top(top);
         } else {
             let shown = text.strip_suffix('\n').unwrap_or(&text);
             let shown = shown.strip_suffix('\r').unwrap_or(shown);
@@ -203,7 +243,7 @@ impl App {
             code = viewer::CodeLook { numbers: settings.line_numbers, wrap: true, indent: settings.indent };
         }
         let base = self.path.borrow().as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        let title = if self.shows_guide() { "Markdown Editor Help".into() } else { self.name() };
+        let title = if self.shows_guide() { "Stryk Help".into() } else { self.name() };
         viewer::Print { doc, base, fonts, code, is_plain, title }
     }
 
@@ -226,8 +266,10 @@ impl App {
         let is_hidden = self.view() == View::Preview;
         let can_change = self.can_type() && !self.in_preview();
         match command {
-            cmd::MARKDOWN | cmd::PLAIN if !self.shows_guide() => self.set_plain(command == cmd::PLAIN),
-            cmd::MODE_MENU | cmd::EOL_MENU | cmd::ENCODING_MENU => {
+            cmd::MARKDOWN if !self.shows_guide() => self.set_kind(Kind::Markdown),
+            cmd::PLAIN if !self.shows_guide() => self.set_kind(Kind::Plain),
+            cmd::MODE_MENU if !self.shows_guide() => self.choose_kind(),
+            cmd::EOL_MENU | cmd::ENCODING_MENU => {
                 let _ = self.show_status_menu(command);
             }
             cmd::DATE if self.can_type() => self.insert_date(),
@@ -236,6 +278,7 @@ impl App {
                     self.set_encoding(ENCODINGS[(encoding - cmd::ENCODING) as usize].0);
                 }
             }
+            cmd::COMMENT..=cmd::UNFOLD_ALL => self.source_command(command),
             cmd::GO_TO if !is_hidden => self.go_to_line(),
             cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
             cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),
@@ -246,7 +289,7 @@ impl App {
             cmd::TRIM if can_change => {
                 self.change_lines(|text, next| lines::trim_ends(text, next, !self.is_plain()));
             }
-            cmd::GO_TO..=cmd::DATE | cmd::MARKDOWN | cmd::PLAIN => {}
+            cmd::GO_TO..=cmd::DATE | cmd::MARKDOWN | cmd::PLAIN | cmd::MODE_MENU => {}
             _ => return false,
         }
         true
@@ -275,9 +318,10 @@ impl App {
     }
 
     pub(super) fn add_modes(&self, menu: &mut Menu) {
-        let (plain, enabled) = (self.is_plain(), !self.shows_guide());
-        menu.item(cmd::MARKDOWN, "Markdown", enabled, !plain);
-        menu.item(cmd::PLAIN, "Plain text", enabled, plain);
+        let (kind, enabled) = (self.kind(), !self.shows_guide());
+        menu.item(cmd::MARKDOWN, "Markdown", enabled, kind == Kind::Markdown);
+        menu.item(cmd::PLAIN, "Plain text", enabled, kind == Kind::Plain);
+        menu.item(cmd::MODE_MENU, "Language…", enabled, matches!(kind, Kind::Code(_)));
     }
 
     // ---- The status bar
@@ -302,7 +346,7 @@ impl App {
             part(cmd::GO_TO, format!("Ln {line}, Col {column}")),
             Part { is_extra: true, ..part(0, format!("{words} word{plural}")) },
             Part { is_extra: true, ..part(cmd::ZOOM_RESET, format!("{}%", (self.zoom_factor() * 100.0) as i32)) },
-            part(cmd::MODE_MENU, if self.is_plain() { "Plain text" } else { "Markdown" }.into()),
+            part(cmd::MODE_MENU, self.kind().name().into()),
             part(cmd::EOL_MENU, eol.into()),
             part(cmd::ENCODING_MENU, encoding.map_or("", |encoding| encoding.1).into()),
         ]);
@@ -368,11 +412,20 @@ impl App {
         }
     }
 
+    /// Where the part of the status bar with a command is on the screen.
+    fn status_place(&self, command: u16) -> Option<RECT> {
+        let is_it = |place: &(usize, RECT)| self.status.borrow()[place.0].command == command;
+        let (_, mut area) = self.status_places().into_iter().find(is_it)?;
+        unsafe {
+            MapWindowPoints(Some(self.hwnd), None, std::slice::from_raw_parts_mut((&raw mut area).cast(), 2));
+        }
+        Some(area)
+    }
+
     /// Shows the menu of a part of the status bar, above it.
     fn show_status_menu(&self, which: u16) -> Result<()> {
         let mut menu = Menu::new()?;
         match which {
-            cmd::MODE_MENU => self.add_modes(&mut menu),
             cmd::EOL_MENU => self.add_line_endings(&mut menu),
             _ => {
                 for (index, (encoding, name)) in ENCODINGS.iter().enumerate() {
@@ -381,14 +434,9 @@ impl App {
                 }
             }
         }
-        let is_it = |place: &(usize, RECT)| self.status.borrow()[place.0].command == which;
-        let Some((_, area)) = self.status_places().into_iter().find(is_it) else { return Ok(()) };
-        let mut corner = POINT { x: area.left, y: area.top };
-        unsafe {
-            let _ = ClientToScreen(self.hwnd, &mut corner);
-        }
+        let Some(area) = self.status_place(which) else { return Ok(()) };
         self.set_status_hot(Some(which));
-        let chosen = menu.show_above(self.hwnd, corner.x, corner.y, &self.menu_look());
+        let chosen = menu.show_above(self.hwnd, area.left, area.top, &self.menu_look());
         self.set_status_hot(None);
         if let Some(command) = chosen {
             self.command(command);

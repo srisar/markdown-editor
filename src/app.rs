@@ -10,11 +10,12 @@ use mdcore::blocks::{self, List};
 use mdcore::edit::{self, Enter};
 use mdcore::emoji;
 use mdcore::insert;
-use mdcore::links::{Target, classify, is_markdown};
+use mdcore::languages::{Kind, LANGUAGES, Language, kind_of, without_added};
+use mdcore::links::{Target, classify};
 use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
 use mdcore::scripts;
-use mdcore::settings::{Font, Settings, Theme as ThemeChoice, ToolbarStyle, View};
+use mdcore::settings::{Font, Settings, Side, Theme as ThemeChoice, ToolbarStyle, View};
 use mdcore::style::State;
 use mdcore::text::{self, Encoding, Eol};
 use windows::Win32::Foundation::*;
@@ -37,12 +38,15 @@ use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
 mod code_editing;
 mod finding;
+mod minimap;
 mod plain_text;
 mod preview_editing;
+mod source;
 mod table_editing;
 
 use crate::about;
 use crate::clipboard::{self, Content};
+use crate::code_colours::FOLD_MARGIN;
 use crate::commands as cmd;
 use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
@@ -62,16 +66,20 @@ use crate::viewer::{
     self, Viewer, WM_VIEWER_BUTTON, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
 };
 
-const NAME: &str = "Markdown Editor";
+const NAME: &str = "Stryk";
 /// The argument that shows the guide.
 const GUIDE: &str = "--help";
 /// The window with the guide has a property of this name. A document could have the same title.
-const GUIDE_MARK: PCWSTR = w!("MarkdownEditorGuide");
+const GUIDE_MARK: PCWSTR = w!("StrykGuide");
 /// `lparam` is a `Box<Parsed>`.
 const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
 
 const STATUS: i32 = 26;
+/// Between the toolbar and the text of the editor.
+const ABOVE_TEXT: i32 = 10;
+/// Which of the kinds of files in a file dialog is all of them, counted from 1. It always comes last.
+const ALL_FILES: u32 = 3;
 const SPLITTER: i32 = 6;
 /// The folder next to a document that receives its pictures.
 const PICTURES: &str = "images";
@@ -108,6 +116,7 @@ pub struct App {
     hwnd: HWND,
     sci: Sci,
     viewer: Rc<Viewer>,
+    map: minimap::Minimap,
     settings: RefCell<Settings>,
     config: Option<PathBuf>,
     path: RefCell<Option<PathBuf>>,
@@ -200,12 +209,12 @@ pub fn run() -> Result<()> {
             lpfnWndProc: Some(window_procedure),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: w!("MarkdownEditor"),
+            lpszClassName: w!("Stryk"),
             ..Default::default()
         };
         RegisterClassExW(&class);
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0), w!("MarkdownEditor"), &HSTRING::from(NAME),
+            WINDOW_EX_STYLE(0), w!("Stryk"), &HSTRING::from(NAME),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1200, 800,
             None, None, Some(instance), None,
         )?;
@@ -214,7 +223,7 @@ pub fn run() -> Result<()> {
         let config = config_folder();
         let settings = config
             .as_ref()
-            .and_then(|folder| std::fs::read_to_string(folder.join("settings.txt")).ok())
+            .and_then(|folder| files::read_settings(folder))
             .map_or_else(Settings::default, |text| Settings::parse(&text));
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let mono = viewer::mono_font(&dwrite);
@@ -241,6 +250,7 @@ pub fn run() -> Result<()> {
             hwnd,
             sci: Sci::new(hwnd, instance)?,
             viewer: Viewer::new(hwnd, instance, dwrite, viewer_fonts(&settings, mono), code_look(&settings))?,
+            map: minimap::Minimap::new(hwnd, instance)?,
             config,
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
@@ -310,7 +320,7 @@ impl App {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
             self.sci.send(SCI_SETDRAGDROPENABLED, 0, 0);
-            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd] {
+            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd] {
                 DragAcceptFiles(window, true);
             }
         }
@@ -410,7 +420,17 @@ impl App {
                 ),
             };
         };
-        place(self.sci.hwnd, editor, self.scale(10));
+        let map = editor.map_or(0, |(_, width)| self.give_map_room(width));
+        let [text, map] = match editor {
+            Some((x, width)) => {
+                let is_left = self.settings.borrow().minimap_side == Side::Left;
+                let (text, picture) = if is_left { (x + map, x) } else { (x, x + width - map) };
+                [Some((text, width - map)), Some((picture, map)).filter(|_| map > 0)]
+            }
+            None => [None, None],
+        };
+        place(self.sci.hwnd, text, self.scale(ABOVE_TEXT));
+        place(self.map.hwnd, map, self.scale(ABOVE_TEXT));
         // Until there is something to show, the window's own background looks calmer.
         place(self.viewer.hwnd, preview.filter(|_| self.viewer_ready.get()), 0);
         self.arrange_find();
@@ -463,6 +483,7 @@ impl App {
         }
         self.toolbar.set_look(&self.menu_look());
         self.find.set_look(&self.menu_look());
+        self.map_changed();
         self.redraw();
     }
 
@@ -474,6 +495,7 @@ impl App {
             (settings.indent, settings.typewriter)
         };
         self.sci.send(SCI_SETTABWIDTH, indent as usize, 0);
+        self.set_indent(self.kind());
         let spaces = self.settings.borrow().spaces as usize;
         self.sci.send(SCI_SETVIEWWS, spaces, 0);
         self.sci.send(SCI_SETVIEWEOL, spaces, 0);
@@ -494,6 +516,7 @@ impl App {
             0
         };
         self.sci.send(SCI_SETMARGINWIDTHN, 0, width as isize);
+        self.sci.send(SCI_SETMARGINWIDTHN, FOLD_MARGIN, self.fold_margin() as isize);
         let side = self.scale(if numbers { 8 } else { 18 }) as isize;
         self.sci.send(SCI_SETMARGINLEFT, 0, side);
         self.sci.send(SCI_SETMARGINRIGHT, 0, self.scale(12) as isize);
@@ -596,8 +619,17 @@ impl App {
         }
         self.sync_viewer();
         self.update_status();
-        if (before.toolbar, before.toolbar_style) != (settings.toolbar, settings.toolbar_style) {
+        let places = |settings: &Settings| {
+            let map = (settings.minimap, settings.minimap_width, settings.minimap_bar, settings.minimap_side);
+            (settings.toolbar, settings.toolbar_style, map)
+        };
+        if places(&before) != places(settings) {
             self.arrange();
+        }
+        let look = |settings: &Settings| (settings.minimap_side, settings.minimap_colour, settings.minimap_background);
+        if look(&before) != look(settings) {
+            self.map_changed();
+            self.redraw();
         }
     }
 
@@ -627,7 +659,7 @@ impl App {
         }
         unsafe {
             let mut last = None;
-            while let Ok(window) = FindWindowExW(None, last, w!("MarkdownEditor"), None) {
+            while let Ok(window) = FindWindowExW(None, last, w!("Stryk"), None) {
                 if !GetPropW(window, GUIDE_MARK).is_invalid() {
                     if IsIconic(window).as_bool() {
                         let _ = ShowWindow(window, SW_RESTORE);
@@ -716,6 +748,9 @@ impl App {
             let area = |left, top, right, bottom| RECT { left, top, right, bottom };
             let pixel = self.scale(1).max(1);
             fill(client, theme.page);
+            if let Some(above) = self.above_map() {
+                fill(above, self.map_background());
+            }
             self.toolbar.draw(dc, client.right, &look);
             if let Some(places) = self.toolbar.find_places(client.right, &look) {
                 self.find.draw(dc, &places, &look);
@@ -787,10 +822,22 @@ impl App {
         }
     }
 
+    /// The first line on the screen, and which part of it if it is wrapped. Folding doesn't change what it means.
+    fn top_line(&self) -> (usize, isize) {
+        let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
+        let line = self.sci.send(SCI_DOCLINEFROMVISIBLE, first as usize, 0) as usize;
+        (line, first - self.sci.send(SCI_VISIBLEFROMDOCLINE, line, 0))
+    }
+
+    fn show_at_top(&self, (line, part): (usize, isize)) {
+        let first = self.sci.send(SCI_VISIBLEFROMDOCLINE, line, 0) + part;
+        self.sci.send(SCI_SETFIRSTVISIBLELINE, first.max(0) as usize, 0);
+    }
+
     /// Number of screen lines in the document, counting wrapped lines.
     fn screen_lines(&self) -> isize {
-        let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) - 1;
-        self.sci.send(SCI_VISIBLEFROMDOCLINE, last as usize, 0) + self.sci.send(SCI_WRAPCOUNT, last as usize, 0)
+        // The line after the last one starts where they all end.
+        self.sci.send(SCI_VISIBLEFROMDOCLINE, self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize, 0)
     }
 
     /// Scrolls the preview to match the editor. The point that is matched moves from the
@@ -875,11 +922,12 @@ impl App {
         self.leave_preview();
         // A new document is of the kind that was there before, and a file that is only read again stays as it is.
         let is_other = path.filter(|path| self.path.borrow().as_deref() != Some(path));
-        let plain = is_other.map_or(self.is_plain(), |path| !is_markdown(path));
+        let kind = is_other.map_or(self.kind(), |path| kind_of(path, content));
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.sci.load(content);
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
-        self.set_plain(plain);
+        self.set_kind(kind);
+        self.map_changed();
         self.encoding.set(encoding);
         self.saved_encoding.set(encoding);
         self.is_converted.set(false);
@@ -966,12 +1014,11 @@ impl App {
         if self.modified() && self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
             return;
         }
-        let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
-        let caret = self.sci.selection().start;
+        let (top, caret) = (self.top_line(), self.sci.selection().start);
         self.load(&path);
         let caret = caret.min(self.sci.len());
         self.sci.select(caret..caret);
-        self.sci.send(SCI_SETFIRSTVISIBLELINE, first as usize, 0);
+        self.show_at_top(top);
         self.notify("Reloaded: the file was changed by another program");
     }
 
@@ -980,19 +1027,44 @@ impl App {
         if save {
             let suggested = match &*self.path.borrow() {
                 Some(path) => path.to_string_lossy().into_owned(),
-                None if self.is_plain() => "Untitled.txt".into(),
-                None => "Untitled.md".into(),
+                None => match self.kind() {
+                    Kind::Markdown => "Untitled.md".into(),
+                    Kind::Plain => "Untitled.txt".into(),
+                    Kind::Code(language) if has_own_name(language) => language.name.into(),
+                    Kind::Code(language) => format!("Untitled.{}", language.ends[0]),
+                },
             };
             for (slot, unit) in buffer.iter_mut().zip(suggested.encode_utf16().take(32000)) {
                 *slot = unit;
             }
         }
-        let filter = match (save, self.is_plain()) {
-            (false, _) => w!("Markdown and text\0*.md;*.markdown;*.mdown;*.mkd;*.txt\0All files\0*.*\0"),
-            (true, false) => w!("Markdown\0*.md;*.markdown;*.mdown;*.mkd\0Text\0*.txt\0All files\0*.*\0"),
-            (true, true) => w!("Text\0*.txt\0Markdown\0*.md;*.markdown;*.mdown;*.mkd\0All files\0*.*\0"),
+        let markdown = ("Markdown", "*.md;*.markdown;*.mdown;*.mkd".to_string());
+        let (text, all) = (("Text", "*.txt".to_string()), ("All files", "*.*".to_string()));
+        let filters = match (save, self.kind()) {
+            (false, _) => {
+                let code: Vec<_> = LANGUAGES.iter().map(patterns).collect();
+                let every = format!("{};*.txt;*.log;{}", markdown.1, code.join(";"));
+                vec![("Markdown, text and source code", every), markdown, all]
+            }
+            (true, Kind::Markdown) => vec![markdown, text, all],
+            (true, Kind::Plain) => vec![text, markdown, all],
+            (true, Kind::Code(language)) => vec![(language.name, patterns(language)), text, all],
         };
-        self.file_dialog(filter, save, &mut buffer)
+        debug_assert_eq!(filters.len(), ALL_FILES as usize);
+        let filters: String = filters.iter().map(|(name, patterns)| format!("{name}\0{patterns}\0")).collect();
+        self.file_dialog(PCWSTR(HSTRING::from(filters).as_ptr()), save, &mut buffer)
+    }
+
+    /// What is added to the name of a file that is saved without an ending. Some do without one, such as a Makefile.
+    fn ending(&self) -> Option<&'static str> {
+        if self.path.borrow().as_ref().is_some_and(|path| path.extension().is_none()) {
+            return None;
+        }
+        match self.kind() {
+            Kind::Markdown => Some("md"),
+            Kind::Plain => Some("txt"),
+            Kind::Code(language) => (!has_own_name(language)).then_some(language.ends[0]),
+        }
     }
 
     fn choose_open(&self, filter: PCWSTR) -> Option<PathBuf> {
@@ -1005,17 +1077,17 @@ impl App {
         } else {
             OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
         };
+        let ending = self.ending();
+        // Windows adds the ending of the chosen kind of files by itself, so that has to be "All files" for no ending.
+        let default = HSTRING::from(ending.unwrap_or_default());
         let mut request = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: self.hwnd,
             lpstrFilter: filter,
+            nFilterIndex: if save && ending.is_none() { ALL_FILES } else { 1 },
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
-            lpstrDefExt: match (save, self.is_plain()) {
-                (false, _) => PCWSTR::null(),
-                (true, false) => w!("md"),
-                (true, true) => w!("txt"),
-            },
+            lpstrDefExt: if save && ending.is_some() { PCWSTR(default.as_ptr()) } else { PCWSTR::null() },
             Flags: flags | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
             ..Default::default()
         };
@@ -1023,7 +1095,13 @@ impl App {
             if save { GetSaveFileNameW(&mut request) } else { GetOpenFileNameW(&mut request) }
         };
         let end = buffer.iter().position(|&unit| unit == 0)?;
-        chosen.as_bool().then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..end])))
+        let path = chosen.as_bool().then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..end])))?;
+        // One that is there already was picked with its ending.
+        let without = ending.filter(|_| save && !path.exists()).and_then(|ending| without_added(&path, ending));
+        let Some(without) = without else { return Some(path) };
+        let question = format!("{} already exists.\n\nReplace it?", without.display());
+        let is_free = !without.exists();
+        (is_free || self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES).then_some(without)
     }
 
     /// Pictures dropped on the window are added to the document; other files are opened.
@@ -1133,6 +1211,7 @@ impl App {
             VK_BACK if pairs::erases_pair(&before, &after, self.pairs(line)) => {
                 self.change(caret - 1..caret + 1, "", caret - 1..caret - 1);
             }
+            VK_RETURN if matches!(self.kind(), Kind::Code(_)) => self.enter_in_code(caret, &before, &after),
             VK_RETURN if is_plain => {
                 // The next line starts below the text of this one.
                 let indent = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
@@ -1202,7 +1281,13 @@ impl App {
         let selected = self.sci.text_in(start..end);
         let after = self.sci.text_in(end..self.sci.line_range(self.sci.line_at(end)).end);
         match pairs::typed(c, &before, &selected, &after, self.pairs(line)) {
-            Typed::Plain => return false,
+            Typed::Plain => {
+                let is_first = start == end && before.chars().all(|c| matches!(c, ' ' | '\t'));
+                if !(is_first && matches!(c, ')' | ']' | '}') && matches!(self.kind(), Kind::Code(_))) {
+                    return false;
+                }
+                self.close_block(start, &before, c);
+            }
             Typed::Skip => self.sci.select(start + 1..start + 1),
             Typed::Pair(close) => self.change(start..end, &format!("{c}{close}"), start + 1..start + 1),
             Typed::Surround(open, close) => {
@@ -1239,6 +1324,7 @@ impl App {
         let settings = self.settings.borrow();
         pairs::On {
             brackets: settings.close_brackets,
+            apostrophes: !matches!(self.kind(), Kind::Code(language) if language.has_lone_quotes()),
             marks: settings.close_marks && !self.is_plain() && !self.is_special(line),
         }
     }
@@ -1774,6 +1860,7 @@ impl App {
                 menu.item(cmd::MOVE_UP, "Move line up\tAlt+Up", lines, false);
                 menu.item(cmd::MOVE_DOWN, "Move line down\tAlt+Down", lines, false);
                 self.add_text_tools(&mut menu, lines)?;
+                menu.item(cmd::COMMENT, "Comment lines\tCtrl+/", lines && self.has_comments(), false);
                 let mut endings = Menu::new()?;
                 self.add_line_endings(&mut endings);
                 menu.submenu(icons::LINE_ENDS, "Line endings", endings, self.view() != View::Preview);
@@ -1783,6 +1870,7 @@ impl App {
                 menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.item(cmd::GO_TO, "Go to line…\tCtrl+G", self.view() != View::Preview, false);
+                menu.item(cmd::PARTNER, "Go to matching bracket\tCtrl+M", self.has_brackets(), false);
                 menu.separator();
                 menu.item(cmd::DATE, "Date and time\tF5", editing, false);
             }
@@ -1801,7 +1889,7 @@ impl App {
                 menu.item(cmd::HELP, "Help\tF1", true, false);
                 menu.separator();
                 menu.item(cmd::UPDATES, "Check for updates…", true, false);
-                menu.item(cmd::ABOUT, "About Markdown Editor", true, false);
+                menu.item(cmd::ABOUT, "About Stryk", true, false);
             }
             _ => {
                 let settings = self.settings.borrow().clone();
@@ -1816,6 +1904,8 @@ impl App {
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.item(cmd::SPACES, "Spaces and line ends", true, settings.spaces);
+                menu.item(cmd::MINIMAP, "Minimap", view == View::Editor, settings.minimap);
+                self.add_folding(&mut menu)?;
                 menu.separator();
                 menu.item(cmd::ZOOM_IN, "Zoom in\tCtrl++", true, false);
                 menu.item(cmd::ZOOM_OUT, "Zoom out\tCtrl+-", true, false);
@@ -1943,6 +2033,13 @@ impl App {
                 }
                 self.apply_editor_options();
             }
+            cmd::MINIMAP => {
+                {
+                    let mut settings = self.settings.borrow_mut();
+                    settings.minimap = !settings.minimap;
+                }
+                self.arrange();
+            }
             cmd::TOOLBAR | cmd::TOOLBAR_GROUPS | cmd::TOOLBAR_GLOSSY | cmd::COLOURED_ICONS => {
                 {
                     let mut settings = self.settings.borrow_mut();
@@ -2030,6 +2127,7 @@ impl App {
             SCN_MODIFIED => {
                 self.viewer_leads.set(self.in_preview());
                 self.text_changed();
+                self.map_typed();
                 self.matches_changed();
                 if notification.lines_added != 0 {
                     self.size_margins();
@@ -2047,6 +2145,9 @@ impl App {
             SCN_UPDATEUI => {
                 self.update_status();
                 self.show_current();
+                if notification.updated as u32 & (SC_UPDATE_CONTENT | SC_UPDATE_SELECTION) != 0 {
+                    self.show_brackets();
+                }
                 if notification.updated as u32 & SC_UPDATE_V_SCROLL != 0 {
                     let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
                     if self.followed_to.replace(-1) != first {
@@ -2055,6 +2156,7 @@ impl App {
                     }
                 }
             }
+            SCN_MARGINCLICK => self.margin_clicked(notification.margin, notification.position as usize),
             SCN_ZOOM => {
                 // Ctrl+wheel over the editor: apply the same size to the preview.
                 let zoom = self.sci.send(SCI_GETZOOM, 0, 0) as i32;
@@ -2063,8 +2165,11 @@ impl App {
                     self.zoom(Some(change));
                 }
             }
-            SCN_PAINTED if self.editor_painted.get().is_none() => {
-                self.editor_painted.set(Some(process_age_ms()));
+            SCN_PAINTED => {
+                if self.editor_painted.get().is_none() {
+                    self.editor_painted.set(Some(process_age_ms()));
+                }
+                self.follow_editor();
             }
             _ => {}
         }
@@ -2301,6 +2406,17 @@ fn add_styles(menu: &mut Menu, editing: bool) {
     menu.item(cmd::CODE, "Inline code\tCtrl+E", editing, false);
 }
 
+/// Which files are in a language, for a file dialog.
+fn patterns(language: &Language) -> String {
+    let ends = language.ends.iter().map(|end| format!("*.{end}"));
+    ends.chain(language.names.iter().map(|name| name.to_string())).collect::<Vec<_>>().join(";")
+}
+
+/// Whether files are called like the language, without an ending.
+fn has_own_name(language: &Language) -> bool {
+    language.names.contains(&language.name.to_lowercase().as_str())
+}
+
 fn eol_mode(eol: Eol) -> u32 {
     match eol {
         Eol::CrLf => SC_EOL_CRLF,
@@ -2347,7 +2463,7 @@ fn process_age_ms() -> f64 {
 }
 
 fn config_folder() -> Option<PathBuf> {
-    match std::env::var_os("MARKDOWN_EDITOR_CONFIG") {
+    match std::env::var_os("STRYK_CONFIG") {
         Some(folder) => Some(folder.into()),
         None => std::env::var_os("APPDATA").map(|folder| Path::new(&folder).join(NAME)),
     }
@@ -2357,7 +2473,7 @@ fn config_folder() -> Option<PathBuf> {
 fn save_text_on_crash() {
     std::panic::set_hook(Box::new(|info| {
         let Some(app) = app() else { return };
-        let mut message = format!("Markdown Editor has to close because of an error.\n\n{info}");
+        let mut message = format!("{NAME} has to close because of an error.\n\n{info}");
         if app.modified()
             && let Some(folder) = &app.config
         {
@@ -2375,15 +2491,9 @@ fn save_text_on_crash() {
 
 /// Shows the program's icon in the title bar and the taskbar, in the sizes for the screen the window is on.
 fn set_window_icons(hwnd: HWND, dpi: u32) {
-    // The number that `build.rs` gives it.
-    let name = PCWSTR(1 as *const u16);
     for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
         unsafe {
-            let Ok(module) = GetModuleHandleW(None) else { return };
-            let size = GetSystemMetricsForDpi(metric, dpi);
-            let Ok(icon) = LoadImageW(Some(module.into()), name, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) else {
-                continue;
-            };
+            let Ok(icon) = icons::program(GetSystemMetricsForDpi(metric, dpi)) else { continue };
             let old = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
             if old.0 != 0 {
                 let _ = DestroyIcon(HICON(old.0 as *mut _));

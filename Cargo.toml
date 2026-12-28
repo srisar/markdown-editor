@@ -4,20 +4,20 @@ default-members = [".", "core"]
 resolver = "3"
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 authors = ["Gravitide"]
-repository = "https://github.com/srisar/markdown-editor"
+repository = "https://github.com/srisar/stryk"
 
 [package]
-name = "markdown-editor"
+name = "stryk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "A fast, native markdown editor for Windows"
+description = "A fast, native editor for markdown, text and source code on Windows"
 
 [dependencies]
 mdcore = { path = "core" }
