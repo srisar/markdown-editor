@@ -43,6 +43,7 @@ mod plain_text;
 mod preview_editing;
 mod source;
 mod table_editing;
+mod tabs;
 
 use crate::about;
 use crate::clipboard::{self, Content};
@@ -80,6 +81,7 @@ const STATUS: i32 = 26;
 const ABOVE_TEXT: i32 = 10;
 /// Which of the kinds of files in a file dialog is all of them, counted from 1. It always comes last.
 const ALL_FILES: u32 = 3;
+const MARKDOWN_FILES: &str = "*.md;*.markdown;*.mdown;*.mkd";
 const SPLITTER: i32 = 6;
 /// The folder next to a document that receives its pictures.
 const PICTURES: &str = "images";
@@ -101,6 +103,8 @@ fn app() -> Option<Rc<App>> {
 }
 
 struct Parsed {
+    /// That of the job.
+    number: usize,
     doc: Arc<Document>,
     prefix: usize,
     suffix: usize,
@@ -119,6 +123,9 @@ pub struct App {
     map: minimap::Minimap,
     settings: RefCell<Settings>,
     config: Option<PathBuf>,
+    /// All documents, in the order of their tabs, and which of them is in use.
+    tabs: RefCell<Vec<tabs::Tab>>,
+    tab: Cell<usize>,
     path: RefCell<Option<PathBuf>>,
     encoding: Cell<Encoding>,
     /// Whether another encoding was chosen since the file was saved.
@@ -145,6 +152,8 @@ pub struct App {
     /// While this window shows the guide, the view for documents. Nothing can be typed then.
     guide: Cell<Option<View>>,
     parser: Sender<Job>,
+    /// Counts the documents that were shown, so that what was parsed for one doesn't end up in the next.
+    number: Cell<usize>,
     parsing: Cell<bool>,
     /// The text changed while the last version was still being parsed.
     stale: Cell<bool>,
@@ -160,23 +169,28 @@ pub struct App {
     editor_painted: Cell<Option<f64>>,
 }
 
-/// The text to parse, and the place from `open_place` that is shown as what it is about to be. Plain text has no
-/// syntax: its words are only counted.
-type Job = (String, Option<Syntax>, Option<usize>);
+struct Job {
+    number: usize,
+    text: String,
+    /// Plain text has none: its words are only counted.
+    syntax: Option<Syntax>,
+    /// The place from `open_place` that is shown as what it is about to be.
+    open: Option<usize>,
+    /// What the preview shows now, to find out what changed.
+    before: Arc<Document>,
+}
 
 /// Parses on its own thread, so typing never waits for a large document.
 fn start_parser(hwnd: HWND, jobs: Receiver<Job>) {
     let window = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let mut current = Arc::new(Document::default());
-        for (text, syntax, open) in jobs {
+        for Job { number, text, syntax, open, before } in jobs {
             let doc = Arc::new(match syntax {
                 Some(syntax) => parse_open(&text, syntax, open),
                 None => Document { words: text.split_whitespace().count(), ..Default::default() },
             });
-            let (prefix, suffix) = unchanged(&current.blocks, &doc.blocks);
-            current = doc.clone();
-            let parsed = Box::into_raw(Box::new(Parsed { doc, prefix, suffix }));
+            let (prefix, suffix) = unchanged(&before.blocks, &doc.blocks);
+            let parsed = Box::into_raw(Box::new(Parsed { number, doc, prefix, suffix }));
             let window = Some(HWND(window as _));
             unsafe {
                 if PostMessageW(window, WM_PARSED, WPARAM(0), LPARAM(parsed as isize)).is_err() {
@@ -252,6 +266,8 @@ pub fn run() -> Result<()> {
             viewer: Viewer::new(hwnd, instance, dwrite, viewer_fonts(&settings, mono), code_look(&settings))?,
             map: minimap::Minimap::new(hwnd, instance)?,
             config,
+            tabs: RefCell::default(),
+            tab: Cell::new(0),
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
@@ -269,6 +285,7 @@ pub fn run() -> Result<()> {
             open_menu: Cell::new(None),
             guide: Cell::new(None),
             parser,
+            number: Cell::new(0),
             parsing: Cell::new(false),
             stale: Cell::new(false),
             viewer_ready: Cell::new(false),
@@ -324,6 +341,7 @@ impl App {
                 DragAcceptFiles(window, true);
             }
         }
+        self.tabs.borrow_mut().push(tabs::Tab::new(self.sci.text()));
         self.sci.send(SCI_SETEOLMODE, eol_mode(self.settings.borrow().new_eol) as usize, 0);
         self.apply_look();
         self.apply_editor_options();
@@ -334,7 +352,7 @@ impl App {
             self.settings.borrow_mut().view = View::Preview;
             self.update_status();
         } else if let Some(file) = file {
-            self.load(&file);
+            self.open_file(&file);
         }
         self.update_title();
 
@@ -795,11 +813,24 @@ impl App {
         self.parsing.set(true);
         self.stale.set(false);
         let open = self.open_line();
-        let syntax = (!self.is_plain()).then(|| self.settings.borrow().syntax);
-        let _ = self.parser.send((self.sci.with_text(str::to_string), syntax, open));
+        let _ = self.parser.send(Job {
+            number: self.number.get(),
+            text: self.sci.with_text(str::to_string),
+            syntax: self.syntax(),
+            open,
+            before: self.viewer.document(),
+        });
+    }
+
+    /// What the document is parsed with.
+    fn syntax(&self) -> Option<Syntax> {
+        (!self.is_plain()).then(|| self.settings.borrow().syntax)
     }
 
     fn parsed(&self, parsed: Parsed) {
+        if parsed.number != self.number.get() {
+            return;
+        }
         self.words.set(parsed.doc.words);
         let empty = parsed.doc.blocks.is_empty();
         self.viewer.set_document(parsed.doc, parsed.prefix, parsed.suffix);
@@ -899,18 +930,16 @@ impl App {
         }
     }
 
-    fn load(&self, path: &Path) {
-        let (content, encoding) = match std::fs::read(path) {
-            Ok(bytes) => text::decode(&bytes),
+    fn read(&self, path: &Path) -> Option<(String, Encoding)> {
+        match std::fs::read(path) {
+            Ok(bytes) => Some(text::decode(&bytes)),
             // Opening a name that doesn't exist yet starts a new file there.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (String::new(), Encoding::Utf8),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some((String::new(), Encoding::Utf8)),
             Err(error) => {
                 self.ask(&format!("Can't open {}.\n\n{error}", path.display()), MB_ICONERROR);
-                return;
+                None
             }
-        };
-        self.show_text(&content, encoding, Some(path));
-        self.settings.borrow_mut().add_recent(&path.to_string_lossy());
+        }
     }
 
     fn show_text(&self, content: &str, encoding: Encoding, path: Option<&Path>) {
@@ -941,10 +970,8 @@ impl App {
     }
 
     fn open(&self) {
-        if let Some(path) = self.choose_file(false)
-            && self.may_discard()
-        {
-            self.load(&path);
+        for path in self.choose_files() {
+            self.open_file(&path);
         }
     }
 
@@ -965,7 +992,11 @@ impl App {
     }
 
     fn save_as(&self) -> bool {
-        let Some(path) = self.choose_file(true) else { return false };
+        let Some(path) = self.choose_file() else { return false };
+        if self.tab_of(&path).is_some_and(|tab| tab != self.tab.get()) {
+            self.ask(&format!("{} is open in another tab.\n\nClose it first, or choose another name.", path.display()), MB_ICONERROR);
+            return false;
+        }
         if !self.write(&path) {
             return false;
         }
@@ -1014,17 +1045,36 @@ impl App {
         if self.modified() && self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
             return;
         }
+        let Some((content, encoding)) = self.read(&path) else { return };
         let (top, caret) = (self.top_line(), self.sci.selection().start);
-        self.load(&path);
+        self.show_text(&content, encoding, Some(&path));
         let caret = caret.min(self.sci.len());
         self.sci.select(caret..caret);
         self.show_at_top(top);
         self.notify("Reloaded: the file was changed by another program");
     }
 
-    fn choose_file(&self, save: bool) -> Option<PathBuf> {
+    /// Asks for the files to open.
+    fn choose_files(&self) -> Vec<PathBuf> {
+        let code: Vec<_> = LANGUAGES.iter().map(patterns).collect();
+        let every = format!("{MARKDOWN_FILES};*.txt;*.log;{}", code.join(";"));
+        let kinds = [("Markdown, text and source code", every), ("Markdown", MARKDOWN_FILES.into()), all_files()];
+        let mut buffer = vec![0u16; 65536];
+        let flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+        if self.file_dialog(PCWSTR(filters(&kinds).as_ptr()), false, flags, &mut buffer).is_none() {
+            return Vec::new();
+        }
+        // The folder, and then the names in it. A single file is one path.
+        let mut parts = buffer.split(|unit| *unit == 0).take_while(|part| !part.is_empty()).map(String::from_utf16_lossy);
+        let first = PathBuf::from(parts.next().unwrap_or_default());
+        let names: Vec<_> = parts.map(|name| first.join(name)).collect();
+        if names.is_empty() { vec![first] } else { names }
+    }
+
+    /// Asks where to save the document.
+    fn choose_file(&self) -> Option<PathBuf> {
         let mut buffer = [0u16; 32768];
-        if save {
+        {
             let suggested = match &*self.path.borrow() {
                 Some(path) => path.to_string_lossy().into_owned(),
                 None => match self.kind() {
@@ -1038,21 +1088,13 @@ impl App {
                 *slot = unit;
             }
         }
-        let markdown = ("Markdown", "*.md;*.markdown;*.mdown;*.mkd".to_string());
-        let (text, all) = (("Text", "*.txt".to_string()), ("All files", "*.*".to_string()));
-        let filters = match (save, self.kind()) {
-            (false, _) => {
-                let code: Vec<_> = LANGUAGES.iter().map(patterns).collect();
-                let every = format!("{};*.txt;*.log;{}", markdown.1, code.join(";"));
-                vec![("Markdown, text and source code", every), markdown, all]
-            }
-            (true, Kind::Markdown) => vec![markdown, text, all],
-            (true, Kind::Plain) => vec![text, markdown, all],
-            (true, Kind::Code(language)) => vec![(language.name, patterns(language)), text, all],
+        let (markdown, text) = (("Markdown", MARKDOWN_FILES.to_string()), ("Text", "*.txt".to_string()));
+        let kinds = match self.kind() {
+            Kind::Markdown => [markdown, text, all_files()],
+            Kind::Plain => [text, markdown, all_files()],
+            Kind::Code(language) => [(language.name, patterns(language)), text, all_files()],
         };
-        debug_assert_eq!(filters.len(), ALL_FILES as usize);
-        let filters: String = filters.iter().map(|(name, patterns)| format!("{name}\0{patterns}\0")).collect();
-        self.file_dialog(PCWSTR(HSTRING::from(filters).as_ptr()), save, &mut buffer)
+        self.file_dialog(PCWSTR(filters(&kinds).as_ptr()), true, OPEN_FILENAME_FLAGS(0), &mut buffer)
     }
 
     /// What is added to the name of a file that is saved without an ending. Some do without one, such as a Makefile.
@@ -1068,10 +1110,12 @@ impl App {
     }
 
     fn choose_open(&self, filter: PCWSTR) -> Option<PathBuf> {
-        self.file_dialog(filter, false, &mut [0u16; 32768])
+        self.file_dialog(filter, false, OPEN_FILENAME_FLAGS(0), &mut [0u16; 32768])
     }
 
-    fn file_dialog(&self, filter: PCWSTR, save: bool, buffer: &mut [u16]) -> Option<PathBuf> {
+    fn file_dialog(
+        &self, filter: PCWSTR, save: bool, more: OPEN_FILENAME_FLAGS, buffer: &mut [u16],
+    ) -> Option<PathBuf> {
         let flags = if save {
             OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST
         } else {
@@ -1088,7 +1132,7 @@ impl App {
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
             lpstrDefExt: if save && ending.is_some() { PCWSTR(default.as_ptr()) } else { PCWSTR::null() },
-            Flags: flags | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
+            Flags: flags | more | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
             ..Default::default()
         };
         let chosen = unsafe {
@@ -1109,9 +1153,9 @@ impl App {
         let paths = clipboard::files(drop);
         unsafe { DragFinish(drop) };
         let (pictures, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| insert::is_picture(path));
-        if let Some(path) = others.first() {
-            if path.is_file() && self.may_discard() {
-                self.load(path);
+        if !others.is_empty() {
+            for path in others.iter().filter(|path| path.is_file()) {
+                self.open_file(path);
             }
         } else if self.is_plain() {
             self.notify("Pictures can only go into markdown");
@@ -1135,11 +1179,7 @@ impl App {
             Target::Web(address) => unsafe {
                 ShellExecuteW(Some(self.hwnd), w!("open"), &HSTRING::from(address), None, None, SW_SHOWNORMAL);
             },
-            Target::Document(path) if path.is_file() => {
-                if self.may_discard() {
-                    self.load(&path);
-                }
-            }
+            Target::Document(path) if path.is_file() => self.open_file(&path),
             Target::Document(path) => self.notify(&format!("{} doesn't exist", path.display())),
             Target::Blocked => self.notify("For safety, this kind of link isn't opened"),
         }
@@ -1824,6 +1864,7 @@ impl App {
                 menu.separator();
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
+                menu.item(cmd::TAB_CLOSE, "Close\tCtrl+W", true, false);
                 menu.separator();
                 menu.item(cmd::PRINT, "Print…\tCtrl+P", true, false);
                 menu.separator();
@@ -1987,11 +2028,14 @@ impl App {
                 let _ = self.show_menu(command);
             }
             cmd::NEW => {
-                if self.may_discard() {
-                    self.show_text("", Encoding::Utf8, None);
-                    self.focus_document();
-                }
+                self.add_tab();
+                self.show_text("", Encoding::Utf8, None);
+                self.focus_document();
             }
+            cmd::TAB_NEXT => self.go_to_neighbour(true),
+            cmd::TAB_PREVIOUS => self.go_to_neighbour(false),
+            cmd::TAB_CLOSE if self.shows_guide() => self.command(cmd::EXIT),
+            cmd::TAB_CLOSE => self.close_tab(self.tab.get()),
             cmd::OPEN => self.open(),
             cmd::SAVE => {
                 self.save();
@@ -2070,8 +2114,8 @@ impl App {
                 if let Some(path) = path.map(PathBuf::from) {
                     if !path.is_file() {
                         self.notify(&format!("{} doesn't exist any more", path.display()));
-                    } else if self.may_discard() {
-                        self.load(&path);
+                    } else {
+                        self.open_file(&path);
                     }
                 }
             }
@@ -2351,7 +2395,7 @@ impl App {
             WM_VIEWER_BUTTON => self.table_button(wparam.0),
             WM_VIEWER_TYPED => self.typed_in_preview(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
-            WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard() as isize)),
+            WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard_all() as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question
             // about unsaved changes was already asked by the message above.
             WM_ENDSESSION if wparam.0 != 0 => {
@@ -2363,7 +2407,7 @@ impl App {
                 }
             }
             WM_CLOSE => {
-                if self.may_discard() {
+                if self.may_discard_all() {
                     // Its view and its place are not those of documents.
                     if !self.shows_guide() {
                         self.save_settings();
@@ -2404,6 +2448,15 @@ fn add_styles(menu: &mut Menu, editing: bool) {
     menu.item(cmd::ITALIC, "Italic\tCtrl+I", editing, false);
     menu.item(cmd::STRIKE, "Strikethrough\tCtrl+Shift+X", editing, false);
     menu.item(cmd::CODE, "Inline code\tCtrl+E", editing, false);
+}
+
+/// The kinds of files that a file dialog offers. The last of them is `ALL_FILES`.
+fn filters(kinds: &[(&str, String); ALL_FILES as usize]) -> HSTRING {
+    HSTRING::from(kinds.iter().map(|(name, patterns)| format!("{name}\0{patterns}\0")).collect::<String>())
+}
+
+fn all_files() -> (&'static str, String) {
+    ("All files", "*.*".to_string())
 }
 
 /// Which files are in a language, for a file dialog.

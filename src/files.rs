@@ -15,6 +15,18 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
+/// Whether two paths lead to the same file, however they are written.
+pub fn is_same(one: &Path, other: &Path) -> bool {
+    let name = |path: &Path| path.as_os_str().to_string_lossy().to_lowercase();
+    if name(one) == name(other) {
+        return true;
+    }
+    match (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
+        (Ok(one), Ok(other)) => one == other,
+        _ => false,
+    }
+}
+
 /// Writes to a temporary file next to the target, then swaps it in.
 pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Follow links, so that a linked file is updated rather than replaced by a copy.
@@ -153,6 +165,21 @@ mod tests {
         std::fs::write(new.join("settings.txt"), "theme=light").unwrap();
         assert_eq!(read_settings(&new).as_deref(), Some("theme=light"));
         assert_eq!(std::fs::read(old.join("settings.txt")).unwrap(), b"theme=dark");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_the_same_however_its_path_is_written() {
+        let dir = folder("same");
+        let (one, other) = (dir.join("One.md"), dir.join("two.md"));
+        std::fs::write(&one, "1").unwrap();
+        std::fs::write(&other, "1").unwrap();
+        assert!(is_same(&one, &dir.join("ONE.MD")));
+        assert!(is_same(&one, &dir.join(".").join("..").join(dir.file_name().unwrap()).join("one.md")));
+        assert!(!is_same(&one, &other));
+        // Files that aren't there yet only have their names.
+        assert!(is_same(&dir.join("new.md"), &dir.join("New.md")));
+        assert!(!is_same(&dir.join("new.md"), &dir.join("newer.md")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
