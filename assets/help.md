@@ -113,7 +113,8 @@ The bar above a code block changes its language and copies the code.
 ## How it looks
 
 The **View** menu has the light and the dark theme, two styles for the toolbar, and coloured icons. **File > Settings** has
-the fonts, how new lists are written, and which extras of markdown are used, such as `==highlight==`.
+the fonts, how new lists are written, and which extras of markdown are used, such as `==highlight==`. Choose these in the window of a
+document; in this guide they are grey.
 
 ## Menus
 

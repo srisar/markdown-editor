@@ -793,6 +793,9 @@ impl App {
     /// Runs a command at the caret in the preview. Returns false for commands that have nothing to
     /// do with it.
     pub(super) fn preview_command(&self, command: u16) -> bool {
+        if self.shows_guide() {
+            return false;
+        }
         if matches!(command, cmd::UNDO | cmd::REDO) && (self.in_preview() || self.view() == View::Preview) {
             let message = if command == cmd::UNDO { SCI_UNDO } else { SCI_REDO };
             self.wait_for_preview();

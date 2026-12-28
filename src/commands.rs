@@ -97,6 +97,11 @@ pub const CODE_COPY: u16 = 197;
 /// `RECENT + index`.
 pub const RECENT: u16 = 200;
 
+/// Whether a command changes how the program looks or works from then on.
+pub fn is_choice(command: u16) -> bool {
+    matches!(command, SETTINGS | THEME_SYSTEM..=COLOURED_ICONS | TOOLBAR)
+}
+
 /// Whether a command writes in the document. Its shortcut does nothing while the keyboard is somewhere else.
 pub fn writes(command: u16) -> bool {
     matches!(command, MOVE_UP | MOVE_DOWN | BOLD..=IMAGE | NUMBERS..=TABLE_SIZE)

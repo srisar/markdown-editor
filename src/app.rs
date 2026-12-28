@@ -62,6 +62,8 @@ use crate::viewer::{
 const NAME: &str = "Markdown Editor";
 /// The argument that shows the guide.
 const GUIDE: &str = "--help";
+/// The window with the guide has a property of this name. A document could have the same title.
+const GUIDE_MARK: PCWSTR = w!("MarkdownEditorGuide");
 /// `lparam` is a `Box<Parsed>`.
 const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
@@ -255,6 +257,7 @@ pub fn run() -> Result<()> {
         save_text_on_crash();
         if is_guide {
             app.guide.set(Some(app.view()));
+            SetPropW(hwnd, GUIDE_MARK, Some(HANDLE(1 as _)))?;
         }
         app.start(file)?;
 
@@ -586,18 +589,20 @@ impl App {
         if self.shows_guide() {
             return;
         }
-        let opened = unsafe {
-            match FindWindowW(w!("MarkdownEditor"), &HSTRING::from(format!("Help — {NAME}"))) {
-                Ok(window) => {
+        unsafe {
+            let mut last = None;
+            while let Ok(window) = FindWindowExW(None, last, w!("MarkdownEditor"), None) {
+                if !GetPropW(window, GUIDE_MARK).is_invalid() {
                     if IsIconic(window).as_bool() {
                         let _ = ShowWindow(window, SW_RESTORE);
                     }
                     let _ = SetForegroundWindow(window);
                     return;
                 }
-                Err(_) => std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(GUIDE).spawn()),
+                last = Some(window);
             }
-        };
+        }
+        let opened = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(GUIDE).spawn());
         if let Err(error) = opened {
             self.notify(&format!("Can't open the guide: {error}"));
         }
@@ -841,6 +846,7 @@ impl App {
         if let Some(view) = self.guide.take() {
             self.sci.send(SCI_SETREADONLY, 0, 0);
             self.set_view(view);
+            let _ = unsafe { RemovePropW(self.hwnd, GUIDE_MARK) };
         }
         self.leave_preview();
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
@@ -1369,6 +1375,9 @@ impl App {
     /// The folder of the current document. Pictures are found relative to it, so a new
     /// document has to be saved first.
     fn picture_base(&self) -> Option<PathBuf> {
+        if self.shows_guide() {
+            return None;
+        }
         if self.path.borrow().is_none() {
             let question = "Save this document first, so that pictures can be kept next to it.";
             if self.ask(question, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK || !self.save_as() {
@@ -1655,7 +1664,7 @@ impl App {
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
                 menu.separator();
-                menu.item(cmd::SETTINGS, "Settings…\tCtrl+,", true, false);
+                menu.item(cmd::SETTINGS, "Settings…\tCtrl+,", !self.shows_guide(), false);
                 menu.separator();
                 menu.item(cmd::EXIT, "Exit\tAlt+F4", true, false);
             }
@@ -1718,11 +1727,12 @@ impl App {
             _ => {
                 let settings = self.settings.borrow().clone();
                 let view = settings.view;
+                let can_choose = !self.shows_guide();
                 menu.item(cmd::VIEW_EDITOR, "Editor only\tCtrl+Shift+1", true, view == View::Editor);
                 menu.item(cmd::VIEW_SPLIT, "Editor and preview\tCtrl+Shift+2", true, view == View::Split);
                 menu.item(cmd::VIEW_PREVIEW, "Preview only\tCtrl+Shift+3", true, view == View::Preview);
                 menu.separator();
-                menu.item(cmd::TOOLBAR, "Formatting toolbar", true, settings.toolbar);
+                menu.item(cmd::TOOLBAR, "Formatting toolbar", can_choose, settings.toolbar);
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.separator();
@@ -1731,14 +1741,14 @@ impl App {
                 menu.item(cmd::ZOOM_RESET, "Normal size\tCtrl+0", true, false);
                 menu.separator();
                 let theme = settings.theme;
-                menu.item(cmd::THEME_SYSTEM, "Match Windows theme", true, theme == ThemeChoice::System);
-                menu.item(cmd::THEME_LIGHT, "Light", true, theme == ThemeChoice::Light);
-                menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
+                menu.item(cmd::THEME_SYSTEM, "Match Windows theme", can_choose, theme == ThemeChoice::System);
+                menu.item(cmd::THEME_LIGHT, "Light", can_choose, theme == ThemeChoice::Light);
+                menu.item(cmd::THEME_DARK, "Dark", can_choose, theme == ThemeChoice::Dark);
                 menu.separator();
                 let style = settings.toolbar_style;
-                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
-                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
-                menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
+                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", can_choose, style == ToolbarStyle::Glossy);
+                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", can_choose, style == ToolbarStyle::Groups);
+                menu.item(cmd::COLOURED_ICONS, "Coloured icons", can_choose, settings.coloured_icons);
             }
         }
         Ok(menu)
@@ -1784,7 +1794,8 @@ impl App {
         let send = |message| {
             self.sci.send(message, 0, 0);
         };
-        if self.shows_guide() && cmd::writes(command) {
+        // The other windows wouldn't know about a choice made in the guide, and would write over it.
+        if self.shows_guide() && (cmd::writes(command) || cmd::is_choice(command)) {
             return;
         }
         if command == cmd::TABLE_SIZE {
