@@ -4,6 +4,7 @@ mod about;
 mod app;
 mod canvas;
 mod clipboard;
+mod code_colours;
 mod commands;
 mod default_app;
 mod dialog;

@@ -2,9 +2,9 @@
 use std::cell::Cell;
 use std::ops::Range;
 
+use mdcore::languages::Kind;
 use mdcore::style::{State, Tok, style_line};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Controls::NMHDR;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
@@ -48,8 +48,8 @@ pub struct Sci {
     pub hwnd: HWND,
     function: DirectFunction,
     pointer: isize,
-    /// Whether the text is only that, without the colours of markdown.
-    pub plain: Cell<bool>,
+    /// What the text gets its colours for.
+    pub kind: Cell<Kind>,
 }
 
 impl Sci {
@@ -63,7 +63,7 @@ impl Sci {
             )?;
             let ask = |message| SendMessageW(hwnd, message, Some(WPARAM(0)), Some(LPARAM(0))).0;
             let function = std::mem::transmute::<isize, DirectFunction>(ask(SCI_GETDIRECTFUNCTION));
-            let sci = Sci { hwnd, function, pointer: ask(SCI_GETDIRECTPOINTER), plain: Cell::new(false) };
+            let sci = Sci { hwnd, function, pointer: ask(SCI_GETDIRECTPOINTER), kind: Cell::new(Kind::Markdown) };
             sci.configure();
             Ok(sci)
         }
@@ -128,23 +128,7 @@ impl Sci {
         self.send(SCI_STYLESETFORE, default, bgr(theme.text));
         self.send(SCI_STYLESETBACK, default, bgr(theme.editor));
         self.send(SCI_STYLECLEARALL, 0, 0);
-        for (tok, colour, bold, italic) in [
-            (Tok::Mark, theme.faint, false, false),
-            (Tok::Heading, theme.heading, true, false),
-            (Tok::Bold, theme.text, true, false),
-            (Tok::Italic, theme.text, false, true),
-            (Tok::BoldItalic, theme.text, true, true),
-            (Tok::Strike, theme.muted, false, false),
-            (Tok::Code, theme.string, false, false),
-            (Tok::Link, theme.accent, false, false),
-            (Tok::Url, theme.muted, false, false),
-            (Tok::Bullet, theme.keyword, true, false),
-            (Tok::Html, theme.muted, false, false),
-        ] {
-            self.send(SCI_STYLESETFORE, tok as usize, bgr(colour));
-            self.send(SCI_STYLESETBOLD, tok as usize, bold as isize);
-            self.send(SCI_STYLESETITALIC, tok as usize, italic as isize);
-        }
+        self.set_colours(theme);
         self.send(SCI_STYLESETFORE, STYLE_LINENUMBER as usize, bgr(theme.faint));
         self.send(SCI_STYLESETBACK, STYLE_LINENUMBER as usize, bgr(theme.editor));
         self.send(SCI_SETCARETFORE, bgr(theme.text) as usize, 0);
@@ -169,6 +153,31 @@ impl Sci {
             (SC_ELEMENT_LIST_SELECTED_BACK, theme.pressed),
         ] {
             self.send(SCI_SETELEMENTCOLOUR, element as usize, opaque(colour));
+        }
+    }
+
+    /// The colours for the kind of text that it is.
+    pub fn set_colours(&self, theme: &Theme) {
+        self.set_code_colours(theme);
+        if self.kind.get() != Kind::Markdown {
+            return;
+        }
+        for (tok, colour, bold, italic) in [
+            (Tok::Mark, theme.faint, false, false),
+            (Tok::Heading, theme.heading, true, false),
+            (Tok::Bold, theme.text, true, false),
+            (Tok::Italic, theme.text, false, true),
+            (Tok::BoldItalic, theme.text, true, true),
+            (Tok::Strike, theme.muted, false, false),
+            (Tok::Code, theme.string, false, false),
+            (Tok::Link, theme.accent, false, false),
+            (Tok::Url, theme.muted, false, false),
+            (Tok::Bullet, theme.keyword, true, false),
+            (Tok::Html, theme.muted, false, false),
+        ] {
+            self.send(SCI_STYLESETFORE, tok as usize, bgr(colour));
+            self.send(SCI_STYLESETBOLD, tok as usize, bold as isize);
+            self.send(SCI_STYLESETITALIC, tok as usize, italic as isize);
         }
     }
 
@@ -263,18 +272,9 @@ impl Sci {
         self.slice(range)
     }
 
-    pub fn set_plain(&self, plain: bool) {
-        self.plain.set(plain);
-        // It all gets its colours again when it is drawn.
-        self.send(SCI_STARTSTYLING, 0, 0);
-        unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
-        }
-    }
-
-    /// Colours the text from where styling last stopped up to `end`.
+    /// Colours the text from where styling last stopped up to `end`. Scintilla asks for it, except for code.
     pub fn style_to(&self, end: usize) {
-        if self.plain.get() {
+        if self.kind.get() != Kind::Markdown {
             let start = self.send(SCI_GETENDSTYLED, 0, 0) as usize;
             self.send(SCI_STARTSTYLING, start, 0);
             self.send(SCI_SETSTYLING, end.saturating_sub(start), Tok::Text as isize);

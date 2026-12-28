@@ -27,6 +27,11 @@ pub struct Theme {
     pub string: u32,
     pub number: u32,
     pub comment: u32,
+    /// The rest is only for source code in the editor.
+    pub types: u32,
+    pub names: u32,
+    pub special: u32,
+    pub bad: u32,
     /// Note, tip, important, warning, caution.
     pub alerts: [u32; 5],
 }
@@ -53,6 +58,10 @@ const ON_LIGHT: Theme = Theme {
     string: 0x0A5C36,
     number: 0x0550AE,
     comment: 0x6A737D,
+    types: 0x8A4600,
+    names: 0x7A3E9D,
+    special: 0x006D77,
+    bad: 0xC2185B,
     alerts: [0x0969DA, 0x1A7F37, 0x8250DF, 0x9A6700, 0xD1242F],
 };
 
@@ -83,6 +92,10 @@ pub static DARK: Theme = Theme {
     string: 0x8FD6A8,
     number: 0x8CC4FF,
     comment: 0x8B949E,
+    types: 0xE5B567,
+    names: 0xC9A5F7,
+    special: 0x6FC7CF,
+    bad: 0xFF7EB6,
     alerts: [0x4493F8, 0x3FB950, 0xAB7DF8, 0xD29922, 0xF85149],
 };
 

@@ -90,19 +90,26 @@ pub fn search_words(language: &Language) -> String {
 
 /// Tells what a file is by its name, or by its first line if the name says nothing.
 pub fn kind_of(path: &Path, text: &str) -> Kind {
+    let kind = kind_by_name(path).or_else(|| by_first_line(text).map(Kind::Code));
+    match kind {
+        Some(Kind::Code(_)) if text.len() > MOST_COLOURED => Kind::Plain,
+        kind => kind.unwrap_or(Kind::Plain),
+    }
+}
+
+/// What a file is, if its name says so.
+pub fn kind_by_name(path: &Path) -> Option<Kind> {
     if is_markdown(path) {
-        return Kind::Markdown;
+        return Some(Kind::Markdown);
     }
     let lower = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().to_lowercase();
     let (name, end) = (lower(path.file_name()), lower(path.extension()));
     let by_name = LANGUAGES.iter().find(|language| language.names.contains(&name.as_str()));
     let known = by_name.or_else(|| LANGUAGES.iter().find(|language| language.ends.contains(&end.as_str())));
-    let known = match known {
-        None if matches!(end.as_str(), "txt" | "log") => None,
-        None => by_first_line(text),
-        known => known,
-    };
-    known.map_or(Kind::Plain, Kind::Code)
+    match known {
+        None => matches!(end.as_str(), "txt" | "log").then_some(Kind::Plain),
+        known => known.map(Kind::Code),
+    }
 }
 
 fn by_first_line(text: &str) -> Option<&'static Language> {

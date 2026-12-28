@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use mdcore::languages::{Kind, LANGUAGES, Look, kind_of, look, named, search_words};
+use mdcore::languages::{Kind, LANGUAGES, Look, MOST_COLOURED, kind_by_name, kind_of, look, named, search_words};
 
 fn kind(name: &str, text: &str) -> &'static str {
     match kind_of(Path::new(name), text) {
@@ -52,6 +52,21 @@ fn goes_by_the_first_line_when_the_name_says_nothing() {
     assert_eq!(kind("notes.txt", "#!/bin/bash\n"), "Plain text");
     assert_eq!(kind("notes.md", "#!/bin/bash\n"), "Markdown");
     assert_eq!(kind("a.py", "#!/bin/bash\n"), "Python");
+}
+
+#[test]
+fn some_names_say_nothing() {
+    let known = |name: &str| kind_by_name(Path::new(name)).is_some();
+    assert!(known("a.txt") && known("a.md") && known("a.rs") && known("Makefile"));
+    assert!(!known("a.bak") && !known("a") && !known(""));
+}
+
+#[test]
+fn very_big_files_are_plain() {
+    let text = " ".repeat(MOST_COLOURED + 1);
+    assert_eq!(kind("a.rs", &text), "Plain text");
+    assert_eq!(kind("a.rs", &text[1..]), "Rust");
+    assert_eq!(kind("a.md", &text), "Markdown");
 }
 
 #[test]

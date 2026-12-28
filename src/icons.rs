@@ -181,7 +181,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::COLUMN_AFTER => COLUMN_AFTER,
         cmd::COLUMN_DELETE => COLUMN_DELETE,
         cmd::TABLE_TIDY => TIDY,
-        cmd::CODE_LANGUAGE => LANGUAGE,
+        cmd::CODE_LANGUAGE | cmd::MODE_MENU => LANGUAGE,
         cmd::PRINT => PRINT,
         cmd::GO_TO => GO_TO,
         cmd::UPPER => UPPER,

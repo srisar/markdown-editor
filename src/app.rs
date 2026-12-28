@@ -10,7 +10,8 @@ use mdcore::blocks::{self, List};
 use mdcore::edit::{self, Enter};
 use mdcore::emoji;
 use mdcore::insert;
-use mdcore::links::{Target, classify, is_markdown};
+use mdcore::languages::{Kind, LANGUAGES, Language, kind_of};
+use mdcore::links::{Target, classify};
 use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
 use mdcore::scripts;
@@ -875,11 +876,11 @@ impl App {
         self.leave_preview();
         // A new document is of the kind that was there before, and a file that is only read again stays as it is.
         let is_other = path.filter(|path| self.path.borrow().as_deref() != Some(path));
-        let plain = is_other.map_or(self.is_plain(), |path| !is_markdown(path));
+        let kind = is_other.map_or(self.kind(), |path| kind_of(path, content));
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.sci.load(content);
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
-        self.set_plain(plain);
+        self.set_kind(kind);
         self.encoding.set(encoding);
         self.saved_encoding.set(encoding);
         self.is_converted.set(false);
@@ -980,19 +981,31 @@ impl App {
         if save {
             let suggested = match &*self.path.borrow() {
                 Some(path) => path.to_string_lossy().into_owned(),
-                None if self.is_plain() => "Untitled.txt".into(),
-                None => "Untitled.md".into(),
+                None => match self.kind() {
+                    Kind::Markdown => "Untitled.md".into(),
+                    Kind::Plain => "Untitled.txt".into(),
+                    Kind::Code(language) if has_own_name(language) => language.name.into(),
+                    Kind::Code(language) => format!("Untitled.{}", language.ends[0]),
+                },
             };
             for (slot, unit) in buffer.iter_mut().zip(suggested.encode_utf16().take(32000)) {
                 *slot = unit;
             }
         }
-        let filter = match (save, self.is_plain()) {
-            (false, _) => w!("Markdown and text\0*.md;*.markdown;*.mdown;*.mkd;*.txt\0All files\0*.*\0"),
-            (true, false) => w!("Markdown\0*.md;*.markdown;*.mdown;*.mkd\0Text\0*.txt\0All files\0*.*\0"),
-            (true, true) => w!("Text\0*.txt\0Markdown\0*.md;*.markdown;*.mdown;*.mkd\0All files\0*.*\0"),
+        let markdown = ("Markdown", "*.md;*.markdown;*.mdown;*.mkd".to_string());
+        let (text, all) = (("Text", "*.txt".to_string()), ("All files", "*.*".to_string()));
+        let filters = match (save, self.kind()) {
+            (false, _) => {
+                let code: Vec<_> = LANGUAGES.iter().map(patterns).collect();
+                let every = format!("{};*.txt;*.log;{}", markdown.1, code.join(";"));
+                vec![("Markdown, text and source code", every), markdown, all]
+            }
+            (true, Kind::Markdown) => vec![markdown, text, all],
+            (true, Kind::Plain) => vec![text, markdown, all],
+            (true, Kind::Code(language)) => vec![(language.name, patterns(language)), text, all],
         };
-        self.file_dialog(filter, save, &mut buffer)
+        let filters: String = filters.iter().map(|(name, patterns)| format!("{name}\0{patterns}\0")).collect();
+        self.file_dialog(PCWSTR(HSTRING::from(filters).as_ptr()), save, &mut buffer)
     }
 
     fn choose_open(&self, filter: PCWSTR) -> Option<PathBuf> {
@@ -1005,17 +1018,22 @@ impl App {
         } else {
             OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
         };
+        // Added to a name without one, unless the file does without it, such as a Makefile.
+        let is_bare = self.path.borrow().as_ref().is_some_and(|path| path.extension().is_none());
+        let ending = HSTRING::from(match self.kind() {
+            _ if is_bare => "",
+            Kind::Markdown => "md",
+            Kind::Plain => "txt",
+            Kind::Code(language) if has_own_name(language) => "",
+            Kind::Code(language) => language.ends[0],
+        });
         let mut request = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: self.hwnd,
             lpstrFilter: filter,
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
-            lpstrDefExt: match (save, self.is_plain()) {
-                (false, _) => PCWSTR::null(),
-                (true, false) => w!("md"),
-                (true, true) => w!("txt"),
-            },
+            lpstrDefExt: PCWSTR(if save { ending.as_ptr() } else { std::ptr::null() }),
             Flags: flags | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
             ..Default::default()
         };
@@ -2299,6 +2317,17 @@ fn add_styles(menu: &mut Menu, editing: bool) {
     menu.item(cmd::ITALIC, "Italic\tCtrl+I", editing, false);
     menu.item(cmd::STRIKE, "Strikethrough\tCtrl+Shift+X", editing, false);
     menu.item(cmd::CODE, "Inline code\tCtrl+E", editing, false);
+}
+
+/// Which files are in a language, for a file dialog.
+fn patterns(language: &Language) -> String {
+    let ends = language.ends.iter().map(|end| format!("*.{end}"));
+    ends.chain(language.names.iter().map(|name| name.to_string())).collect::<Vec<_>>().join(";")
+}
+
+/// Whether files are called like the language, without an ending.
+fn has_own_name(language: &Language) -> bool {
+    language.names.contains(&language.name.to_lowercase().as_str())
 }
 
 fn eol_mode(eol: Eol) -> u32 {
