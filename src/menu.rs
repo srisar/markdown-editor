@@ -1,6 +1,7 @@
 //! Popup menus, drawn by us because Windows ignores the program's font and colours in its own.
 use std::cell::Cell;
 
+use mdcore::settings::Accent;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -14,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, Result, w};
 
 use crate::canvas::Canvas;
-use crate::gloss::{Behind, EDGE, Gloss};
+use crate::gloss::{Behind, EDGE, Flat, Gloss};
 use crate::icons;
 use crate::theme::{Theme, bgr};
 
@@ -83,18 +84,37 @@ pub struct Menu {
 }
 
 pub struct Look {
-    pub theme: &'static Theme,
+    pub shown: Cell<&'static Theme>,
     pub text: HFONT,
     pub icons: HFONT,
     pub small_icons: HFONT,
     pub dpi: i32,
     /// Whether menus and lists have the glossy look of the toolbar.
     pub glossy: Cell<bool>,
+    /// The colour of what is chosen or turned on.
+    pub colour: Cell<Accent>,
     /// Whether icons have colours.
     pub coloured: Cell<bool>,
 }
 
 impl Look {
+    pub fn theme(&self) -> &'static Theme {
+        self.shown.get()
+    }
+
+    pub fn gloss(&self) -> Gloss {
+        Gloss::new(self.theme(), self.colour.get())
+    }
+
+    pub fn flat(&self) -> Flat {
+        Flat::new(self.theme(), self.colour.get())
+    }
+
+    /// The frame of what has the focus.
+    pub fn accent(&self) -> u32 {
+        if self.glossy.get() { self.gloss().accent } else { self.flat().border }
+    }
+
     pub fn scale(&self, size: i32) -> i32 {
         size * self.dpi / 96
     }
@@ -263,7 +283,7 @@ impl Menu {
         ONCE.call_once(|| unsafe { drop_old_shadow() });
         self.finish();
         unsafe {
-            let colour = if look.glossy.get() { Gloss::of(look.theme).shades[1] } else { look.theme.bar };
+            let colour = if look.glossy.get() { look.gloss().shades[1] } else { look.theme().bar };
             let background = CreateSolidBrush(COLORREF(bgr(colour) as u32));
             let info = MENUINFO {
                 cbSize: size_of::<MENUINFO>() as u32,
@@ -366,7 +386,7 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
 /// Answers `WM_DRAWITEM`. The item must come from a `Menu` that is being shown.
 pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     let item = unsafe { &*(request.itemData as *const Item) };
-    let (dc, whole_area, theme, glossy) = (request.hDC, request.rcItem, look.theme, look.glossy.get());
+    let (dc, whole_area, theme, glossy) = (request.hDC, request.rcItem, look.theme(), look.glossy.get());
     let [above, below] = item.edges(look);
     let area = RECT { top: whole_area.top + above, bottom: whole_area.bottom - below, ..whole_area };
     let fill = |area: RECT, colour: u32| unsafe {
@@ -395,7 +415,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
             _ => Behind::Nothing,
         };
         let (width, height) = (area.right - area.left, whole_area.bottom - whole_area.top);
-        let gloss = Gloss::of(theme);
+        let gloss = look.gloss();
         // For a menu, this is not a window but the menu.
         let whole = unsafe { items_area(HMENU(request.hwndItem.0)) }.map_or(height, |all| all.bottom - all.top);
         let mut canvas = gloss.surface(width, height, whole_area.top, whole);
@@ -413,7 +433,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     } else if !item.separator {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let side = look.scale(SIDE);
-        let gloss = Gloss::of(theme);
+        let gloss = look.gloss();
         let (muted, faint) = if glossy { (gloss.muted, gloss.faint) } else { (theme.muted, theme.faint) };
         let (text, muted) = if grayed {
             (faint, faint)
@@ -449,8 +469,8 @@ unsafe fn frame(window: HWND, menu: HMENU, look: &Look) {
     if window.is_invalid() {
         return;
     }
-    let theme = look.theme;
-    let gloss = look.glossy.get().then(|| Gloss::of(theme));
+    let theme = look.theme();
+    let gloss = look.glossy.get().then(|| look.gloss());
     let colour = |rgb: u32| COLORREF(bgr(rgb) as u32);
     unsafe {
         round(window);
@@ -529,7 +549,10 @@ mod tests {
         menu.finish();
         let none = HFONT::default();
         let theme = &crate::theme::DARK;
-        let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(true), coloured: Cell::new(true) };
+        let colour = Cell::new(Accent::Blue);
+        let shown = Cell::new(theme);
+        let (glossy, coloured) = (Cell::new(true), Cell::new(true));
+        let look = Look { shown, colour, text: none, icons: none, small_icons: none, dpi: 96, glossy, coloured };
         let heights = || -> Vec<(&str, u32)> {
             let height = |item: &Item| {
                 let data = std::ptr::from_ref(item) as usize;

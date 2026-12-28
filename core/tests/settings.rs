@@ -38,6 +38,8 @@ fn settings_round_trip() {
         minimap_colour: MapColour::Teal,
         minimap_background: MapBackground::Darker,
         toolbar_style: ToolbarStyle::Groups,
+        glossy_accent: Accent::Rose,
+        groups_accent: Accent::Teal,
         coloured_icons: false,
         code_indent: 2,
         code_language: "c++".into(),
@@ -64,6 +66,28 @@ fn out_of_range_values_are_limited() {
     assert_eq!((s.code_font.size, s.new_eol), (10, Eol::CrLf));
     let s = Settings::parse("bullet=x\nnumber=\ncode_indent=99\ncode_language=a `b`");
     assert_eq!((s.lists, s.code_indent, s.code_language.as_str()), (ListStyle::default(), 8, ""));
+}
+
+#[test]
+fn only_known_colours_are_read() {
+    assert_eq!(Settings::parse("glossy_accent=pink").glossy_accent, Accent::Blue);
+    for (name, accent) in Accent::ALL {
+        let s = Settings::parse(&format!("glossy_accent={name}"));
+        assert_eq!((s.glossy_accent, s.groups_accent), (accent, Accent::Gold));
+        assert!(s.serialize().contains(&format!("glossy_accent={name}\n")));
+    }
+}
+
+#[test]
+fn each_style_keeps_its_own_colour() {
+    let mut s = Settings::default();
+    assert_eq!(s.accent(), Accent::Blue);
+    s.set_accent(Accent::Green);
+    s.toolbar_style = ToolbarStyle::Groups;
+    assert_eq!(s.accent(), Accent::Gold);
+    s.set_accent(Accent::Purple);
+    s = Settings::parse(&s.serialize());
+    assert_eq!((s.accent(), s.glossy_accent), (Accent::Purple, Accent::Green));
 }
 
 #[test]

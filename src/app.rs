@@ -63,7 +63,7 @@ use crate::sci::*;
 use crate::script_fonts::{self, ScriptFonts};
 use crate::settings_window;
 use crate::table_grid;
-use crate::theme::{self, DARK, LIGHT, Theme, bgr};
+use crate::theme::{self, LIGHT, Theme, bgr};
 use crate::toolbar::{self, Toolbar};
 use crate::updates;
 use crate::viewer::{
@@ -548,12 +548,8 @@ impl App {
     // ---- Appearance
 
     fn apply_look(&self) {
-        let dark = match self.settings.borrow().theme {
-            ThemeChoice::System => theme::system_is_dark(),
-            ThemeChoice::Light => false,
-            ThemeChoice::Dark => true,
-        };
-        let theme = if dark { &DARK } else { &LIGHT };
+        let theme = theme::of(self.settings.borrow().theme);
+        let dark = theme.dark;
         self.theme.set(theme);
         let Font { name, size } = self.settings.borrow().editor_font.clone();
         script_fonts::set_editor(ScriptFonts::new(&self.settings.borrow()));
@@ -691,7 +687,8 @@ impl App {
         let fonts = |settings: &Settings| {
             [&settings.editor_font, &settings.preview_font, &settings.code_font].map(Font::clone)
         };
-        if fonts(&before) != fonts(settings) || before.script_fonts != settings.script_fonts {
+        let has_new_fonts = fonts(&before) != fonts(settings) || before.script_fonts != settings.script_fonts;
+        if has_new_fonts || before.theme != settings.theme {
             self.apply_look();
         } else if code_look(&before) != code_look(settings) {
             self.apply_zoom();
@@ -715,6 +712,10 @@ impl App {
         };
         if places(&before) != places(settings) {
             self.arrange();
+        }
+        if before.accent() != settings.accent() {
+            self.redraw();
+            self.tab_bar.redraw();
         }
         let look = |settings: &Settings| (settings.minimap_side, settings.minimap_colour, settings.minimap_background);
         if look(&before) != look(settings) {
@@ -1795,12 +1796,13 @@ impl App {
         let fonts = self.fonts.borrow();
         let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
         menu::Look {
-            theme: self.theme.get(),
+            shown: Cell::new(self.theme.get()),
             text: fonts.text,
             icons: fonts.icons,
             small_icons: fonts.small_icons,
             dpi,
             glossy: Cell::new(self.settings.borrow().toolbar_style == ToolbarStyle::Glossy),
+            colour: Cell::new(self.settings.borrow().accent()),
             coloured: Cell::new(self.settings.borrow().coloured_icons),
         }
     }
@@ -2522,7 +2524,7 @@ impl App {
                 return Some(LRESULT(1));
             }
             WM_SETTINGCHANGE => {
-                let dark = theme::system_is_dark();
+                let dark = theme::of(ThemeChoice::System).dark;
                 if self.settings.borrow().theme == ThemeChoice::System && dark != self.theme.get().dark {
                     self.apply_look();
                 }

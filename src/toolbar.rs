@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Gdi::*;
 
 use crate::canvas::{Canvas, Round, inside};
 use crate::commands as cmd;
-use crate::gloss::{self, Gloss};
+use crate::gloss;
 use crate::find_bar::{self, Places, Shown};
 use crate::icons;
 use crate::menu::Look;
@@ -60,8 +60,6 @@ struct Skin {
     name: [u32; 2],
     /// A button under the mouse: the colour, how much of it there is, and its border.
     hover: (u32, u32, Option<u32>),
-    /// A lit button, its border and what is on it.
-    active: (Option<(u32, u32)>, u32),
     disabled: u32,
 }
 
@@ -75,7 +73,6 @@ const GROUPS_DARK: Skin = Skin {
     divider: 0x30343A,
     name: [0x24272B, 0xAEB7C2],
     hover: (0x444A53, 256, Some(0x666F7A)),
-    active: (Some((0x453B34, 0xB08A68)), 0xFBD2B1),
     disabled: 0x737C87,
 };
 const GROUPS_LIGHT: Skin = Skin {
@@ -87,7 +84,6 @@ const GROUPS_LIGHT: Skin = Skin {
     divider: 0xF4F7FB,
     name: [0xD9E3F0, 0x3E5371],
     hover: (0xD0E1F8, 256, Some(0x8FB0DC)),
-    active: (Some((0xFCEBDC, 0xC07F40)), 0x7A4310),
     disabled: 0x9AA2AC,
 };
 const GLOSSY_DARK: Skin = Skin {
@@ -99,7 +95,6 @@ const GLOSSY_DARK: Skin = Skin {
     divider: 0x22262B,
     name: [0, 0],
     hover: (0xFFFFFF, 28, None),
-    active: (None, gloss::DARK.on_glass),
     disabled: 0x7F8893,
 };
 const GLOSSY_LIGHT: Skin = Skin {
@@ -111,7 +106,6 @@ const GLOSSY_LIGHT: Skin = Skin {
     divider: 0xC6CCD5,
     name: [0, 0],
     hover: (0x000000, 22, None),
-    active: (None, gloss::LIGHT.on_glass),
     disabled: 0x9AA2AC,
 };
 
@@ -632,7 +626,7 @@ impl Toolbar {
 
     /// Everything but the text and icons. Also returns the names of groups, with the places for them.
     fn paint(&self, width: i32, look: &Look) -> (Canvas, Vec<(&'static str, RECT)>) {
-        let (theme, state) = (look.theme, self.state.get());
+        let (theme, state) = (look.theme(), self.state.get());
         let (sizes, skin) = (self.sizes(), self.skin(theme));
         let pixel = look.scale(1).max(1);
         let rows_bottom = self.rows_height(look);
@@ -714,14 +708,16 @@ impl Toolbar {
                     area.left += pixel;
                 }
             }
-            let (colour, border, amount) = match skin.active.0 {
-                Some((colour, border)) if button.active => (colour, Some(border), 256),
-                None if button.active => {
-                    Gloss::of(theme).lay_glass(&mut canvas, area, round, false, false, look.dpi);
+            let (colour, border, amount) = if button.active {
+                if state.style == ToolbarStyle::Glossy {
+                    look.gloss().lay_glass(&mut canvas, area, round, false, false, look.dpi);
                     continue;
                 }
-                _ if is_hot => (skin.hover.0, skin.hover.2, skin.hover.1),
-                _ => continue,
+                (look.flat().fill, Some(look.flat().border), 256)
+            } else if is_hot {
+                (skin.hover.0, skin.hover.2, skin.hover.1)
+            } else {
+                continue;
             };
             match border {
                 Some(border) => canvas.framed(area, round, pixel, border, &[colour]),
@@ -734,8 +730,10 @@ impl Toolbar {
     pub fn draw(&self, dc: HDC, width: i32, look: &Look) {
         self.arrange(width, look);
         let (canvas, names) = self.paint(width, look);
+        let is_glossy = self.state.get().style == ToolbarStyle::Glossy;
+        let lit = if is_glossy { look.gloss().on_glass } else { look.flat().text };
         canvas.show(dc);
-        let (theme, skin) = (look.theme, self.skin(look.theme));
+        let (theme, skin) = (look.theme(), self.skin(look.theme()));
         for (name, area) in names {
             if look.text_width(name) <= area.right - area.left {
                 write(dc, name, area, skin.name[1], look.text, DT_CENTER);
@@ -745,7 +743,7 @@ impl Toolbar {
             let colour = if !button.enabled {
                 skin.disabled
             } else if button.active {
-                skin.active.1
+                lit
             } else {
                 button.icon_colour(theme.dark).filter(|_| self.state.get().coloured).unwrap_or(theme.text)
             };
@@ -766,7 +764,7 @@ fn write(dc: HDC, text: &str, mut area: RECT, colour: u32, font: HFONT, align: D
 fn draw_face(dc: HDC, button: &Button, colour: u32, look: &Look) {
     let write = |text: &str, area, colour, font, align| write(dc, text, area, colour, font, align);
     let area = button.area;
-    let arrow = if button.enabled { look.theme.muted } else { colour };
+    let arrow = if button.enabled { look.theme().muted } else { colour };
     match button.face {
         Face::Text(text) | Face::Framed(text) => write(text, area, colour, look.text, DT_CENTER),
         Face::Letters(text, line) => {
@@ -906,7 +904,8 @@ mod tests {
     fn look(theme: &'static Theme) -> Look {
         let none = HFONT::default();
         let (glossy, coloured) = (Cell::new(false), Cell::new(true));
-        Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy, coloured }
+        let (shown, colour) = (Cell::new(theme), Cell::new(mdcore::settings::Accent::Blue));
+        Look { shown, text: none, icons: none, small_icons: none, dpi: 96, glossy, colour, coloured }
     }
 
     #[test]

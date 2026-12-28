@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use mdcore::blocks::ListStyle;
 use mdcore::code::LANGUAGES;
 use mdcore::scripts::{self, SCRIPTS};
-use mdcore::settings::{Font, MapBackground, MapColour, Settings, Side, ToolbarStyle};
+use mdcore::settings::{Accent, Font, MapBackground, MapColour, Settings, Side, Theme as ThemeChoice, ToolbarStyle};
 use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
@@ -15,9 +15,9 @@ use windows::core::{HSTRING, Result, w};
 use crate::dialog::{Content, Dialog, FIELD, REMOVE, REMOVE_WIDTH, Role};
 use crate::menu::Look;
 use crate::default_app;
-use crate::gloss::Gloss;
 use crate::icons;
 use crate::picker::{self, Drawing, List, Picked};
+use crate::theme;
 use crate::viewer;
 
 const WIDTH: i32 = 640;
@@ -42,7 +42,8 @@ const TABLE_ROW: i32 = 30;
 const TABLE_ROWS: i32 = 4;
 const COLUMNS: [i32; 3] = [12, 176, 314];
 
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 8] = [
+    ("Theme", icons::COLOURS),
     ("Fonts", icons::TEXT_STYLE),
     ("Editor", icons::EDITOR),
     ("Markdown", icons::MARKDOWN),
@@ -51,6 +52,8 @@ const PAGES: [(&str, &str); 7] = [
     ("Minimap", icons::MINIMAP),
     ("Files", icons::FILES),
 ];
+/// The page with the table of languages.
+const FONTS_PAGE: usize = 1;
 /// Control numbers. `PAGE + index` for pages; `FONT + 2 * index` for fonts, plus 1 for their sizes.
 const PAGE: i32 = 20;
 const FONT: i32 = 30;
@@ -73,6 +76,10 @@ const SCRIPT_TABLE: i32 = 29;
 /// `CHECK + index` into `CHECKS`.
 const CHECK: i32 = 50;
 
+/// `SAMPLE + index` into `Accent::ALL`.
+const SAMPLE: i32 = 70;
+const THEME: i32 = 80;
+
 /// If no font is chosen for a language.
 const AUTOMATIC: &str = "Chosen by Windows";
 
@@ -83,6 +90,15 @@ const NUMBERS: [(&str, char); 2] = [("1.  Dot", '.'), ("1)  Bracket", ')')];
 
 const STYLES: [(&str, ToolbarStyle); 2] =
     [("Glossy buttons", ToolbarStyle::Glossy), ("Labelled groups", ToolbarStyle::Groups)];
+
+const THEMES: [(&str, ThemeChoice); 3] =
+    [("Match Windows theme", ThemeChoice::System), ("Light", ThemeChoice::Light), ("Dark", ThemeChoice::Dark)];
+
+/// For `Accent::ALL`, in the same order.
+const ACCENTS: [&str; Accent::ALL.len()] =
+    ["Blue", "Teal", "Green", "Gold", "Orange", "Rose", "Purple", "Graphite"];
+const SAMPLE_WIDTH: i32 = INNER / ACCENTS.len() as i32;
+const SAMPLE_HEIGHT: i32 = 58;
 
 const MAP_WIDTHS: [i32; 9] = [40, 60, 80, 100, 120, 160, 200, 250, 300];
 /// For `MapColour::ALL`, in the same order.
@@ -123,8 +139,7 @@ const CHECKS: [(&str, Get<bool>); 18] = [
 const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
-const COLOURED: usize = 13;
-const TOOLS: usize = 14;
+const TOOLBAR: std::ops::Range<usize> = 13..15;
 const MAP: usize = 15;
 const REOPEN: usize = 17;
 
@@ -234,6 +249,20 @@ pub fn show(
         }
     }
 
+    let mut looks = Page::new();
+    looks.section(&dialog, icons::LIGHT, "Look")?;
+    let chosen = THEMES.iter().position(|theme| theme.1 == settings.theme).unwrap_or(0);
+    looks.list(&dialog, THEME, "Theme", &THEMES.map(|theme| theme.0), chosen)?;
+    let chosen = STYLES.iter().position(|style| style.1 == settings.toolbar_style).unwrap_or(0);
+    looks.list(&dialog, STYLE, "Style", &STYLES.map(|style| style.0), chosen)?;
+    looks.section(&dialog, icons::GLOSSY, "Colour")?;
+    for (index, name) in ACCENTS.iter().enumerate() {
+        let area = [LEFT + index as i32 * SAMPLE_WIDTH, looks.top, SAMPLE_WIDTH, SAMPLE_HEIGHT];
+        looks.controls.push(dialog.sample(SAMPLE + index as i32, name, area)?);
+    }
+    looks.top += SAMPLE_HEIGHT + 8;
+    looks.lines(&dialog, ["For what is chosen or turned on. Each style keeps its own colour."])?;
+
     let mut fonts = Page::new();
     fonts.section(&dialog, icons::TEXT_TOOLS, "Text")?;
     let mut sizes = [const { Vec::new() }; 3];
@@ -316,12 +345,8 @@ pub fn show(
     code.checks(&dialog, CODE, &mut settings)?;
 
     let mut toolbar = Page::new();
-    let chosen = STYLES.iter().position(|style| style.1 == settings.toolbar_style).unwrap_or(0);
-    toolbar.section(&dialog, icons::COLOURS, "Look")?;
-    toolbar.list(&dialog, STYLE, "Style", &STYLES.map(|style| style.0), chosen)?;
-    toolbar.checks(&dialog, COLOURED..COLOURED + 1, &mut settings)?;
-    toolbar.section(&dialog, icons::TOOLBAR, "Tools")?;
-    toolbar.checks(&dialog, TOOLS..TOOLS + 1, &mut settings)?;
+    toolbar.section(&dialog, icons::TOOLBAR, "Buttons")?;
+    toolbar.checks(&dialog, TOOLBAR, &mut settings)?;
 
     let mut map = Page::new();
     let (map_widths, chosen) = including(&MAP_WIDTHS, settings.minimap_width);
@@ -368,10 +393,11 @@ pub fn show(
         page: Cell::new(0),
         languages,
         openers,
-        pages: [fonts, editor, markdown, code, toolbar, map, files],
+        pages: [looks, fonts, editor, markdown, code, toolbar, map, files],
     };
     window.show_page(&dialog, 0);
     window.show_openers();
+    window.show_colours(&dialog);
     window.show_script(&dialog);
     dialog.run(&window, first);
     Ok(())
@@ -388,6 +414,19 @@ impl SettingsWindow<'_> {
             }
         }
         dialog.redraw();
+    }
+
+    /// Which colour is chosen for the style.
+    fn show_colours(&self, dialog: &Dialog) {
+        let accent = self.settings.borrow().accent();
+        for (index, (_, other)) in Accent::ALL.iter().enumerate() {
+            // For screen readers. The name alone is drawn.
+            let text = if *other == accent { format!("{}, chosen", ACCENTS[index]) } else { ACCENTS[index].into() };
+            unsafe {
+                let _ = SetWindowTextW(dialog.control(SAMPLE + index as i32), &HSTRING::from(text));
+            }
+        }
+        dialog.set_colour(accent);
     }
 
     fn show_openers(&self) {
@@ -490,6 +529,11 @@ impl SettingsWindow<'_> {
     }
 }
 
+/// The control numbers of the colours.
+fn samples() -> std::ops::Range<i32> {
+    SAMPLE..SAMPLE + ACCENTS.len() as i32
+}
+
 /// Shows a list under a field. If that isn't possible, the font stays as it is.
 fn pick(dialog: &Dialog, id: i32, choices: &List, chosen: Option<usize>) -> Option<usize> {
     let field = dialog.control(id);
@@ -506,7 +550,7 @@ fn pick(dialog: &Dialog, id: i32, choices: &List, chosen: Option<usize>) -> Opti
 impl SettingsWindow<'_> {
     /// The frame of the table of languages, and what its columns are called.
     fn paint_table(&self, dialog: &Dialog, dc: HDC) {
-        let (theme, scale) = (dialog.look.theme, |size| dialog.look.scale(size));
+        let (theme, scale) = (dialog.look.theme(), |size| dialog.look.scale(size));
         let (top, line) = (self.table_top, scale(1).max(1));
         let bottom = top + HEADER + TABLE_ROWS * TABLE_ROW + 2;
         let frame = RECT { left: scale(LEFT), top: scale(top), right: scale(LEFT + INNER), bottom: scale(bottom) };
@@ -526,21 +570,21 @@ impl Content for SettingsWindow<'_> {
         let (side, height) = (dialog.look.scale(SIDE), dialog.look.scale(HEIGHT));
         let line = dialog.look.scale(1).max(1);
         if dialog.look.glossy.get() {
-            Gloss::of(dialog.look.theme).surface(side, height, 0, height).show(dc);
+            dialog.look.gloss().surface(side, height, 0, height).show(dc);
         } else {
-            dialog.fill(dc, RECT { left: 0, top: 0, right: side, bottom: height }, dialog.look.theme.bar);
+            dialog.fill(dc, RECT { left: 0, top: 0, right: side, bottom: height }, dialog.look.theme().bar);
         }
         let edge = RECT { left: side - line, top: 0, right: side, bottom: height };
-        dialog.fill(dc, edge, dialog.look.theme.border);
+        dialog.fill(dc, edge, dialog.look.theme().border);
         let scale = |size| dialog.look.scale(size);
         for (icon, top) in &self.pages[self.page.get()].sections {
             let left = scale(LEFT);
             let (top, bottom) = (scale(*top), scale(top + TITLE));
             dialog.icon(dc, icon, RECT { left, top, right: scale(LEFT + 20), bottom });
             let rule = RECT { left, top: bottom + line, right: scale(LEFT + INNER), bottom: bottom + 2 * line };
-            dialog.fill(dc, rule, dialog.look.theme.border);
+            dialog.fill(dc, rule, dialog.look.theme().border);
         }
-        if self.page.get() == 0 {
+        if self.page.get() == FONTS_PAGE {
             self.paint_table(dialog, dc);
         }
     }
@@ -549,16 +593,16 @@ impl Content for SettingsWindow<'_> {
         let settings = self.settings.borrow();
         let Some((key, font)) = settings.script_fonts.get(item.itemID as usize) else { return };
         let Some(script) = scripts::find(key).map(|script| &SCRIPTS[script]) else { return };
-        let (theme, scale) = (dialog.look.theme, |size| dialog.look.scale(size));
+        let (theme, scale) = (dialog.look.theme(), |size| dialog.look.scale(size));
         let (dc, row) = (item.hDC, item.rcItem);
         let has = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
-        let fill = if has(ODS_SELECTED) { theme.pressed } else { theme.editor };
+        let fill = if has(ODS_SELECTED) { dialog.look.flat().fill } else { theme.editor };
         dialog.fill(dc, row, fill);
         let line = scale(1).max(1);
         dialog.fill(dc, RECT { top: row.bottom - line, ..row }, theme.border);
         if has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT) {
             let inside = RECT { bottom: row.bottom - line, ..row };
-            dialog.look.frame(dc, inside, theme.pressed, theme.accent);
+            dialog.look.frame(dc, inside, dialog.look.flat().fill, dialog.look.accent());
         }
         let remove = RECT { left: row.right - scale(REMOVE_WIDTH), ..row };
         let [language, family, sample] = COLUMNS.map(|left| row.left + scale(left));
@@ -577,6 +621,11 @@ impl Content for SettingsWindow<'_> {
     fn role(&self, id: i32) -> Role {
         match usize::try_from(id - PAGE) {
             Ok(page) if page < PAGES.len() => Role::Page { shown: page == self.page.get(), icon: PAGES[page].1 },
+            _ if samples().contains(&id) => {
+                let index = (id - SAMPLE) as usize;
+                let accent = Accent::ALL[index].1;
+                Role::Sample { accent, name: ACCENTS[index], shown: accent == self.settings.borrow().accent() }
+            }
             _ if id == SCRIPT_FONT => Role::Field,
             _ if (0..FONTS.len() as i32).any(|index| id == FONT + 2 * index) => Role::Field,
             _ => Role::Normal,
@@ -632,7 +681,7 @@ impl Content for SettingsWindow<'_> {
         } else if checks.contains(&id) {
             let on = dialog.is_checked(id);
             self.change(|settings| *CHECKS[(id - CHECK) as usize].1(settings) = on);
-            if id == CHECK + COLOURED as i32 {
+            if id == CHECK + TOOLBAR.start as i32 {
                 dialog.set_coloured(on);
             }
         } else if let (INDENT, Some(chosen)) = (id, chosen()) {
@@ -657,7 +706,15 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.minimap_background = MapBackground::ALL[chosen].1);
         } else if let (STYLE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.toolbar_style = STYLES[chosen].1);
+            self.show_colours(dialog);
             dialog.set_glossy(STYLES[chosen].1 == ToolbarStyle::Glossy);
+        } else if let (THEME, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.theme = THEMES[chosen].1);
+            dialog.set_theme(theme::of(THEMES[chosen].1));
+        } else if samples().contains(&id) {
+            let accent = Accent::ALL[(id - SAMPLE) as usize].1;
+            self.change(|settings| settings.set_accent(accent));
+            self.show_colours(dialog);
         }
     }
 }

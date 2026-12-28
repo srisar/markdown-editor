@@ -255,7 +255,7 @@ impl FindBar {
     /// The font and colours have changed.
     pub fn set_look(&self, look: &Look) {
         unsafe {
-            let brush = CreateSolidBrush(COLORREF(bgr(look.theme.editor) as u32));
+            let brush = CreateSolidBrush(COLORREF(bgr(look.theme().editor) as u32));
             let _ = DeleteObject(self.background.replace(brush).into());
             for field in [self.needle, self.replacement] {
                 SendMessageW(field, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1)));
@@ -266,8 +266,8 @@ impl FindBar {
     /// Answers `WM_CTLCOLOREDIT` for a field.
     pub fn colours(&self, dc: HDC, look: &Look) -> LRESULT {
         unsafe {
-            SetTextColor(dc, COLORREF(bgr(look.theme.text) as u32));
-            SetBkColor(dc, COLORREF(bgr(look.theme.editor) as u32));
+            SetTextColor(dc, COLORREF(bgr(look.theme().text) as u32));
+            SetBkColor(dc, COLORREF(bgr(look.theme().editor) as u32));
         }
         LRESULT(self.background.get().0 as isize)
     }
@@ -299,9 +299,9 @@ impl FindBar {
 
     /// Draws the frames of the fields, and the number of matches.
     pub fn draw(&self, dc: HDC, places: &Places, look: &Look) {
-        let (theme, focus) = (look.theme, self.focused());
+        let (theme, focus) = (look.theme(), self.focused());
         let frame = |field: HWND, area| {
-            let border = if focus == Some(field) { theme.accent } else { theme.border };
+            let border = if focus == Some(field) { look.accent() } else { theme.border };
             look.frame(dc, area, theme.editor, border);
         };
         frame(self.needle, places.needle);

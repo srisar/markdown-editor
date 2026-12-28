@@ -102,7 +102,7 @@ pub struct Drawing {
 /// The colours of a row. A chosen one can have glass behind its name.
 struct Row {
     fill: u32,
-    glass: Option<&'static Gloss>,
+    glass: Option<Gloss>,
     text: u32,
 }
 
@@ -159,7 +159,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             look,
             names,
             chosen,
-            background: CreateSolidBrush(COLORREF(bgr(look.theme.editor) as u32)),
+            background: CreateSolidBrush(COLORREF(bgr(look.theme().editor) as u32)),
             surface: CreateSolidBrush(COLORREF(bgr(surface(look)) as u32)),
             drawing,
             shown: RefCell::default(),
@@ -196,7 +196,7 @@ fn edge(look: &Look) -> i32 {
 
 /// The colour behind the names.
 fn surface(look: &Look) -> u32 {
-    if look.glossy.get() { Gloss::of(look.theme).flat() } else { look.theme.editor }
+    if look.glossy.get() { look.gloss().flat() } else { look.theme().editor }
 }
 
 /// Under the field, or above it where there is no room below.
@@ -272,7 +272,7 @@ impl Picker<'_> {
             let dc = GetDC(Some(self.edit));
             let before = SelectObject(dc, self.look.text.into());
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(bgr(self.look.theme.muted) as u32));
+            SetTextColor(dc, COLORREF(bgr(self.look.theme().muted) as u32));
             DrawTextW(dc, &mut units, &mut area, DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(dc, before);
             ReleaseDC(Some(self.edit), dc);
@@ -472,13 +472,13 @@ impl Picker<'_> {
 
     /// Everything but the names and the text.
     fn draw_behind(&self, client: RECT) -> Canvas {
-        let (look, theme) = (self.look, self.look.theme);
+        let (look, theme) = (self.look, self.look.theme());
         let (header, pixel) = (header(look), look.scale(1).max(1));
         let top = RECT { bottom: header, ..client };
         let mut canvas = Canvas::new(client.right, client.bottom);
         canvas.fill(client, &[surface(look)]);
         let border = if look.glossy.get() {
-            let gloss = Gloss::of(theme);
+            let gloss = look.gloss();
             canvas.fill(top, &[gloss.shades[0], surface(look)]);
             canvas.fill(RECT { top: header - 2 * pixel, bottom: header - pixel, ..client }, &gloss.line[..1]);
             canvas.fill(RECT { top: header - pixel, ..top }, &gloss.line[1..]);
@@ -487,7 +487,7 @@ impl Picker<'_> {
             let area = RECT { left: side, top: side, right: client.right - side, bottom: header - side - pixel };
             let below = RECT { top: area.top + pixel, bottom: area.bottom + pixel, ..area };
             canvas.shape(below, round, &[gloss.shine], 256);
-            canvas.framed(area, round, pixel, theme.accent, &[theme.editor]);
+            canvas.framed(area, round, pixel, gloss.accent, &[theme.editor]);
             gloss.border
         } else {
             canvas.fill(top, &[theme.editor]);
@@ -513,7 +513,7 @@ impl Picker<'_> {
     }
 
     unsafe fn paint(&self) {
-        let (look, theme) = (self.look, self.look.theme);
+        let (look, theme) = (self.look, self.look.theme());
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.window, &mut paint);
@@ -541,12 +541,12 @@ impl Picker<'_> {
     fn draw_row(&self, item: &DRAWITEMSTRUCT) {
         let Some(index) = self.shown.borrow().get(item.itemID as usize).copied() else { return };
         let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
-        let theme = self.look.theme;
+        let theme = self.look.theme();
         let glossy = self.look.glossy.get();
         let row = Row {
-            fill: if selected && !glossy { theme.pressed } else { surface(self.look) },
-            glass: (selected && glossy).then(|| Gloss::of(theme)),
-            text: if selected && glossy { Gloss::of(theme).on_glass } else { theme.text },
+            fill: if selected && !glossy { self.look.flat().fill } else { surface(self.look) },
+            glass: (selected && glossy).then(|| self.look.gloss()),
+            text: if selected && glossy { self.look.gloss().on_glass } else { theme.text },
         };
         // Nothing useful can be done if a row can't be drawn; the others still can.
         let _ = self.drawing.row(item, &self.name(index), self.names.fonts.get(index), self.names.sample, row);
@@ -672,7 +672,8 @@ impl Drawing {
             let options = D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
             let mut dpi = [0.0; 2];
             target.GetDpi(&mut dpi[0], &mut dpi[1]);
-            let glass = row.glass.map(|gloss| self.glass_row(item.rcItem, row.fill, gloss, dpi[0] as i32)).transpose()?;
+            let picture = |gloss: Gloss| self.glass_row(item.rcItem, row.fill, &gloss, dpi[0] as i32);
+            let glass = row.glass.map(picture).transpose()?;
             target.BeginDraw();
             target.Clear(Some(&colour(row.fill)));
             if let Some(glass) = &glass {
@@ -711,8 +712,8 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             WM_CTLCOLORLISTBOX => return LRESULT(picker.surface.0 as isize),
             WM_CTLCOLOREDIT => {
                 let dc = HDC(wparam.0 as _);
-                SetTextColor(dc, COLORREF(bgr(picker.look.theme.text) as u32));
-                SetBkColor(dc, COLORREF(bgr(picker.look.theme.editor) as u32));
+                SetTextColor(dc, COLORREF(bgr(picker.look.theme().text) as u32));
+                SetBkColor(dc, COLORREF(bgr(picker.look.theme().editor) as u32));
                 return LRESULT(picker.background.0 as isize);
             }
             WM_MEASUREITEM => {

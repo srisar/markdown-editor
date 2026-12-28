@@ -29,6 +29,33 @@ pub enum ToolbarStyle {
     Glossy,
 }
 
+/// The colour of what is chosen or turned on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accent {
+    Blue,
+    Teal,
+    Green,
+    Gold,
+    Orange,
+    Rose,
+    Purple,
+    Graphite,
+}
+
+impl Accent {
+    /// With their names in the settings file.
+    pub const ALL: [(&str, Accent); 8] = [
+        ("blue", Accent::Blue),
+        ("teal", Accent::Teal),
+        ("green", Accent::Green),
+        ("gold", Accent::Gold),
+        ("orange", Accent::Orange),
+        ("rose", Accent::Rose),
+        ("purple", Accent::Purple),
+        ("graphite", Accent::Graphite),
+    ];
+}
+
 /// Where the minimap is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -112,6 +139,9 @@ pub struct Settings {
     /// Whether the toolbar has its second row.
     pub toolbar: bool,
     pub toolbar_style: ToolbarStyle,
+    /// The colours of the two styles, see `accent`.
+    pub glossy_accent: Accent,
+    pub groups_accent: Accent,
     pub coloured_icons: bool,
     /// Points added to the default text size.
     pub zoom: i32,
@@ -175,6 +205,8 @@ impl Default for Settings {
             minimap_background: MapBackground::Soft,
             toolbar: true,
             toolbar_style: ToolbarStyle::Glossy,
+            glossy_accent: Accent::Blue,
+            groups_accent: Accent::Gold,
             coloured_icons: true,
             zoom: 0,
             split: 0.5,
@@ -206,6 +238,21 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The colour of the toolbar style in use. Each style keeps its own.
+    pub fn accent(&self) -> Accent {
+        match self.toolbar_style {
+            ToolbarStyle::Glossy => self.glossy_accent,
+            ToolbarStyle::Groups => self.groups_accent,
+        }
+    }
+
+    pub fn set_accent(&mut self, accent: Accent) {
+        match self.toolbar_style {
+            ToolbarStyle::Glossy => self.glossy_accent = accent,
+            ToolbarStyle::Groups => self.groups_accent = accent,
+        }
+    }
+
     /// Reads settings, ignoring anything missing or invalid.
     pub fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
@@ -223,6 +270,8 @@ impl Settings {
                 ("toolbar", _) => read_bool(value, &mut s.toolbar),
                 ("toolbar_style", "groups") => s.toolbar_style = ToolbarStyle::Groups,
                 ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
+                ("glossy_accent", name) => read_name(name, &Accent::ALL, &mut s.glossy_accent),
+                ("groups_accent", name) => read_name(name, &Accent::ALL, &mut s.groups_accent),
                 ("minimap", _) => read_bool(value, &mut s.minimap),
                 ("minimap_width", _) => read_number(value, 40, 300, &mut s.minimap_width),
                 ("minimap_bar", _) => read_bool(value, &mut s.minimap_bar),
@@ -349,6 +398,9 @@ impl Settings {
             ToolbarStyle::Groups => "toolbar_style=groups\n",
             ToolbarStyle::Glossy => "toolbar_style=glossy\n",
         };
+        for (key, accent) in [("glossy", self.glossy_accent), ("groups", self.groups_accent)] {
+            out += &format!("{key}_accent={}\n", name_of(accent, &Accent::ALL));
+        }
         out += &format!(
             "minimap_width={}\nminimap_side={}\nminimap_colour={}\nminimap_background={}\n",
             self.minimap_width,

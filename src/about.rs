@@ -67,7 +67,7 @@ impl Content for About {
             let _ = DrawIconEx(dc, scale(PAD), scale(PAD), self.icon, scale(ICON), scale(ICON), 0, None, DI_NORMAL);
         }
         let area = RECT { left: scale(LEFT), top: scale(PAD - 4), right: scale(WIDTH - 8), bottom: scale(PAD + 30) };
-        dialog.write(dc, "Stryk", area, self.name, dialog.look.theme.text, DT_LEFT);
+        dialog.write(dc, "Stryk", area, self.name, dialog.look.theme().text, DT_LEFT);
     }
 
     fn default_button(&self) -> i32 {

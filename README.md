@@ -41,7 +41,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 - **Print** a document as the preview shows it, on paper or as a PDF file.
 - **Pictures by pasting or dropping:** they are kept next to your document, so both can move together.
 - **GitHub's markdown:** tables, task lists, footnotes, alerts such as `> [!TIP]`, and emoji names. Highlight, subscript and superscript can be turned on.
-- **Light and dark**, following Windows if you like, with two styles for the toolbar and your own fonts.
+- **Light and dark**, following Windows if you like, with two styles for the toolbar, eight colours and your own fonts.
 - **Careful with your files:** it keeps the encoding and the line endings, and saves your text if it ever crashes.
 
 <table>

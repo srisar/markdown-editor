@@ -177,7 +177,9 @@ status bar changes them.
 ## How it looks
 
 The **Appearance** menu has the light and the dark theme, two styles for the toolbar, and coloured icons.
-**File > Settings** has the fonts, how new lists are written, and which extras of markdown are used, such as
+**File > Settings > Theme** has the theme and the style too, and eight colours for what is chosen or turned on. Each style
+keeps its own colour.
+**File > Settings** also has the fonts, how new lists are written, and which extras of markdown are used, such as
 `==highlight==`. The settings are chosen in the window of a document; in this guide they are grey.
 
 **Settings > Fonts > Other languages:** choose a language, such as Tamil, and then the font for it. The list only has

@@ -169,7 +169,7 @@ impl Grid<'_> {
     }
 
     unsafe fn paint(&self) {
-        let (look, theme) = (self.look, self.look.theme);
+        let (look, theme) = (self.look, self.look.theme());
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let screen = BeginPaint(self.window, &mut paint);
@@ -181,7 +181,8 @@ impl Grid<'_> {
             let before = SelectObject(dc, bitmap.into());
             let brush = |colour: u32| CreateSolidBrush(COLORREF(bgr(colour) as u32));
             let (back, line) = (brush(theme.bar), brush(theme.border));
-            let (chosen, chosen_line, square_line) = (brush(theme.pressed), brush(theme.accent), brush(theme.faint));
+            let (chosen, chosen_line) = (brush(look.flat().fill), brush(look.accent()));
+            let square_line = brush(theme.faint);
             FillRect(dc, &client, back);
             FrameRect(dc, &client, line);
             let (columns, rows) = self.size.get();

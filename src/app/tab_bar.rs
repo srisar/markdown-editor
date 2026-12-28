@@ -420,7 +420,7 @@ impl App {
         let (bar, look) = (&self.tab_bar, self.menu_look());
         let (width, height) = bar.size();
         let (row, names, active) = (self.tab_row(None), self.tab_names(), self.tab.get());
-        let theme = look.theme;
+        let theme = look.theme();
         let skin = match (look.glossy.get(), theme.dark) {
             (true, true) => &GLOSSY_DARK,
             (true, false) => &GLOSSY_LIGHT,
@@ -463,7 +463,7 @@ impl App {
             let (size, middle) = (look.scale(7), (height + look.scale(TOP)) / 2);
             let left = places[index].start + (look.scale(BEFORE) - size) / 2 + pixel;
             let area = RECT { left, top: middle - size / 2, right: left + size, bottom: middle - size / 2 + size };
-            canvas.shape(area, Round::all(size), &[theme.accent], 256);
+            canvas.shape(area, Round::all(size), &[look.accent()], 256);
         };
         for index in (0..names.len()).filter(|index| *index != active && modified[*index]) {
             dot(&mut canvas, index);

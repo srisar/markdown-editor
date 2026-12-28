@@ -1,6 +1,7 @@
 //! Dialog windows in the program's own font and colours, and the controls inside them.
 use std::cell::{Cell, RefCell};
 
+use mdcore::settings::Accent;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
@@ -12,16 +13,18 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::canvas::{Canvas, Round};
-use crate::gloss::{self, Behind, EDGE, Gloss};
+use crate::canvas::{Canvas, Round, inside};
+use crate::gloss::{self, Behind, EDGE, Flat, Gloss};
 use crate::icons;
 use crate::menu::{self, Look};
-use crate::theme::bgr;
+use crate::theme::{Theme, bgr};
 
 /// Height of a text field, list or button at 96 dots per inch.
 pub const FIELD: i32 = 30;
 /// Where the text starts on the button of a page, after its icon.
 const PAGE_TEXT: i32 = 40;
+/// The glass of a sample.
+const SAMPLE: [i32; 2] = [42, 28];
 /// The part of a table's row that takes the row out.
 pub const REMOVE_WIDTH: i32 = 34;
 /// What a table reports for that.
@@ -40,6 +43,8 @@ pub enum Role {
     Page { shown: bool, icon: &'static str },
     /// Looks like a list, and opens something of its own.
     Field,
+    /// Shows a colour, to choose it.
+    Sample { accent: Accent, name: &'static str, shown: bool },
 }
 
 /// What a dialog does.
@@ -66,9 +71,11 @@ pub struct Dialog {
     instance: HINSTANCE,
     /// For headings.
     bold: HFONT,
-    background: HBRUSH,
+    background: Cell<HBRUSH>,
     /// The background of an opened glossy list.
-    glossy_background: HBRUSH,
+    glossy_background: Cell<HBRUSH>,
+    /// Tables and opened lists.
+    scrolled: RefCell<Vec<HWND>>,
     /// Text fields, with the frames drawn around them.
     fields: RefCell<Vec<(HWND, RECT)>>,
     /// The control that had the keyboard when another window was last active.
@@ -111,13 +118,11 @@ impl Dialog {
                 (around.left + around.right - width) / 2, (around.top + around.bottom - height) / 2, width, height,
                 Some(owner), None, Some(instance), None,
             )?;
-            let dark = windows::core::BOOL::from(look.theme.dark);
-            let _ = DwmSetWindowAttribute(
-                window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), size_of_val(&dark) as u32,
-            );
-            Ok(Dialog {
-                background: CreateSolidBrush(COLORREF(bgr(look.theme.editor) as u32)),
-                glossy_background: CreateSolidBrush(COLORREF(bgr(Gloss::of(look.theme).flat()) as u32)),
+            let theme = look.theme();
+            let dialog = Dialog {
+                background: Cell::default(),
+                glossy_background: Cell::default(),
+                scrolled: RefCell::default(),
                 bold: bold(look.text),
                 look,
                 owner,
@@ -126,8 +131,42 @@ impl Dialog {
                 fields: RefCell::default(),
                 back: Cell::default(),
                 done: Cell::new(false),
-            })
+            };
+            dialog.set_theme(theme);
+            Ok(dialog)
         }
+    }
+
+    pub fn set_theme(&self, theme: &'static Theme) {
+        self.look.shown.set(theme);
+        let dark = windows::core::BOOL::from(theme.dark);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), size_of_val(&dark) as u32,
+            );
+            for (brush, colour) in
+                [(&self.background, theme.editor), (&self.glossy_background, self.look.gloss().flat())]
+            {
+                let _ = DeleteObject(brush.replace(CreateSolidBrush(COLORREF(bgr(colour) as u32))).into());
+            }
+        }
+        for window in self.scrolled.borrow().iter() {
+            self.theme_scroll_bar(*window);
+        }
+        self.redraw();
+    }
+
+    fn theme_scroll_bar(&self, window: HWND) {
+        let name = if self.look.theme().dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
+        unsafe {
+            let _ = SetWindowTheme(window, name, None);
+        }
+    }
+
+    /// For a window that can have a scroll bar, which Windows draws.
+    fn add_scrolled(&self, window: HWND) {
+        self.theme_scroll_bar(window);
+        self.scrolled.borrow_mut().push(window);
     }
 
     /// Shows the dialog and waits until it is closed.
@@ -201,10 +240,9 @@ impl Dialog {
         let look = LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT;
         let style = (WS_TABSTOP.0 | WS_VSCROLL.0) as i32 | look;
         let table = self.child(w!("LISTBOX"), empty, style, id, self.area(left, top, width, height))?;
-        let theme = if self.look.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
+        self.add_scrolled(table);
         unsafe {
             SendMessageW(table, LB_SETITEMHEIGHT, None, Some(LPARAM(self.look.scale(row) as isize)));
-            let _ = SetWindowTheme(table, theme, None);
             let _ = SetWindowSubclass(table, Some(table_procedure), 1, 0);
         }
         Ok(table)
@@ -252,6 +290,12 @@ impl Dialog {
         self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, FIELD))
     }
 
+    /// A button that shows a colour, with its name below.
+    pub fn sample(&self, id: i32, text: &str, [left, top, width, height]: [i32; 4]) -> Result<HWND> {
+        let style = WS_TABSTOP.0 as i32 | BS_OWNERDRAW;
+        self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, height))
+    }
+
     pub fn check_box(&self, id: i32, text: &str, on: bool, left: i32, top: i32, width: i32) -> Result<HWND> {
         let style = WS_TABSTOP.0 as i32 | BS_AUTOCHECKBOX;
         let check = self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, FIELD))?;
@@ -278,8 +322,7 @@ impl Dialog {
         unsafe {
             let mut info = COMBOBOXINFO { cbSize: size_of::<COMBOBOXINFO>() as u32, ..Default::default() };
             if GetComboBoxInfo(list, &mut info).is_ok() {
-                let name = if self.look.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
-                let _ = SetWindowTheme(info.hwndList, name, None);
+                self.add_scrolled(info.hwndList);
             }
             let _ = SetWindowSubclass(list, Some(list_procedure), 1, 0);
         }
@@ -316,6 +359,11 @@ impl Dialog {
 
     pub fn set_glossy(&self, glossy: bool) {
         self.look.glossy.set(glossy);
+        self.redraw();
+    }
+
+    pub fn set_colour(&self, accent: Accent) {
+        self.look.colour.set(accent);
         self.redraw();
     }
 
@@ -363,7 +411,7 @@ impl Dialog {
 
     /// Draws an icon, coloured if icons are.
     pub fn icon(&self, dc: HDC, icon: &str, area: RECT) {
-        let theme = self.look.theme;
+        let theme = self.look.theme();
         let colour = match self.look.coloured.get() {
             true => icons::colour(icon, theme.dark).unwrap_or(theme.accent),
             false => theme.text,
@@ -387,25 +435,29 @@ impl Dialog {
     }
 
     unsafe fn paint(&self, content: &dyn Content) {
-        let theme = self.look.theme;
+        let theme = self.look.theme();
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.window, &mut paint);
-            FillRect(dc, &paint.rcPaint, self.background);
+            FillRect(dc, &paint.rcPaint, self.background.get());
             content.paint(self, dc);
             let focus = GetFocus();
             for (edit, frame) in &*self.fields.borrow() {
-                self.look.frame(dc, *frame, theme.editor, if focus == *edit { theme.accent } else { theme.border });
+                let border = if focus == *edit { self.look.accent() } else { theme.border };
+                self.look.frame(dc, *frame, theme.editor, border);
             }
             let _ = EndPaint(self.window, &paint);
         }
     }
 
     unsafe fn draw_button(&self, item: &DRAWITEMSTRUCT, role: Role) {
-        let theme = self.look.theme;
+        let theme = self.look.theme();
         let has = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
         if let Role::Field = role {
             return self.draw_field(item.hDC, item.rcItem, item.hwndItem, has(ODS_FOCUS));
+        }
+        if let Role::Sample { accent, name, shown } = role {
+            return self.draw_sample(item, accent, name, shown);
         }
         let mut area = item.rcItem;
         let focus = has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT);
@@ -414,15 +466,15 @@ impl Dialog {
         }
         let (behind, fill, border, align) = match role {
             Role::Page { shown, .. } => {
-                let fill = if shown { theme.pressed } else { theme.bar };
+                let fill = if shown { self.look.flat().fill } else { theme.bar };
                 (theme.bar, fill, fill, DT_LEFT)
             }
-            Role::Main => (theme.editor, theme.pressed, theme.border, DT_CENTER),
+            Role::Main => (theme.editor, self.look.flat().fill, theme.border, DT_CENTER),
             _ => (theme.editor, theme.bar, theme.border, DT_CENTER),
         };
         self.fill(item.hDC, area, behind);
         let fill = if has(ODS_SELECTED) { theme.hover } else { fill };
-        self.look.frame(item.hDC, area, fill, if focus { theme.accent } else { border });
+        self.look.frame(item.hDC, area, fill, if focus { self.look.accent() } else { border });
         if let Role::Page { icon, .. } = role {
             self.icon(item.hDC, icon, self.page_icon(area));
             area.left += self.look.scale(PAGE_TEXT);
@@ -431,10 +483,10 @@ impl Dialog {
     }
 
     fn draw_glossy_button(&self, item: &DRAWITEMSTRUCT, role: Role, pressed: bool, focus: bool) {
-        let (theme, area) = (self.look.theme, item.rcItem);
-        let gloss = Gloss::of(theme);
+        let (theme, area) = (self.look.theme(), item.rcItem);
+        let gloss = self.look.gloss();
         let is_page = matches!(role, Role::Page { .. });
-        let blue = matches!(role, Role::Main | Role::Page { shown: true, .. });
+        let is_glass = matches!(role, Role::Main | Role::Page { shown: true, .. });
         let mut canvas = if is_page {
             // It is part of the side, which has the shades of a menu.
             let (mut client, mut corner) = (RECT::default(), [POINT::default()]);
@@ -448,23 +500,55 @@ impl Dialog {
             canvas.fill(area, &[theme.editor]);
             canvas
         };
-        if !is_page || blue || pressed || focus {
-            let button = gloss::Button { blue, pressed, focus, round: 6 };
-            gloss.draw_button(&mut canvas, area, button, theme.accent, self.look.dpi);
+        if !is_page || is_glass || pressed || focus {
+            let button = gloss::Button { is_glass, pressed, focus, round: 6 };
+            gloss.draw_button(&mut canvas, area, button, self.look.dpi);
         }
         canvas.show(item.hDC);
         let mut words = area;
         if let Role::Page { icon, .. } = role {
-            if blue {
+            if is_glass {
                 self.write(item.hDC, icon, self.page_icon(area), self.look.icons, gloss.on_glass, DT_CENTER);
             } else {
                 self.icon(item.hDC, icon, self.page_icon(area));
             }
             words.left += self.look.scale(PAGE_TEXT);
         }
-        let colour = if blue { gloss.on_glass } else { theme.text };
+        let colour = if is_glass { gloss.on_glass } else { theme.text };
         let align = if is_page { DT_LEFT } else { DT_CENTER };
         self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.text, colour, align);
+    }
+
+    fn draw_sample(&self, item: &DRAWITEMSTRUCT, accent: Accent, name: &str, shown: bool) {
+        let (theme, scale) = (self.look.theme(), |size| self.look.scale(size));
+        let has = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
+        let all = item.rcItem;
+        let (gloss, flat) = (Gloss::new(theme, accent), Flat::new(theme, accent));
+        let is_glossy = self.look.glossy.get();
+        let mut canvas = Canvas::new(all.right, all.bottom);
+        canvas.fill(all, &[theme.editor]);
+        let (width, margin, line) = (scale(SAMPLE[0]), scale(3), scale(1).max(1));
+        let left = (all.right - width) / 2;
+        let button = RECT { left, top: margin, right: left + width, bottom: margin + scale(SAMPLE[1]) };
+        if has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT) {
+            let frame = if is_glossy { gloss.accent } else { flat.border };
+            canvas.framed(inside(button, -margin), Round::all(scale(8)), line, frame, &[theme.editor]);
+        }
+        let round = Round::all(scale(5));
+        if is_glossy {
+            canvas.shape(button, round, &gloss.raised, 256);
+            gloss.lay_glass(&mut canvas, button, round, has(ODS_SELECTED), false, self.look.dpi);
+        } else {
+            canvas.framed(button, round, line, flat.border, &[flat.fill]);
+        }
+        canvas.show(item.hDC);
+        if shown {
+            let colour = if is_glossy { gloss.on_glass } else { flat.text };
+            self.write(item.hDC, icons::CHECK, button, self.look.icons, colour, DT_CENTER);
+        }
+        let colour = if shown { theme.text } else { theme.muted };
+        let below = RECT { top: button.bottom + margin, ..all };
+        self.write(item.hDC, name, below, self.look.text, colour, DT_CENTER);
     }
 
     /// Where the icon is on the button of a page.
@@ -473,12 +557,12 @@ impl Dialog {
     }
 
     unsafe fn draw_check_box(&self, item: &NMCUSTOMDRAW) {
-        let (theme, dc, area) = (self.look.theme, item.hdc, item.rc);
+        let (theme, dc, area) = (self.look.theme(), item.hdc, item.rc);
         let has = |state: NMCUSTOMDRAW_DRAW_STATE_FLAGS| item.uItemState.0 & state.0 != 0;
         let on = unsafe { SendMessageW(item.hdr.hwndFrom, BM_GETCHECK, None, None) }.0 != 0;
         self.fill(dc, area, theme.editor);
         if has(CDIS_FOCUS) && has(CDIS_SHOWKEYBOARDCUES) {
-            self.look.frame(dc, area, theme.editor, theme.accent);
+            self.look.frame(dc, area, theme.editor, self.look.accent());
         }
         let side = self.look.scale(18);
         let (left, top) = (area.left + self.look.scale(6), (area.top + area.bottom - side) / 2);
@@ -493,14 +577,14 @@ impl Dialog {
             let mut canvas = Canvas::new(side, side);
             let whole = RECT { left: 0, top: 0, right: side, bottom: side };
             canvas.fill(whole, &[theme.editor]);
-            let button = gloss::Button { blue: on, pressed: has(CDIS_SELECTED), focus: false, round: 4 };
-            Gloss::of(theme).draw_button(&mut canvas, whole, button, theme.accent, self.look.dpi);
+            let button = gloss::Button { is_glass: on, pressed: has(CDIS_SELECTED), focus: false, round: 4 };
+            self.look.gloss().draw_button(&mut canvas, whole, button, self.look.dpi);
             canvas.show_at(dc, left, top);
         } else {
             self.look.frame(dc, square, fill, if on { theme.accent } else { theme.faint });
         }
         if on {
-            let colour = if glossy { Gloss::of(theme).on_glass } else { theme.editor };
+            let colour = if glossy { self.look.gloss().on_glass } else { theme.editor };
             self.write(dc, icons::CHECK, square, self.look.small_icons, colour, DT_CENTER);
         }
         let words = RECT { left: square.right + self.look.scale(9), ..area };
@@ -516,7 +600,7 @@ impl Dialog {
             }
             return;
         }
-        let theme = self.look.theme;
+        let theme = self.look.theme();
         let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
         let text = unsafe { choice_text(item.hwndItem, item.itemID as usize) };
         let count = unsafe { SendMessageW(item.hwndItem, CB_GETCOUNT, None, None) }.0.max(0) as usize;
@@ -525,7 +609,7 @@ impl Dialog {
         (area.top, area.bottom) = (area.top + above, area.bottom - below);
         let mut colour = theme.text;
         if self.look.glossy.get() {
-            let gloss = Gloss::of(theme);
+            let gloss = self.look.gloss();
             let (width, height) = (whole.right - whole.left, whole.bottom - whole.top);
             let all = count as i32 * self.look.scale(CHOICE) + 2 * self.look.scale(EDGE);
             let mut canvas = if unsafe { opened_height(item.hwndItem) } >= all {
@@ -542,7 +626,7 @@ impl Dialog {
             }
             canvas.show_at(item.hDC, whole.left, whole.top);
         } else {
-            self.fill(item.hDC, whole, if selected { theme.pressed } else { theme.editor });
+            self.fill(item.hDC, whole, if selected { self.look.flat().fill } else { theme.editor });
         }
         area.left += self.look.scale(9);
         self.write(item.hDC, &text, area, self.look.text, colour, DT_LEFT);
@@ -561,17 +645,17 @@ impl Dialog {
     }
 
     fn draw_field(&self, dc: HDC, mut area: RECT, control: HWND, focus: bool) {
-        let theme = self.look.theme;
+        let theme = self.look.theme();
         if self.look.glossy.get() {
-            let gloss = Gloss::of(theme);
+            let gloss = self.look.gloss();
             let mut canvas = Canvas::new(area.right, area.bottom);
             canvas.fill(area, &[theme.editor]);
             let (round, line) = (Round::all(self.look.scale(6)), self.look.scale(1).max(1));
-            canvas.framed(area, round, line, if focus { theme.accent } else { gloss.border }, &gloss.raised);
+            canvas.framed(area, round, line, if focus { gloss.accent } else { gloss.border }, &gloss.raised);
             canvas.show(dc);
         } else {
             self.fill(dc, area, theme.editor);
-            self.look.frame(dc, area, theme.editor, if focus { theme.accent } else { theme.border });
+            self.look.frame(dc, area, theme.editor, if focus { self.look.accent() } else { theme.border });
         }
         area.left += self.look.scale(9);
         area.right -= self.look.scale(9);
@@ -588,8 +672,8 @@ impl Drop for Dialog {
             let _ = EnableWindow(self.owner, true);
             let _ = DestroyWindow(self.window);
             let _ = DeleteObject(self.bold.into());
-            let _ = DeleteObject(self.background.into());
-            let _ = DeleteObject(self.glossy_background.into());
+            let _ = DeleteObject(self.background.get().into());
+            let _ = DeleteObject(self.glossy_background.get().into());
         }
     }
 }
@@ -644,11 +728,11 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 // A table is in the window itself, and the opened part of a list is not.
                 let is_table = GetParent(HWND(lparam.0 as _)).is_ok_and(|parent| parent == window);
                 if message == WM_CTLCOLORLISTBOX && dialog.look.glossy.get() && !is_table {
-                    return LRESULT(dialog.glossy_background.0 as isize);
+                    return LRESULT(dialog.glossy_background.get().0 as isize);
                 }
-                SetTextColor(dc, COLORREF(bgr(dialog.look.theme.text) as u32));
-                SetBkColor(dc, COLORREF(bgr(dialog.look.theme.editor) as u32));
-                return LRESULT(dialog.background.0 as isize);
+                SetTextColor(dc, COLORREF(bgr(dialog.look.theme().text) as u32));
+                SetBkColor(dc, COLORREF(bgr(dialog.look.theme().editor) as u32));
+                return LRESULT(dialog.background.get().0 as isize);
             }
             WM_DRAWITEM => {
                 let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
@@ -765,8 +849,8 @@ extern "system" fn table_procedure(
                 let dc = BeginPaint(table, &mut paint);
                 let mut area = RECT::default();
                 let _ = GetClientRect(table, &mut area);
-                dialog.fill(dc, area, dialog.look.theme.editor);
-                dialog.write(dc, &Dialog::text_of(table), area, dialog.look.text, dialog.look.theme.muted, DT_CENTER);
+                dialog.fill(dc, area, dialog.look.theme().editor);
+                dialog.write(dc, &Dialog::text_of(table), area, dialog.look.text, dialog.look.theme().muted, DT_CENTER);
                 let _ = EndPaint(table, &paint);
                 return LRESULT(0);
             }
