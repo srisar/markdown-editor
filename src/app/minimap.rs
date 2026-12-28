@@ -16,7 +16,7 @@ const ROOM: i32 = 330;
 /// Colouring this many bytes takes too long to do it at once, as after a jump to the end.
 const FAR: usize = 300_000;
 
-/// Colours that wait come after this pause, in milliseconds.
+/// What was typed is in the picture after this time at the latest, in milliseconds.
 const PAUSE: u32 = 150;
 
 /// The box or the thin bar follows the mouse, from where it was taken.
@@ -35,7 +35,7 @@ pub(super) struct Minimap {
     drag: Cell<Option<Drag>>,
     /// Whether the mouse is over it.
     is_hot: Cell<bool>,
-    /// Whether the lines below the editor still have the colours from before a change.
+    /// Whether the text was changed, and the picture waits for more to come.
     is_late: Cell<bool>,
     /// What the picture was painted for.
     painted: Cell<Option<Scroll>>,
@@ -91,7 +91,7 @@ impl App {
             (settings.minimap, settings.minimap_width)
         };
         // Beside a preview there is no room, and it already shows the text.
-        let map = self.scale(picture + BAR);
+        let map = self.scale(picture) + self.map_bar();
         let has_map = is_on && self.view() == View::Editor && width >= map + self.scale(ROOM);
         if self.map.is_shown.replace(has_map) != has_map {
             self.sci.send(SCI_SETVSCROLLBAR, !has_map as usize, 0);
@@ -99,9 +99,14 @@ impl App {
         if has_map { map } else { 0 }
     }
 
+    /// How wide the thin bar is, or 0 without it.
+    fn map_bar(&self) -> i32 {
+        if self.settings.borrow().minimap_bar { self.scale(BAR) } else { 0 }
+    }
+
     /// Where the picture and the thin bar are, from left to right. The bar is at the edge of the window.
     fn map_parts(&self) -> [Range<i32>; 2] {
-        let (width, bar) = (self.map.size().0, self.scale(BAR));
+        let (width, bar) = (self.map.size().0, self.map_bar());
         match self.settings.borrow().minimap_side {
             Side::Left => [bar..width, 0..bar],
             Side::Right => [0..width - bar, width - bar..width],
@@ -147,11 +152,17 @@ impl App {
         }
     }
 
-    /// After a change to the text. New colours for the lines below can wait, since the editor paints itself again when
-    /// it finds them, which would double the time a key takes.
+    /// After a change to the text. The picture can wait a little, so that it takes no time from each key.
     pub(super) fn map_typed(&self) {
-        self.map_changed();
-        self.map.is_late.set(true);
+        if self.map.is_shown.get() && !self.map.is_late.replace(true) {
+            self.map_later();
+        }
+    }
+
+    fn map_later(&self) {
+        unsafe {
+            SetTimer(Some(self.map.hwnd), 1, PAUSE, None);
+        }
     }
 
     /// The text or its look is another one.
@@ -165,7 +176,15 @@ impl App {
 
     /// After the editor was painted, which can be for no reason but the blinking caret.
     pub(super) fn follow_editor(&self) {
-        if self.map.is_shown.get() && self.map.painted.get() != Some(self.map_scroll()) {
+        if !self.map.is_shown.get() {
+            return;
+        }
+        let (now, painted) = (self.map_scroll(), self.map.painted.get());
+        // A new line alone can wait as well.
+        let is_same = painted.is_some_and(|painted| {
+            painted == now || self.map.is_late.get() && painted == Scroll { lines: painted.lines, ..now }
+        });
+        if !is_same {
             self.map.redraw();
         }
     }
@@ -303,7 +322,7 @@ impl App {
             };
             canvas.shape(area, Round::all(0), &[theme.text], if is_hot { 48 } else { 28 });
         }
-        if let Some((at, long)) = scroll.thumb(height, self.scale(LEAST)) {
+        if let Some((at, long)) = scroll.thumb(height, self.scale(LEAST)).filter(|_| !bar.is_empty()) {
             let side = self.scale(3);
             let area = RECT { left: bar.start + side, top: at, right: bar.end - side, bottom: at + long };
             canvas.shape(area, Round::all(self.scale(3)), &[theme.faint], if is_hot { 230 } else { 140 });
@@ -335,12 +354,10 @@ impl App {
             // The editor has only coloured what it shows. Up to a line's end, some languages lose what can be folded.
             let end = ask(SCI_POSITIONFROMLINE, ask(SCI_DOCLINEFROMVISIBLE, lines - 1) + 1);
             let is_far = matches!(self.kind(), Kind::Code(_)) && end > ask(SCI_GETENDSTYLED, 0) + FAR;
-            if self.map.is_late.get() || is_far {
-                // Each key starts the pause again.
-                unsafe {
-                    SetTimer(Some(self.map.hwnd), 1, PAUSE, None);
-                }
-            } else {
+            if is_far {
+                self.map_later();
+            } else if !self.map.is_late.get() {
+                // The editor paints itself again after that, so not for each key.
                 self.sci.colour_to(end);
             }
         }

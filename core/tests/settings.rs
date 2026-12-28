@@ -33,6 +33,7 @@ fn settings_round_trip() {
         spaces: true,
         minimap: false,
         minimap_width: 120,
+        minimap_bar: false,
         minimap_side: Side::Left,
         minimap_colour: MapColour::Teal,
         minimap_background: MapBackground::Darker,

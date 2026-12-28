@@ -98,7 +98,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 16] = [
+const CHECKS: [(&str, Get<bool>); 17] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -115,6 +115,7 @@ const CHECKS: [(&str, Get<bool>); 16] = [
     ("Coloured icons", |settings| &mut settings.coloured_icons),
     ("Show the row for formatting", |settings| &mut settings.toolbar),
     ("Show the minimap", |settings| &mut settings.minimap),
+    ("Show a scroll bar beside the minimap", |settings| &mut settings.minimap_bar),
 ];
 /// Which of them are on the pages for the editor, markdown and code. The last ones are for the toolbar and the minimap.
 const EDITOR: std::ops::Range<usize> = 0..5;
@@ -323,7 +324,7 @@ pub fn show(
     let (map_widths, chosen) = including(&MAP_WIDTHS, settings.minimap_width);
     let widths: Vec<_> = map_widths.iter().map(|width| format!("{width} pixels")).collect();
     map.section(&dialog, icons::MINIMAP, "Minimap")?;
-    map.checks(&dialog, MAP..MAP + 1, &mut settings)?;
+    map.checks(&dialog, MAP..MAP + 2, &mut settings)?;
     map.top += 4;
     map.list(&dialog, MAP_WIDTH, "Width", &widths, chosen)?;
     map.list(&dialog, MAP_SIDE, "Side", &["Left", "Right"], (settings.minimap_side == Side::Right) as usize)?;

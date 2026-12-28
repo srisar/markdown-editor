@@ -30,7 +30,8 @@ To open files with a double click, go to **File > Settings > Files** and press t
 
 Without a preview beside it, the text has a small picture of itself at its right edge, in place of the scroll bar. The box
 in it is what you see now. Drag the box to scroll, or click where you want to go. **View > Minimap** switches it off.
-**File > Settings > Minimap** has its width, side, colour and background. The wider it is, the bigger is what it shows.
+**File > Settings > Minimap** has its width, side, colour and background, and can hide the thin scroll bar beside it. The
+wider it is, the bigger is what it shows.
 
 ## Plain text and source code
 

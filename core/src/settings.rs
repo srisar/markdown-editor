@@ -101,8 +101,9 @@ pub struct Settings {
     pub spaces: bool,
     /// Whether there is a small picture of the text instead of a scroll bar.
     pub minimap: bool,
-    /// Without the thin bar beside it.
+    /// Without the thin scroll bar beside it.
     pub minimap_width: i32,
+    pub minimap_bar: bool,
     pub minimap_side: Side,
     pub minimap_colour: MapColour,
     pub minimap_background: MapBackground,
@@ -161,6 +162,7 @@ impl Default for Settings {
             spaces: false,
             minimap: true,
             minimap_width: 80,
+            minimap_bar: true,
             minimap_side: Side::Right,
             minimap_colour: MapColour::Text,
             minimap_background: MapBackground::Soft,
@@ -213,6 +215,7 @@ impl Settings {
                 ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
                 ("minimap", _) => read_bool(value, &mut s.minimap),
                 ("minimap_width", _) => read_number(value, 40, 300, &mut s.minimap_width),
+                ("minimap_bar", _) => read_bool(value, &mut s.minimap_bar),
                 ("minimap_side", "left") => s.minimap_side = Side::Left,
                 ("minimap_side", "right") => s.minimap_side = Side::Right,
                 ("minimap_colour", name) => read_name(name, &MapColour::ALL, &mut s.minimap_colour),
@@ -321,6 +324,7 @@ impl Settings {
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
             ("minimap", self.minimap),
+            ("minimap_bar", self.minimap_bar),
             ("coloured_icons", self.coloured_icons),
         ] {
             out += &format!("{key}={}\n", on as u8);

@@ -620,7 +620,7 @@ impl App {
         self.sync_viewer();
         self.update_status();
         let places = |settings: &Settings| {
-            let map = (settings.minimap, settings.minimap_width, settings.minimap_side);
+            let map = (settings.minimap, settings.minimap_width, settings.minimap_bar, settings.minimap_side);
             (settings.toolbar, settings.toolbar_style, map)
         };
         if places(&before) != places(settings) {
@@ -927,6 +927,7 @@ impl App {
         self.sci.load(content);
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
         self.set_kind(kind);
+        self.map_changed();
         self.encoding.set(encoding);
         self.saved_encoding.set(encoding);
         self.is_converted.set(false);

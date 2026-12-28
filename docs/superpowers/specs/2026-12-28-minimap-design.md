@@ -18,7 +18,7 @@ a place that looks right.
 
 - The settings have a page for it: its width, with bigger letters in a wider one, its side, and its colour, which is
   that of the text or a single one. The thin bar is always at the edge of the window. Its background is a bit different
-  from that of the editor, so that it stays a part of its own, or darker, or the same.
+  from that of the editor, so that it stays a part of its own, or darker, or the same. The thin bar can be hidden.
 
 Not in this step: marks for what was found, and lines for headings.
 
@@ -31,8 +31,11 @@ Not in this step: marks for what was found, and lines for headings.
 
 ## How
 
-Dragging counts from where the mouse went down, so taking something never moves the text. Colouring what is below the
-screen waits while typing, and after a jump over a lot of text, where the editor does it bit by bit.
+Dragging counts from where the mouse went down, so taking something never moves the text. While typing, the
+picture follows at most every 0.15 seconds, so it takes no time from a key. After a jump over a lot of text its colours
+wait for the editor, which finds them bit by bit.
+
+Drawing it more roughly was measured and not worth it: all of its letters take 0.2 ms of the 0.5 ms for a whole picture.
 
 One line in the picture is one line on the screen, so folded and wrapped lines are right by themselves. A wrapped line is
 divided evenly, without looking for the real places.
