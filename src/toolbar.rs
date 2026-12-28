@@ -65,6 +65,7 @@ struct Skin {
     disabled: u32,
 }
 
+// What is on is in the gold of the logo, 0xFBD2B1, or a darker shade of it.
 const GROUPS_DARK: Skin = Skin {
     rows: [[0x363B42, 0x2B2F35]; 2],
     line: [0x15171A, 0x4A5059],
@@ -74,7 +75,7 @@ const GROUPS_DARK: Skin = Skin {
     divider: 0x30343A,
     name: [0x24272B, 0xAEB7C2],
     hover: (0x444A53, 256, Some(0x666F7A)),
-    active: ([0x333F50; 2], Some(0x5A82B4), 0xDDE1E6),
+    active: ([0x453B34; 2], Some(0xB08A68), 0xFBD2B1),
     disabled: 0x737C87,
 };
 const GROUPS_LIGHT: Skin = Skin {
@@ -86,7 +87,7 @@ const GROUPS_LIGHT: Skin = Skin {
     divider: 0xF4F7FB,
     name: [0xD9E3F0, 0x3E5371],
     hover: (0xD0E1F8, 256, Some(0x8FB0DC)),
-    active: ([0xE3EBF6; 2], Some(0x5C8FD0), 0x1F2328),
+    active: ([0xFCEBDC; 2], Some(0xC07F40), 0x7A4310),
     disabled: 0x9AA2AC,
 };
 const GLOSSY_DARK: Skin = Skin {
