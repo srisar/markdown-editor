@@ -77,7 +77,7 @@ impl Content for About {
     fn command(&self, dialog: &Dialog, id: i32, _: u32) {
         let page = match id {
             WEBSITE => w!("https://gravitide.dev"),
-            SOURCE => w!("https://github.com/srisar/markdown-editor"),
+            SOURCE => w!("https://github.com/srisar/stryk"),
             _ if id == IDCANCEL.0 => return dialog.close(),
             _ => return,
         };

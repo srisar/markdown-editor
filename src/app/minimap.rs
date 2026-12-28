@@ -248,7 +248,7 @@ impl App {
                 // The editor only colours as far as it shows the text, so the rest comes from here, piece by piece.
                 if let Some(end) = self.map.missing.take().filter(|_| matches!(self.kind(), Kind::Code(_))) {
                     let piece = self.sci.send(SCI_GETENDSTYLED, 0, 0).max(0) as usize + FAR;
-                    self.sci.colour_to(self.sci.line_range(self.sci.line_at(piece)).end.min(end));
+                    self.sci.colour_to(self.sci.line_range(self.sci.line_at(piece) + 1).start.min(end));
                 }
                 self.map_changed();
             }

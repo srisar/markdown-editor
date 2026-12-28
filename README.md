@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/srisar/markdown-editor/releases/latest"><img src="https://img.shields.io/github/v/release/srisar/markdown-editor?label=download" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/srisar/markdown-editor" alt="MIT license"></a>
+  <a href="https://github.com/srisar/stryk/releases/latest"><img src="https://img.shields.io/github/v/release/srisar/stryk?label=download" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/srisar/stryk" alt="MIT license"></a>
 </p>
 
 Stryk is a free, open-source editor for markdown, plain text and source code. Write markdown on one side, or type straight
@@ -57,7 +57,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 
 Needs Windows 10 (version 1703 or later) or Windows 11, 64-bit.
 
-1. Download `stryk-<version>-setup.exe` from the [latest release](https://github.com/srisar/markdown-editor/releases/latest).
+1. Download `stryk-<version>-setup.exe` from the [latest release](https://github.com/srisar/stryk/releases/latest).
 2. Run it. The setup isn't signed yet, so Windows SmartScreen may warn the first time. Choose **More info > Run anyway**.
 
 It installs for you only, so it needs no administrator rights. To update, run a newer setup; your settings stay. To
@@ -95,13 +95,13 @@ Settings are in `%APPDATA%\Stryk`.
 You need [Rust](https://rustup.rs) and the C++ build tools of Visual Studio.
 
 ```powershell
-git clone https://github.com/srisar/markdown-editor
-cd markdown-editor
+git clone https://github.com/srisar/stryk
+cd stryk
 cargo run --release
 ```
 
 [docs/development.md](docs/development.md) explains how the code is organised, how to test it and how releases are made.
-Found a bug or missing something? [Open an issue](https://github.com/srisar/markdown-editor/issues).
+Found a bug or missing something? [Open an issue](https://github.com/srisar/stryk/issues).
 
 ## Credits
 

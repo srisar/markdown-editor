@@ -22,8 +22,8 @@ AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=Gravitide
 AppPublisherURL=https://gravitide.dev
-AppSupportURL=https://github.com/srisar/markdown-editor/issues
-AppUpdatesURL=https://github.com/srisar/markdown-editor/releases/latest
+AppSupportURL=https://github.com/srisar/stryk/issues
+AppUpdatesURL=https://github.com/srisar/stryk/releases/latest
 AppCopyright=Copyright (c) 2026 Gravitide
 VersionInfoVersion={#AppVersion}
 ; Installs for the current user only, so no administrator rights are needed.
