@@ -61,12 +61,13 @@ pub fn without_empty(text: &str) -> String {
 }
 
 /// Takes the spaces and tabs at the end of lines away. In markdown, the two that make a line break stay.
-pub fn trim_ends(text: &str, is_markdown: bool) -> String {
+/// `next` is the line after the text.
+pub fn trim_ends(text: &str, next: &str, is_markdown: bool) -> String {
     let mut lines = Lines::read(text);
     let texts = lines.texts.clone();
     for (index, line) in lines.texts.iter_mut().enumerate() {
         let trimmed = line.trim_end_matches([' ', '\t']);
-        let goes_on = texts.get(index + 1).is_some_and(|next| !next.trim().is_empty());
+        let goes_on = !texts.get(index + 1).unwrap_or(&next).trim().is_empty();
         let is_break = is_markdown && goes_on && !trimmed.is_empty() && line[trimmed.len()..].starts_with("  ");
         *line = if is_break { &line[..trimmed.len() + 2] } else { trimmed };
     }

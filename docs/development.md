@@ -23,8 +23,8 @@ The first build also compiles Scintilla, so it takes longer than the next ones.
 cargo test
 ```
 
-`cargo test -- --ignored` also runs the tests that need the internet or Windows' own PDF printer, which asks for a file
-name for each document.
+`cargo test -- --ignored` also runs the tests that need the internet or Windows' own PDF printer, which asks for files.
+The test about cancelling is for running on its own: `cargo test cancelling -- --ignored`, and then cancel.
 
 ## Things to know
 

@@ -71,6 +71,8 @@ struct Picker<'a> {
     shown: RefCell<Vec<usize>>,
     /// Where the mouse was last seen, to tell real movement from the list scrolling under it.
     mouse: Cell<LPARAM>,
+    /// Whether the button went down on the list. The window can open while it is still down from a double-click.
+    pressed: Cell<bool>,
     done: Cell<bool>,
     picked: RefCell<Option<Picked>>,
 }
@@ -149,6 +151,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             drawing,
             shown: RefCell::default(),
             mouse: Cell::new(LPARAM(-1)),
+            pressed: Cell::new(false),
             done: Cell::new(false),
             picked: RefCell::new(None),
         };
@@ -585,9 +588,14 @@ extern "system" fn list_procedure(
                 }
                 LRESULT(0)
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => LRESULT(0),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                picker.pressed.set(true);
+                LRESULT(0)
+            }
             WM_LBUTTONUP => {
-                if let Some(row) = under_mouse() {
+                if picker.pressed.take()
+                    && let Some(row) = under_mouse()
+                {
                     picker.ask(list, LB_SETCURSEL, row, 0);
                     picker.pick_current();
                 }

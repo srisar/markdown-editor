@@ -8,6 +8,8 @@ pub struct Piece {
     pub gap: f32,
     /// Where it can be cut, such as between two lines, from its top.
     pub breaks: Vec<f32>,
+    /// Where it is cut only if a whole page is too small for it, such as inside a row of a table.
+    pub spare: Vec<f32>,
     /// Whether it stays on the page of what comes next, as headings do.
     pub keep: bool,
 }
@@ -33,6 +35,13 @@ impl Piece {
     }
 }
 
+/// The least that has to be below a heading: any other headings, and the start of what they are about.
+fn following(pieces: &[Piece]) -> f32 {
+    let headings = pieces.iter().take_while(|piece| piece.keep).count();
+    let height: f32 = pieces[..headings].iter().map(|piece| piece.height).sum();
+    height + pieces.get(headings).map_or(0.0, Piece::start)
+}
+
 /// Puts the pieces on pages that have this much room from top to bottom.
 pub fn paginate(pieces: &[Piece], room: f32) -> Vec<Vec<Slice>> {
     let mut pages: Vec<Vec<Slice>> = Vec::new();
@@ -45,14 +54,22 @@ pub fn paginate(pieces: &[Piece], room: f32) -> Vec<Vec<Slice>> {
             if page.is_empty() && from == 0.0 {
                 from = piece.gap;
             }
-            let next = pieces.get(index + 1).filter(|_| piece.keep).map_or(0.0, Piece::start);
-            let must_stay = !page.is_empty() && y + piece.height - from + next > room + SLACK && piece.keep;
+            // On a page of its own it has to be with what follows, or moving it there is no use.
+            let must_stay = piece.keep && !page.is_empty() && {
+                let next = following(&pieces[index + 1..]);
+                y + piece.height + next > room + SLACK && piece.height - piece.gap + next <= room + SLACK
+            };
             let mut to = piece.height;
             if y + to - from > room + SLACK {
-                let fits = |at: &&f32| **at > from && y + **at - from <= room + SLACK;
-                to = match piece.breaks.iter().rev().find(fits) {
-                    Some(at) => *at,
-                    // Even a whole page is too small for it.
+                let last = |places: &[f32]| {
+                    places.iter().rev().copied().find(|at| *at > from && y + at - from <= room + SLACK)
+                };
+                // Even a whole page can be too small for what comes next.
+                let end = piece.breaks.iter().copied().find(|at| *at > from).unwrap_or(piece.height);
+                let is_long = end - from.max(piece.gap) > room + SLACK;
+                let spare = || last(&piece.spare).filter(|_| is_long);
+                to = match last(&piece.breaks).or_else(spare) {
+                    Some(at) => at,
                     None if page.is_empty() => from + room,
                     None => from,
                 };

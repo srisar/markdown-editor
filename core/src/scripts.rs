@@ -19,8 +19,10 @@ const fn script(
 }
 
 /// Chinese characters, which are also used for Japanese.
-const HAN: [(u32, u32); 6] =
-    [(0x2E80, 0x2FDF), (0x3000, 0x303F), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x323AF)];
+const HAN: [(u32, u32); 8] = [
+    (0x2E80, 0x2FDF), (0x3000, 0x303F), (0x3200, 0x33FF), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF),
+    (0xFE30, 0xFE4F), (0x20000, 0x323AF),
+];
 
 pub const SCRIPTS: [Script; 25] = [
     script("ethiopic", "Amharic, Tigrinya", "አማርኛ", &[(0x1200, 0x139F), (0x2D80, 0x2DDF), (0xAB00, 0xAB2F)]),
@@ -31,7 +33,8 @@ pub const SCRIPTS: [Script; 25] = [
     script("bengali", "Bengali, Assamese", "বাংলা", &[(0x0980, 0x09FF)]),
     script("burmese", "Burmese", "မြန်မာ", &[(0x1000, 0x109F), (0xA9E0, 0xA9FF), (0xAA60, 0xAA7F)]),
     script("chinese", "Chinese", "中文", &[
-        HAN[0], HAN[1], HAN[2], HAN[3], HAN[4], HAN[5], (0x3100, 0x312F), (0xFF00, 0xFFEF),
+        HAN[0], HAN[1], HAN[2], HAN[3], HAN[4], HAN[5], HAN[6], HAN[7], (0x3100, 0x312F), (0x31A0, 0x31BF),
+        (0xFF00, 0xFFEF),
     ]),
     script("georgian", "Georgian", "ქართული", &[(0x10A0, 0x10FF), (0x1C90, 0x1CBF), (0x2D00, 0x2D2F)]),
     script("greek", "Greek", "Ελληνικά", &[(0x0370, 0x03FF), (0x1F00, 0x1FFF)]),
@@ -39,7 +42,8 @@ pub const SCRIPTS: [Script; 25] = [
     script("hebrew", "Hebrew", "עברית", &[(0x0590, 0x05FF), (0xFB1D, 0xFB4F)]),
     script("devanagari", "Hindi, Marathi, Nepali", "हिन्दी", &[(0x0900, 0x097F), (0xA8E0, 0xA8FF)]),
     script("japanese", "Japanese", "日本語", &[
-        (0x3040, 0x30FF), (0x31F0, 0x31FF), HAN[0], HAN[1], HAN[2], HAN[3], HAN[4], HAN[5], (0xFF00, 0xFFEF),
+        (0x3040, 0x30FF), (0x31F0, 0x31FF), HAN[0], HAN[1], HAN[2], HAN[3], HAN[4], HAN[5], HAN[6], HAN[7],
+        (0xFF00, 0xFFEF),
     ]),
     script("kannada", "Kannada", "ಕನ್ನಡ", &[(0x0C80, 0x0CFF)]),
     script("khmer", "Khmer", "ខ្មែរ", &[(0x1780, 0x17FF), (0x19E0, 0x19FF)]),
@@ -87,7 +91,7 @@ pub fn first_in(text: &str) -> Option<usize> {
 
 /// Whether a letter belongs to whatever is before it: accents, joiners, and signs that several scripts share.
 fn follows(letter: u32) -> bool {
-    matches!(letter, 0x0300..=0x036F | 0x0964..=0x0965 | 0x200C..=0x200D | 0xFE00..=0xFE0F)
+    matches!(letter, 0x0300..=0x036F | 0x0964..=0x0965 | 0x200C..=0x200D | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
 }
 
 /// Where the letters of the scripts in `chosen` are, with the place in `chosen`. The text and the places are

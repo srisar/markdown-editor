@@ -32,10 +32,12 @@ fn empty_lines_go_away() {
 
 #[test]
 fn spaces_at_the_end_of_lines_go_away() {
-    assert_eq!(trim_ends("a  \r\n b\t\r\n  \r\nc ", false), "a\r\n b\r\n\r\nc");
+    assert_eq!(trim_ends("a  \r\n b\t\r\n  \r\nc ", "", false), "a\r\n b\r\n\r\nc");
     // In markdown, two of them are a line break if a line of the same paragraph follows.
-    assert_eq!(trim_ends("a   \nb  \n\nc  ", true), "a  \nb\n\nc");
-    assert_eq!(trim_ends("a \nb", true), "a\nb");
+    assert_eq!(trim_ends("a   \nb  \n\nc  ", "", true), "a  \nb\n\nc");
+    assert_eq!(trim_ends("a \nb", "", true), "a\nb");
+    // The line that follows may be one that isn't to be changed.
+    assert_eq!(["b", " ", ""].map(|next| trim_ends("a   \n", next, true)), ["a  \n", "a\n", "a\n"]);
 }
 
 #[test]

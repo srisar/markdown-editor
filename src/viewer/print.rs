@@ -25,11 +25,23 @@ pub struct Print {
     pub title: String,
 }
 
-/// The space around the text.
-const MARGIN: f32 = 72.0;
-/// From the bottom of the paper to the line with the page number.
-const FOOTER: f32 = 48.0;
 const FOOTER_SIZE: f32 = 11.0;
+
+impl Paper {
+    /// The space around the text: an inch, but less on small paper such as labels.
+    fn margin(&self) -> f32 {
+        (self.width.min(self.height) / 8.0).min(72.0)
+    }
+
+    fn room(&self) -> f32 {
+        self.height - 2.0 * self.margin()
+    }
+
+    /// From the bottom of the paper to the line with the page number.
+    fn footer(&self) -> f32 {
+        self.margin() / 1.5
+    }
+}
 
 /// Draws all pages, each into a list of commands that `add` gets.
 pub fn draw_pages(
@@ -38,9 +50,8 @@ pub fn draw_pages(
 ) -> Result<usize> {
     let title = print.title.clone();
     let mut state = State::for_print(context, dwrite, print, paper)?;
-    let room = (paper.height - 2.0 * MARGIN).max(100.0);
     let pieces: Vec<Piece> = (0..state.entries.len()).map(|index| state.piece(index)).collect();
-    let pages = paginate(&pieces, room);
+    let pages = paginate(&pieces, paper.room());
     // An empty document is one empty page.
     let count = pages.len().max(1);
     for number in 1..=count {
@@ -85,10 +96,12 @@ impl State {
             entries: Vec::new(),
             anchor: 0,
             offset: 0.0,
-            width: (paper.width - 2.0 * MARGIN).max(100.0) + 2.0 * SIDE,
+            width: paper.width - 2.0 * paper.margin() + 2.0 * SIDE,
             height: paper.height,
             // The margins of the paper are enough.
             widest: f32::INFINITY,
+            // So that headings have room above them.
+            tallest: paper.room() * 0.75,
             base: print.base,
             pictures: HashMap::new(),
             loader,
@@ -127,31 +140,52 @@ impl State {
         let previous = index.checked_sub(1).map(|index| &self.doc.blocks[index]);
         let gap = gap(previous, block).min(height);
         let keep = matches!(block.kind, Kind::Heading { .. } | Kind::AlertTitle(_));
-        let mut breaks = Vec::new();
+        let (mut breaks, mut spare) = (Vec::new(), Vec::new());
         if let Some(laid) = &self.entries[index].laid {
             if laid.cells.is_empty() {
                 for run in &laid.runs {
-                    breaks.extend(line_tops(&run.layout).into_iter().skip(1).map(|top| run.y + top));
+                    breaks.extend(lines(run).into_iter().skip(1).map(|(top, _)| top));
                 }
             } else {
                 // Between rows, but not right below the titles of the columns.
                 let mut tops: Vec<f32> = laid.cells.iter().map(|cell| cell.top).collect();
                 tops.dedup();
                 breaks.extend(tops.into_iter().skip(2));
+                // In a very long row, where no cell has a line of text.
+                let mut lines: Vec<(f32, f32)> = laid.runs.iter().flat_map(lines).collect();
+                lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut end = 0.0;
+                for (top, bottom) in lines {
+                    if top >= end {
+                        spare.push(top);
+                    }
+                    end = bottom.max(end);
+                }
+                // Not right below the titles either.
+                spare.drain(..spare.len().min(2));
             }
         }
-        Piece { height, gap, breaks, keep }
+        if index >= MAX_LAID {
+            // A very long document would need too much memory.
+            self.entries[index].laid = None;
+        }
+        Piece { height, gap, breaks, spare, keep }
     }
 
     fn draw_page(&mut self, slices: &[Slice], paper: Paper) {
         let Some(target) = self.gfx.target.clone() else { return };
+        let margin = paper.margin();
         for slice in slices {
-            let top = MARGIN + slice.y;
+            let top = margin + slice.y;
+            self.measure(slice.piece);
             unsafe {
                 let clip = D2D_RECT_F { left: 0.0, top, right: paper.width, bottom: top + slice.to - slice.from };
                 target.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
-                self.draw_block(&target, slice.piece, MARGIN, top - slice.from);
+                self.draw_block(&target, slice.piece, margin, top - slice.from);
                 target.PopAxisAlignedClip();
+            }
+            if slice.piece >= MAX_LAID {
+                self.entries[slice.piece].laid = None;
             }
         }
     }
@@ -160,10 +194,14 @@ impl State {
         let (Some(target), Some(brush)) = (self.gfx.target.clone(), self.gfx.brush(self.gfx.theme.muted)) else {
             return Ok(());
         };
-        let width = paper.width - 2.0 * MARGIN;
+        if paper.footer() < FOOTER_SIZE * 1.5 {
+            // There is no room for it.
+            return Ok(());
+        }
+        let width = paper.width - 2.0 * paper.margin();
         let page = self.gfx.plain(&format!("{number} / {count}"), FOOTER_SIZE, false, false, width)?;
         let name = self.gfx.plain(title, FOOTER_SIZE, false, false, (width - 80.0).max(10.0))?;
-        let origin = Vector2 { x: MARGIN, y: paper.height - FOOTER };
+        let origin = Vector2 { x: paper.margin(), y: paper.height - paper.footer() };
         unsafe {
             page.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
             name.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -177,7 +215,9 @@ impl State {
     }
 }
 
-fn line_tops(layout: &IDWriteTextLayout) -> Vec<f32> {
+/// From where to where each line of some text goes.
+fn lines(run: &Run) -> Vec<(f32, f32)> {
+    let layout = &run.layout;
     let mut count = 0;
     let mut lines = vec![DWRITE_LINE_METRICS::default(); metrics(layout).lineCount as usize];
     unsafe {
@@ -186,7 +226,7 @@ fn line_tops(layout: &IDWriteTextLayout) -> Vec<f32> {
     let next = |top: &mut f32, line: &DWRITE_LINE_METRICS| {
         let start = *top;
         *top += line.height;
-        Some(start)
+        Some((start, *top))
     };
-    lines.iter().scan(0.0, next).collect()
+    lines.iter().scan(run.y, next).collect()
 }

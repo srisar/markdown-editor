@@ -113,7 +113,10 @@ pub struct App {
     path: RefCell<Option<PathBuf>>,
     encoding: Cell<Encoding>,
     /// Whether another encoding was chosen since the file was saved.
-    is_recoded: Cell<bool>,
+    /// The encoding of the file, which can be another one than it will be saved in.
+    saved_encoding: Cell<Encoding>,
+    /// Whether all line ends were changed, which can be undone.
+    is_converted: Cell<bool>,
     stamp: Cell<Option<Stamp>>,
     theme: Cell<&'static Theme>,
     /// The default font for code in the preview.
@@ -250,7 +253,8 @@ pub fn run() -> Result<()> {
             notice: RefCell::default(),
             status: RefCell::default(),
             status_hot: Cell::new(None),
-            is_recoded: Cell::new(false),
+            saved_encoding: Cell::new(Encoding::Utf8),
+            is_converted: Cell::new(false),
             dragging_splitter: Cell::new(false),
             open_menu: Cell::new(None),
             guide: Cell::new(None),
@@ -824,7 +828,7 @@ impl App {
     // ---- Files
 
     fn modified(&self) -> bool {
-        self.is_recoded.get() || self.sci.send(SCI_GETMODIFY, 0, 0) != 0
+        self.encoding.get() != self.saved_encoding.get() || self.sci.send(SCI_GETMODIFY, 0, 0) != 0
     }
 
     fn ask(&self, text: &str, buttons: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
@@ -869,14 +873,16 @@ impl App {
             let _ = unsafe { RemovePropW(self.hwnd, GUIDE_MARK) };
         }
         self.leave_preview();
-        // A new document is of the kind that was there before.
-        let plain = path.map_or(self.is_plain(), |path| !is_markdown(path));
+        // A new document is of the kind that was there before, and a file that is only read again stays as it is.
+        let is_other = path.filter(|path| self.path.borrow().as_deref() != Some(path));
+        let plain = is_other.map_or(self.is_plain(), |path| !is_markdown(path));
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.sci.load(content);
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
         self.set_plain(plain);
         self.encoding.set(encoding);
-        self.is_recoded.set(false);
+        self.saved_encoding.set(encoding);
+        self.is_converted.set(false);
         self.stamp.set(path.and_then(files::stamp));
         *self.path.borrow_mut() = path.map(Path::to_path_buf);
         self.viewer_leads.set(false);
@@ -915,6 +921,10 @@ impl App {
         if !self.write(&path) {
             return false;
         }
+        if self.shows_guide() {
+            // That was a copy. The guide itself isn't a file.
+            return true;
+        }
         let before = self.path.replace(Some(path.clone()));
         self.follow_name(before.as_deref(), &path);
         // Pictures are found relative to the file.
@@ -933,7 +943,7 @@ impl App {
             return false;
         }
         self.encoding.set(encoding);
-        self.is_recoded.set(false);
+        self.saved_encoding.set(encoding);
         self.stamp.set(files::stamp(path));
         self.sci.send(SCI_SETSAVEPOINT, 0, 0);
         self.update_title();
@@ -1369,7 +1379,20 @@ impl App {
         let mode = eol_mode(eol) as usize;
         self.sci.send(SCI_CONVERTEOLS, mode, 0);
         self.sci.send(SCI_SETEOLMODE, mode, 0);
+        self.is_converted.set(true);
         self.update_status();
+    }
+
+    /// Undoes or redoes the last change.
+    fn undo(&self, message: u32) {
+        self.sci.send(message, 0, 0);
+        // The line ends come back, but not which ones new lines get.
+        if self.is_converted.get()
+            && let Some(eol) = self.sci.with_text(text::detect_eol)
+        {
+            self.sci.send(SCI_SETEOLMODE, eol_mode(eol) as usize, 0);
+            self.update_status();
+        }
     }
 
     /// Adds a link, or changes the one at the caret.
@@ -1957,8 +1980,8 @@ impl App {
             }
             // The rest change the text, which must not happen while it is hidden.
             _ if self.view() == View::Preview => {}
-            cmd::UNDO => send(SCI_UNDO),
-            cmd::REDO => send(SCI_REDO),
+            cmd::UNDO => self.undo(SCI_UNDO),
+            cmd::REDO => self.undo(SCI_REDO),
             cmd::CUT => self.copy(true),
             cmd::PASTE => {
                 if !self.paste_files_or_picture() {

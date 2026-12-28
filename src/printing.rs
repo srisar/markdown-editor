@@ -97,9 +97,23 @@ impl Printer {
     }
 }
 
-/// Prints, and returns the number of pages.
-pub fn print(printer: &Printer, print: Print) -> Result<usize> {
+/// Prints, and returns the number of pages. `None` means it was cancelled, as when a printer that writes files
+/// asks for a name.
+pub fn print(printer: &Printer, print: Print) -> Result<Option<usize>> {
+    match send(printer, print) {
+        Ok(count) => Ok(Some(count)),
+        Err(error) if is_cancel(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn is_cancel(error: &Error) -> bool {
+    [ERROR_CANCELLED.to_hresult(), ERROR_PRINT_CANCELLED.to_hresult(), E_ABORT].contains(&error.code())
+}
+
+fn send(printer: &Printer, print: Print) -> Result<usize> {
     unsafe {
+        let paper = printer.paper()?;
         let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         // Windows' own drawing on the processor: nothing is shown, so the graphics card would be no help.
@@ -120,9 +134,12 @@ pub fn print(printer: &Printer, print: Print) -> Result<usize> {
         let target =
             targets.CreateDocumentPackageTargetForPrintJob(&printer.name, &title, None, ticket.as_ref())?;
         let control = device.CreatePrintControl(&pictures, &target, None)?;
-        let paper = printer.paper()?;
         let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F { width: paper.width, height: paper.height };
         let count = draw_pages(&context, dwrite, print, paper, |page| control.AddPage(page, size, None, None, None));
+        if count.is_err() {
+            // Otherwise the pages before the error would still be printed.
+            let _ = target.Cancel();
+        }
         // Without this, the job would stay open, also after an error.
         let closed = control.Close();
         let count = count?;
@@ -133,7 +150,10 @@ pub fn print(printer: &Printer, print: Print) -> Result<usize> {
 
 /// Plain text as a document: blocks of code without any language.
 pub fn plain_document(text: &str) -> Document {
-    let lines: Vec<&str> = text.lines().collect();
+    // Lines end where they do in the editor. The layout would also end them at some other characters.
+    let text = text.replace("\r\n", "\n").replace(['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], " ");
+    let mut lines: Vec<&str> = text.split(['\n', '\r']).collect();
+    lines.pop_if(|last| last.is_empty());
     let digits = lines.len().max(1).ilog10() as usize + 1;
     let block = |(index, lines): (usize, &[&str])| Block {
         kind: Kind::Code {
@@ -177,6 +197,19 @@ mod tests {
         assert!(plain_document("").blocks.is_empty());
     }
 
+    #[test]
+    fn plain_text_has_the_lines_of_the_editor() {
+        let of = |text: &str| match plain_document(text).blocks.remove(0).kind {
+            Kind::Code { text, digits, .. } => (text, digits),
+            _ => unreachable!(),
+        };
+        // Line ends of old Macs, and mixed ones.
+        assert_eq!(of("a\rb\r\nc\n\nd\r"), ("a\nb\nc\n\nd".into(), 1));
+        assert_eq!(of(&"x\r".repeat(12)).1, 2);
+        // The layout would begin a new line at these, but the editor doesn't.
+        assert_eq!(of("a\u{c}b\u{b}c\u{85}d\u{2028}e\u{2029}f"), ("a b c d e f".into(), 1));
+    }
+
     /// The usual choices for a printer, but on A4 in landscape.
     fn landscape(name: &HSTRING) -> Vec<u8> {
         use windows::Win32::Graphics::Printing::{ClosePrinter, DocumentPropertiesW, OpenPrinterW};
@@ -210,13 +243,34 @@ mod tests {
         assert!(ticket.contains("Landscape") && ticket.contains("ISOA4"), "{ticket}");
     }
 
-    /// Needs the PDF printer of Windows, which asks for a file three times: `cargo test a_pdf -- --ignored`.
+    fn pdf_printer() -> Printer {
+        let name = HSTRING::from("Microsoft Print to PDF");
+        Printer { mode: landscape(&name), name }
+    }
+
+    /// Needs somebody who cancels the window that asks for a file.
+    #[test]
+    #[ignore]
+    fn cancelling_is_no_error() {
+        unsafe { OleInitialize(None).unwrap() };
+        let fonts = Fonts {
+            text: "Segoe UI".into(),
+            text_size: 15.0,
+            code: "Consolas".into(),
+            code_size: 13.0,
+            scripts: ScriptFonts::new(&Settings::default()),
+        };
+        let code = CodeLook { numbers: true, wrap: true, indent: 4 };
+        let print = Print { doc: plain_document("text"), base: None, fonts, code, is_plain: true, title: "cancel".into() };
+        assert_eq!(super::print(&pdf_printer(), print).map_err(|error| error.code()), Ok(None));
+    }
+
+    /// Needs the PDF printer of Windows, which asks for a file four times: `cargo test a_pdf -- --ignored`.
     #[test]
     #[ignore]
     fn a_pdf_is_printed() {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
-        let name = HSTRING::from("Microsoft Print to PDF");
-        let printer = Printer { mode: landscape(&name), name };
+        let printer = pdf_printer();
         let script_fonts = vec![("tamil".to_string(), "Latha".to_string())];
         let settings = Settings { script_fonts, ..Settings::default() };
         let fonts = Fonts {
@@ -230,14 +284,19 @@ mod tests {
         let markdown = std::fs::read_to_string(base.join("everything.md")).unwrap() + "\n\nதமிழ் எழுத்து\n";
         let line = |number| format!("{number}\tSome text that is so long that it has to go on in the next line of the page, here for number {number}\n");
         let long: String = (1..=70).map(line).collect();
+        // A row and a picture that are higher than the page.
+        let words = |count| (1..=count).map(|word| format!("word{word} ")).collect::<String>();
+        let table = format!("| a | b |\n|---|---|\n| {} | {} **bold** |\n| next | row |\n", words(900), words(500));
+        let tall = format!("# Row\n\n{table}\n\n## One\n\n### Two\n\n![tall](img/tall.png)\n\nAfter it\n");
         unsafe { OleInitialize(None).unwrap() };
         for (title, doc, is_plain, least) in [
             ("markdown", parse_with(&markdown, Syntax::default()), false, 3),
             ("a text with a name that is so long that there is no room for all of it at the bottom of the page, and more", plain_document(&long), true, 2),
+            ("tall", parse_with(&tall, Syntax::default()), false, 4),
             ("empty", plain_document(""), true, 1),
         ] {
             let (base, fonts) = (Some(base.clone()), fonts.clone());
-            let count = print(&printer, Print { doc, base, fonts, code, is_plain, title: title.into() }).unwrap();
+            let count = print(&printer, Print { doc, base, fonts, code, is_plain, title: title.into() }).unwrap().unwrap();
             assert!(count >= least, "{title}: {count}");
         }
     }

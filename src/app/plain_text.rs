@@ -38,7 +38,7 @@ impl App {
     /// Shows the document as plain text or as markdown.
     pub(super) fn set_plain(&self, plain: bool) {
         // Tabs are kept in files that are made with them, such as tables for other programs.
-        let has_tabs = plain && self.sci.with_text(|text| text.starts_with('\t') || text.contains("\n\t"));
+        let has_tabs = plain && self.sci.with_text(|text| text.contains('\t'));
         self.sci.send(SCI_SETUSETABS, has_tabs as usize, 0);
         if plain == self.is_plain() {
             return;
@@ -50,6 +50,10 @@ impl App {
         // The toolbar has one row less for plain text.
         self.update_status();
         self.arrange();
+        // What it finds would be out of sight.
+        if self.view() == View::Preview && self.find.is_open() {
+            self.hide_find();
+        }
         if self.find.focused().is_none() {
             self.focus_document();
         }
@@ -65,13 +69,22 @@ impl App {
 
     // ---- Tools
 
-    /// Replaces the selected lines, or all of the text, with what `convert` makes of them.
-    fn change_lines(&self, convert: impl FnOnce(&str) -> String) {
+    /// Replaces the selected lines, or all of the text, with what `convert` makes of them. That also gets the line
+    /// after them.
+    fn change_lines(&self, convert: impl FnOnce(&str, &str) -> String) {
         let selection = self.sci.selection();
         let is_all = selection.is_empty();
-        let range = if is_all { 0..self.sci.len() } else { self.selected_lines() };
+        let mut range = if is_all { 0..self.sci.len() } else { self.selected_lines() };
+        let mut next = String::new();
+        let below = self.sci.line_at(range.end) + 1;
+        if below < self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize {
+            // What ends the last line goes with it.
+            let below = self.sci.line_range(below);
+            range.end = below.start;
+            next = self.sci.text_in(below);
+        }
         let before = self.sci.text_in(range.clone());
-        let text = convert(&before);
+        let text = convert(&before, &next);
         if text == before {
             return self.notify("Nothing to change");
         }
@@ -83,7 +96,9 @@ impl App {
             self.sci.select(start..start);
             self.sci.send(SCI_SETFIRSTVISIBLELINE, first as usize, 0);
         } else {
-            self.sci.select(range.start..range.start + text.len());
+            let shown = text.strip_suffix('\n').unwrap_or(&text);
+            let shown = shown.strip_suffix('\r').unwrap_or(shown);
+            self.sci.select(range.start..range.start + shown.len());
         }
         self.sci.send(SCI_CHOOSECARETX, 0, 0);
     }
@@ -95,10 +110,17 @@ impl App {
             self.sci.send(message, 0, 0);
             return;
         }
-        let end = |question| self.sci.send(question, caret.start, 1) as usize;
-        self.sci.select(end(SCI_WORDSTARTPOSITION)..end(SCI_WORDENDPOSITION));
+        let edge = |question| self.sci.send(question, caret.start, 1) as usize;
+        let (start, end) = (edge(SCI_WORDSTARTPOSITION), edge(SCI_WORDENDPOSITION));
+        // The other case can have more or fewer bytes, so the place of the caret is counted in characters.
+        let characters = self.sci.send(SCI_COUNTCHARACTERS, start, caret.start as isize);
+        let after = self.sci.len() - end;
+        self.sci.select(start..end);
         self.sci.send(message, 0, 0);
-        self.sci.select(caret);
+        let end = self.sci.len() - after;
+        let place = self.sci.send(SCI_POSITIONRELATIVE, start, characters) as usize;
+        let place = if (start..=end).contains(&place) { place } else { end };
+        self.sci.select(place..place);
     }
 
     fn go_to_line(&self) {
@@ -153,8 +175,9 @@ impl App {
             let _ = UpdateWindow(self.hwnd);
         }
         match printing::print(&printer, self.to_print()) {
-            Ok(1) => self.notify("Printed 1 page"),
-            Ok(count) => self.notify(&format!("Printed {count} pages")),
+            Ok(None) => self.notify(""),
+            Ok(Some(1)) => self.notify("Printed 1 page"),
+            Ok(Some(count)) => self.notify(&format!("Printed {count} pages")),
             Err(error) => {
                 self.notify("");
                 self.ask(&format!("Can't print {}.\n\n{error}", self.name()), MB_ICONERROR);
@@ -180,7 +203,8 @@ impl App {
             code = viewer::CodeLook { numbers: settings.line_numbers, wrap: true, indent: settings.indent };
         }
         let base = self.path.borrow().as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        viewer::Print { doc, base, fonts, code, is_plain, title: self.name() }
+        let title = if self.shows_guide() { "Markdown Editor Help".into() } else { self.name() };
+        viewer::Print { doc, base, fonts, code, is_plain, title }
     }
 
     fn set_encoding(&self, encoding: Encoding) {
@@ -192,15 +216,15 @@ impl App {
             return self.notify("That encoding can't hold every letter of this text");
         }
         self.encoding.set(encoding);
-        self.is_recoded.set(true);
         self.update_title();
         self.update_status();
     }
 
     /// Does what is about any text. Returns false for other commands.
     pub(super) fn text_command(&self, command: u16) -> bool {
-        // The rest change lines of the source, which must not happen while that is hidden.
+        // The tools change the source, which must not happen without seeing it.
         let is_hidden = self.view() == View::Preview;
+        let can_change = self.can_type() && !self.in_preview();
         match command {
             cmd::MARKDOWN | cmd::PLAIN if !self.shows_guide() => self.set_plain(command == cmd::PLAIN),
             cmd::MODE_MENU | cmd::EOL_MENU | cmd::ENCODING_MENU => {
@@ -213,13 +237,15 @@ impl App {
                 }
             }
             cmd::GO_TO if !is_hidden => self.go_to_line(),
-            cmd::UPPER if !is_hidden => self.change_case(SCI_UPPERCASE),
-            cmd::LOWER if !is_hidden => self.change_case(SCI_LOWERCASE),
-            cmd::SORT if !is_hidden => self.change_lines(|text| lines::sort(text, false)),
-            cmd::SORT_BACK if !is_hidden => self.change_lines(|text| lines::sort(text, true)),
-            cmd::UNIQUE if !is_hidden => self.change_lines(lines::unique),
-            cmd::NO_EMPTY if !is_hidden => self.change_lines(lines::without_empty),
-            cmd::TRIM if !is_hidden => self.change_lines(|text| lines::trim_ends(text, !self.is_plain())),
+            cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
+            cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),
+            cmd::SORT if can_change => self.change_lines(|text, _| lines::sort(text, false)),
+            cmd::SORT_BACK if can_change => self.change_lines(|text, _| lines::sort(text, true)),
+            cmd::UNIQUE if can_change => self.change_lines(|text, _| lines::unique(text)),
+            cmd::NO_EMPTY if can_change => self.change_lines(|text, _| lines::without_empty(text)),
+            cmd::TRIM if can_change => {
+                self.change_lines(|text, next| lines::trim_ends(text, next, !self.is_plain()));
+            }
             cmd::GO_TO..=cmd::DATE | cmd::MARKDOWN | cmd::PLAIN => {}
             _ => return false,
         }

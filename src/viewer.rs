@@ -177,6 +177,8 @@ struct State {
     height: f32,
     /// How wide the text can become, for letters of the usual size.
     widest: f32,
+    /// How tall pictures can be.
+    tallest: f32,
     base: Option<PathBuf>,
     pictures: HashMap<String, Picture>,
     loader: Sender<(String, PathBuf)>,
@@ -994,7 +996,7 @@ impl State {
             self.pictures.insert(image.src.clone(), picture);
         }
         if let Some(Picture::Ready { pixels, .. }) = self.pictures.get(&image.src) {
-            let scale = (max / pixels.width as f32).min(1.0);
+            let scale = (max / pixels.width as f32).min(self.tallest / pixels.height as f32).min(1.0);
             return ((pixels.width as f32 * scale).round(), (pixels.height as f32 * scale).round(), true);
         }
         let label = self.gfx.plain(&image_label(image), size * 0.85, false, false, f32::MAX);
@@ -1538,6 +1540,7 @@ impl Viewer {
                 width: 0.0,
                 height: 0.0,
                 widest: MAX_COLUMN,
+                tallest: f32::INFINITY,
                 base: None,
                 pictures: HashMap::new(),
                 loader: start_loader(hwnd),

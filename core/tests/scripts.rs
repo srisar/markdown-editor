@@ -32,6 +32,14 @@ fn letters_beyond_the_first_plane_take_two_places() {
 }
 
 #[test]
+fn signs_of_chinese_and_japanese_belong_to_them() {
+    // A sign that picks one of the forms of the letter before it, as in names.
+    assert_eq!(pieces("葛\u{E0100}x", &["japanese"]), [("葛\u{E0100}".into(), 0)]);
+    assert_eq!(pieces("㈱日本㎏", &["japanese"]), [("㈱日本㎏".into(), 0)]);
+    assert_eq!(pieces("中︵ㆠ", &["chinese"]), [("中︵ㆠ".into(), 0)]);
+}
+
+#[test]
 fn shared_letters_go_to_the_first_script() {
     assert_eq!(pieces("漢字かな", &["japanese", "chinese"]), [("漢字かな".into(), 0)]);
     assert_eq!(pieces("漢字かな", &["chinese", "japanese"]), [("漢字".into(), 0), ("かな".into(), 1)]);
