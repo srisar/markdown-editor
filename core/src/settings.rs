@@ -27,6 +27,40 @@ pub enum ToolbarStyle {
     Glossy,
 }
 
+/// Where the minimap is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// What the minimap is drawn with: the colours of the text, or a single one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapColour {
+    Text,
+    Grey,
+    Blue,
+    Teal,
+    Green,
+    Orange,
+    Red,
+    Purple,
+}
+
+impl MapColour {
+    /// With their names in the settings file.
+    pub const ALL: [(&str, MapColour); 8] = [
+        ("text", MapColour::Text),
+        ("grey", MapColour::Grey),
+        ("blue", MapColour::Blue),
+        ("teal", MapColour::Teal),
+        ("green", MapColour::Green),
+        ("orange", MapColour::Orange),
+        ("red", MapColour::Red),
+        ("purple", MapColour::Purple),
+    ];
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Font {
     /// Empty for the program's own choice.
@@ -51,6 +85,10 @@ pub struct Settings {
     pub spaces: bool,
     /// Whether there is a small picture of the text instead of a scroll bar.
     pub minimap: bool,
+    /// Without the thin bar beside it.
+    pub minimap_width: i32,
+    pub minimap_side: Side,
+    pub minimap_colour: MapColour,
     /// Whether the toolbar has its second row.
     pub toolbar: bool,
     pub toolbar_style: ToolbarStyle,
@@ -105,6 +143,9 @@ impl Default for Settings {
             line_numbers: false,
             spaces: false,
             minimap: true,
+            minimap_width: 80,
+            minimap_side: Side::Right,
+            minimap_colour: MapColour::Text,
             toolbar: true,
             toolbar_style: ToolbarStyle::Glossy,
             coloured_icons: true,
@@ -153,6 +194,14 @@ impl Settings {
                 ("toolbar_style", "groups") => s.toolbar_style = ToolbarStyle::Groups,
                 ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
                 ("minimap", _) => read_bool(value, &mut s.minimap),
+                ("minimap_width", _) => read_number(value, 40, 300, &mut s.minimap_width),
+                ("minimap_side", "left") => s.minimap_side = Side::Left,
+                ("minimap_side", "right") => s.minimap_side = Side::Right,
+                ("minimap_colour", name) => {
+                    if let Some((_, colour)) = MapColour::ALL.iter().find(|(other, _)| *other == name) {
+                        s.minimap_colour = *colour;
+                    }
+                }
                 ("coloured_icons", _) => read_bool(value, &mut s.coloured_icons),
                 ("maximized", _) => read_bool(value, &mut s.maximized),
                 ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
@@ -265,6 +314,12 @@ impl Settings {
             ToolbarStyle::Groups => "toolbar_style=groups\n",
             ToolbarStyle::Glossy => "toolbar_style=glossy\n",
         };
+        out += &format!(
+            "minimap_width={}\nminimap_side={}\nminimap_colour={}\n",
+            self.minimap_width,
+            if self.minimap_side == Side::Left { "left" } else { "right" },
+            MapColour::ALL.iter().find(|(_, colour)| *colour == self.minimap_colour).map_or("text", |(name, _)| name),
+        );
         out += &format!(
             "bullet={}\nnumber={}\ncode_indent={}\ncode_language={}\n",
             self.lists.bullet, self.lists.number, self.code_indent, self.code_language,

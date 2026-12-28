@@ -16,6 +16,9 @@ a place that looks right.
 - It is there for code, for plain text, and for markdown without its preview. Beside a preview, and in a narrow window,
   the usual scroll bar stays. View > Minimap switches it off.
 
+- The settings have a page for it: its width, with bigger letters in a wider one, its side, and its colour, which is
+  that of the text or a single one. The thin bar is always at the edge of the window.
+
 Not in this step: marks for what was found, and lines for headings.
 
 ## Approaches
@@ -26,6 +29,9 @@ Not in this step: marks for what was found, and lines for headings.
    step, and it folds and wraps lines on its own.
 
 ## How
+
+Dragging counts from where the mouse went down, so taking something never moves the text. Colouring what is below the
+screen waits while typing, and after a jump over a lot of text, where the editor does it bit by bit.
 
 One line in the picture is one line on the screen, so folded and wrapped lines are right by themselves. A wrapped line is
 divided evenly, without looking for the real places.

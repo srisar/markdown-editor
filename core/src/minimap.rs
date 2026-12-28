@@ -44,13 +44,21 @@ impl Scroll {
         start..start + self.page
     }
 
-    /// What is first on the screen after the box was dragged to a row.
-    pub fn first_for_box(&self, row: f32) -> usize {
-        let travel = self.travel();
-        if travel == 0 {
-            return 0;
-        }
-        self.limit(row as f64 / travel as f64 * self.most() as f64)
+    /// What is first on the screen after the box was dragged by some rows, when `from` was first before.
+    pub fn box_moved(&self, from: usize, rows: f32) -> usize {
+        self.moved(from, rows as f64, self.travel() as f64)
+    }
+
+    /// The same for the thin bar and pixels.
+    pub fn thumb_moved(&self, from: usize, by: i32, height: i32, least: i32) -> usize {
+        let long = self.thumb(height, least).map_or(height, |(_, long)| long);
+        self.moved(from, by as f64, (height - long) as f64)
+    }
+
+    /// `travel` is the whole way that something can be dragged.
+    fn moved(&self, from: usize, by: f64, travel: f64) -> usize {
+        let lines = if travel > 0.0 { by / travel * self.most() as f64 } else { 0.0 };
+        self.limit(from as f64 + lines)
     }
 
     /// What is first on the screen when the line in a row of the picture is in the middle.
@@ -70,7 +78,7 @@ impl Scroll {
         Some((at.round() as i32, long))
     }
 
-    /// What is first on the screen after the thin bar was dragged to `at`.
+    /// What is first on the screen when the thin bar is at `at`.
     pub fn first_for_thumb(&self, at: i32, height: i32, least: i32) -> usize {
         match self.thumb(height, least) {
             Some((_, long)) if long < height => self.limit(at as f64 / (height - long) as f64 * self.most() as f64),
@@ -82,6 +90,11 @@ impl Scroll {
         // Below zero becomes zero.
         (first.round() as usize).min(self.most())
     }
+}
+
+/// How wide a letter is in a picture of this width. If it is more than a pixel, a line of 75 letters fits.
+pub fn letter(width: i32) -> i32 {
+    (width / 75).max(1)
 }
 
 /// Part `index` of a line with `len` bytes that takes `count` lines on the screen.

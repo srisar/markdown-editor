@@ -15,7 +15,7 @@ use mdcore::links::{Target, classify};
 use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
 use mdcore::scripts;
-use mdcore::settings::{Font, Settings, Theme as ThemeChoice, ToolbarStyle, View};
+use mdcore::settings::{Font, Settings, Side, Theme as ThemeChoice, ToolbarStyle, View};
 use mdcore::style::State;
 use mdcore::text::{self, Encoding, Eol};
 use windows::Win32::Foundation::*;
@@ -420,7 +420,11 @@ impl App {
         };
         let map = editor.map_or(0, |(_, width)| self.give_map_room(width));
         let [text, map] = match editor {
-            Some((x, width)) => [Some((x, width - map)), Some((x + width - map, map)).filter(|_| map > 0)],
+            Some((x, width)) => {
+                let is_left = self.settings.borrow().minimap_side == Side::Left;
+                let (text, picture) = if is_left { (x + map, x) } else { (x, x + width - map) };
+                [Some((text, width - map)), Some((picture, map)).filter(|_| map > 0)]
+            }
             None => [None, None],
         };
         place(self.sci.hwnd, text, self.scale(10));
@@ -613,8 +617,15 @@ impl App {
         }
         self.sync_viewer();
         self.update_status();
-        if (before.toolbar, before.toolbar_style) != (settings.toolbar, settings.toolbar_style) {
+        let places = |settings: &Settings| {
+            let map = (settings.minimap, settings.minimap_width, settings.minimap_side);
+            (settings.toolbar, settings.toolbar_style, map)
+        };
+        if places(&before) != places(settings) {
             self.arrange();
+        }
+        if (before.minimap_side, before.minimap_colour) != (settings.minimap_side, settings.minimap_colour) {
+            self.map_changed();
         }
     }
 
@@ -806,8 +817,8 @@ impl App {
 
     /// Number of screen lines in the document, counting wrapped lines.
     fn screen_lines(&self) -> isize {
-        let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) - 1;
-        self.sci.send(SCI_VISIBLEFROMDOCLINE, last as usize, 0) + self.sci.send(SCI_WRAPCOUNT, last as usize, 0)
+        // The line after the last one starts where they all end.
+        self.sci.send(SCI_VISIBLEFROMDOCLINE, self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize, 0)
     }
 
     /// Scrolls the preview to match the editor. The point that is matched moves from the

@@ -1,34 +1,38 @@
-//! The small picture of the text at the right edge of the editor, which scrolls it.
-use mdcore::minimap::{Scroll, ink, part};
+//! The small picture of the text beside the editor, which scrolls it.
+use std::ops::Range;
+
+use mdcore::minimap::{Scroll, ink, letter, part};
+use mdcore::settings::{MapColour, Side};
 
 use super::*;
 use crate::canvas::{Canvas, Round};
 
-/// How wide the picture and the thin bar beside it are.
-const PICTURE: i32 = 80;
+/// How wide the thin bar beside the picture is.
 const BAR: i32 = 12;
 /// The thin bar is at least this long.
 const LEAST: i32 = 28;
-/// How wide the editor has to be to have room for it.
-const ROOM: i32 = 420;
+/// How much has to be left for the editor.
+const ROOM: i32 = 330;
+/// Colouring this many bytes takes too long to do it at once, as after a jump to the end.
+const FAR: usize = 300_000;
 
 /// Colours that wait come after this pause, in milliseconds.
 const PAUSE: u32 = 150;
 
-/// What follows the mouse, and how far below its top it was taken.
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Drag {
-    #[default]
-    Nothing,
-    Box(i32),
-    Bar(i32),
+/// The box or the thin bar follows the mouse, from where it was taken.
+#[derive(Clone, Copy, PartialEq)]
+struct Drag {
+    is_bar: bool,
+    y: i32,
+    /// The first line on the screen at that time.
+    first: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Minimap {
     pub hwnd: HWND,
     is_shown: Cell<bool>,
-    drag: Cell<Drag>,
+    drag: Cell<Option<Drag>>,
     /// Whether the mouse is over it.
     is_hot: Cell<bool>,
     /// Whether the lines below the editor still have the colours from before a change.
@@ -82,12 +86,41 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 impl App {
     /// How wide the map is beside an editor of this width, or 0 without one. Also shows the usual scroll bar then.
     pub(super) fn give_map_room(&self, width: i32) -> i32 {
+        let (is_on, picture) = {
+            let settings = self.settings.borrow();
+            (settings.minimap, settings.minimap_width)
+        };
         // Beside a preview there is no room, and it already shows the text.
-        let has_map = self.settings.borrow().minimap && self.view() == View::Editor && width >= self.scale(ROOM);
+        let map = self.scale(picture + BAR);
+        let has_map = is_on && self.view() == View::Editor && width >= map + self.scale(ROOM);
         if self.map.is_shown.replace(has_map) != has_map {
             self.sci.send(SCI_SETVSCROLLBAR, !has_map as usize, 0);
         }
-        if has_map { self.scale(PICTURE + BAR) } else { 0 }
+        if has_map { map } else { 0 }
+    }
+
+    /// Where the picture and the thin bar are, from left to right. The bar is at the edge of the window.
+    fn map_parts(&self) -> [Range<i32>; 2] {
+        let (width, bar) = (self.map.size().0, self.scale(BAR));
+        match self.settings.borrow().minimap_side {
+            Side::Left => [bar..width, 0..bar],
+            Side::Right => [0..width - bar, width - bar..width],
+        }
+    }
+
+    /// The only colour of the picture, unless it has those of the text.
+    fn map_colour(&self) -> Option<u32> {
+        let theme = self.theme.get();
+        match self.settings.borrow().minimap_colour {
+            MapColour::Text => None,
+            MapColour::Grey => Some(theme.muted),
+            MapColour::Blue => Some(theme.accent),
+            MapColour::Teal => Some(theme.special),
+            MapColour::Green => Some(theme.string),
+            MapColour::Orange => Some(theme.types),
+            MapColour::Red => Some(theme.keyword),
+            MapColour::Purple => Some(theme.names),
+        }
     }
 
     /// After a change to the text. New colours for the lines below can wait, since the editor paints itself again when
@@ -125,9 +158,14 @@ impl App {
         }
     }
 
+    /// How wide a letter of the picture is, which starts a little inside.
+    fn letter_width(&self) -> i32 {
+        letter(self.map_parts()[0].len() as i32 - self.scale(4))
+    }
+
     /// How high a line of the picture is.
     fn row_height(&self) -> i32 {
-        self.scale(2).max(2)
+        self.scale(2).max(2 * self.letter_width())
     }
 
     fn map_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -170,7 +208,7 @@ impl App {
                 let _ = ReleaseCapture();
             },
             WM_CAPTURECHANGED => {
-                self.map.drag.set(Drag::Nothing);
+                self.map.drag.set(None);
                 self.map.redraw();
             }
             WM_MOUSEWHEEL => return Some(unsafe { SendMessageW(self.sci.hwnd, message, Some(wparam), Some(lparam)) }),
@@ -182,30 +220,29 @@ impl App {
     /// Takes the box or the thin bar at the mouse. Elsewhere, it comes to the mouse first.
     fn press_map(&self, x: i32, y: i32) {
         let scroll = self.map_scroll();
-        let (width, height) = self.map.size();
-        let row = self.row_height();
-        if x >= width - self.scale(BAR) {
-            let Some((at, long)) = scroll.thumb(height, self.scale(LEAST)) else { return };
-            let inside = (at..at + long).contains(&y);
-            self.map.drag.set(Drag::Bar(if inside { y - at } else { long / 2 }));
-            self.drag_map(y);
-            return;
+        let (height, least, row) = (self.map.size().1, self.scale(LEAST), self.row_height());
+        let is_bar = self.map_parts()[1].contains(&x);
+        if is_bar {
+            let Some((at, long)) = scroll.thumb(height, least) else { return };
+            if !(at..at + long).contains(&y) {
+                self.scroll_to(scroll.first_for_thumb(y - long / 2, height, least));
+            }
+        } else {
+            let shown = scroll.shown();
+            if !(shown.start as i32 * row..shown.end as i32 * row).contains(&y) {
+                self.scroll_to(scroll.first_around(y as f32 / row as f32));
+            }
         }
-        let place = |scroll: Scroll| scroll.shown().start as i32 * row..scroll.shown().end as i32 * row;
-        if !place(scroll).contains(&y) {
-            self.scroll_to(scroll.first_around(y as f32 / row as f32));
-        }
-        // The picture can have moved.
-        let shown = place(self.map_scroll());
-        self.map.drag.set(Drag::Box((y - shown.start).clamp(0, shown.len() as i32)));
+        self.map.drag.set(Some(Drag { is_bar, y, first: self.map_scroll().first }));
     }
 
     fn drag_map(&self, y: i32) {
-        let scroll = self.map_scroll();
-        let first = match self.map.drag.get() {
-            Drag::Nothing => return,
-            Drag::Box(taken) => scroll.first_for_box((y - taken) as f32 / self.row_height() as f32),
-            Drag::Bar(taken) => scroll.first_for_thumb(y - taken, self.map.size().1, self.scale(LEAST)),
+        let Some(drag) = self.map.drag.get() else { return };
+        let (scroll, by) = (self.map_scroll(), y - drag.y);
+        let first = if drag.is_bar {
+            scroll.thumb_moved(drag.first, by, self.map.size().1, self.scale(LEAST))
+        } else {
+            scroll.box_moved(drag.first, by as f32 / self.row_height() as f32)
         };
         if first != scroll.first {
             self.scroll_to(first);
@@ -230,20 +267,21 @@ impl App {
         let scroll = self.map_scroll();
         self.draw_text(&mut canvas, &scroll);
 
-        let is_hot = self.map.is_hot.get() || self.map.drag.get() != Drag::Nothing;
+        let is_hot = self.map.is_hot.get() || self.map.drag.get().is_some();
+        let [picture, bar] = self.map_parts();
         if scroll.moves() {
             let (shown, row) = (scroll.shown(), self.row_height());
             let area = RECT {
-                left: 0,
+                left: picture.start,
                 top: shown.start as i32 * row,
-                right: width - self.scale(BAR),
+                right: picture.end,
                 bottom: shown.end as i32 * row,
             };
             canvas.shape(area, Round::all(0), &[theme.text], if is_hot { 48 } else { 28 });
         }
         if let Some((at, long)) = scroll.thumb(height, self.scale(LEAST)) {
             let side = self.scale(3);
-            let area = RECT { left: width - self.scale(BAR) + side, top: at, right: width - side, bottom: at + long };
+            let area = RECT { left: bar.start + side, top: at, right: bar.end - side, bottom: at + long };
             canvas.shape(area, Round::all(self.scale(3)), &[theme.faint], if is_hot { 230 } else { 140 });
         }
         unsafe {
@@ -257,30 +295,40 @@ impl App {
     /// Draws the lines of the text, each letter as a dot in its colour.
     fn draw_text(&self, canvas: &mut Canvas, scroll: &Scroll) {
         let ask = |message, line: usize| self.sci.send(message, line, 0).max(0) as usize;
-        let (row, letter) = (self.row_height(), (self.scale(96) / 96).max(1));
-        let left = self.scale(4);
-        let columns = ((self.map.size().0 - self.scale(BAR) - left) / letter).max(0) as usize;
+        let (row, letter) = (self.row_height(), self.letter_width());
+        let height = row - (row / 4).max(1);
+        let picture = self.map_parts()[0].clone();
+        let left = picture.start + self.scale(4);
+        let columns = ((picture.end - left) / letter).max(0) as usize;
         let tab = ask(SCI_GETTABWIDTH, 0);
         let top = scroll.top();
         let lines = (self.screen_lines().max(0) as usize).min(top + scroll.rows);
         if lines <= top {
             return;
         }
-        if self.map.is_late.get() {
-            // Each key starts the pause again.
-            unsafe {
-                SetTimer(Some(self.map.hwnd), 1, PAUSE, None);
+        let one_colour = self.map_colour();
+        if one_colour.is_none() {
+            // The editor has only coloured what it shows. Up to a line's end, some languages lose what can be folded.
+            let end = ask(SCI_POSITIONFROMLINE, ask(SCI_DOCLINEFROMVISIBLE, lines - 1) + 1);
+            let is_far = matches!(self.kind(), Kind::Code(_)) && end > ask(SCI_GETENDSTYLED, 0) + FAR;
+            if self.map.is_late.get() || is_far {
+                // Each key starts the pause again.
+                unsafe {
+                    SetTimer(Some(self.map.hwnd), 1, PAUSE, None);
+                }
+            } else {
+                self.sci.colour_to(end);
             }
-        } else {
-            // The editor has only coloured what it shows.
-            self.sci.colour_to(self.sci.line_range(ask(SCI_DOCLINEFROMVISIBLE, lines - 1)).end);
         }
         let mut colours = [None; 256];
         for on_screen in top..lines {
             let line = ask(SCI_DOCLINEFROMVISIBLE, on_screen);
-            let index = on_screen.saturating_sub(ask(SCI_VISIBLEFROMDOCLINE, line));
+            let first = ask(SCI_VISIBLEFROMDOCLINE, line);
+            // Asking how a line wraps would lay it out again.
+            let count = ask(SCI_VISIBLEFROMDOCLINE, line + 1).saturating_sub(first);
+            let index = on_screen.saturating_sub(first);
             let range = self.sci.line_range(line);
-            let part = part(range.len(), ask(SCI_WRAPCOUNT, line), index);
+            let part = part(range.len(), count, index);
             // A letter has up to four bytes.
             let start = range.start + part.start;
             let (text, styles) = self.sci.styled_text(start..start + part.len().min(columns * 4));
@@ -289,10 +337,12 @@ impl App {
             ink(&text, indent, tab, |at, column, amount| {
                 if column < columns {
                     let style = styles[at] as usize;
-                    // The same order as `bgr` makes, so this turns it back.
-                    let colour = *colours[style]
-                        .get_or_insert_with(|| bgr(self.sci.send(SCI_STYLEGETFORE, style, 0) as u32) as u32);
-                    canvas.tint(left + column as i32 * letter, y, letter, row - 1, colour, amount);
+                    let colour = one_colour.unwrap_or_else(|| {
+                        // The same order as `bgr` makes, so this turns it back.
+                        *colours[style]
+                            .get_or_insert_with(|| bgr(self.sci.send(SCI_STYLEGETFORE, style, 0) as u32) as u32)
+                    });
+                    canvas.tint(left + column as i32 * letter, y, letter, height, colour, amount);
                 }
             });
         }

@@ -32,6 +32,9 @@ fn settings_round_trip() {
         toolbar: false,
         spaces: true,
         minimap: false,
+        minimap_width: 120,
+        minimap_side: Side::Left,
+        minimap_colour: MapColour::Teal,
         toolbar_style: ToolbarStyle::Groups,
         coloured_icons: false,
         code_indent: 2,
@@ -56,6 +59,18 @@ fn out_of_range_values_are_limited() {
     assert_eq!((s.code_font.size, s.new_eol), (10, Eol::CrLf));
     let s = Settings::parse("bullet=x\nnumber=\ncode_indent=99\ncode_language=a `b`");
     assert_eq!((s.lists, s.code_indent, s.code_language.as_str()), (ListStyle::default(), 8, ""));
+}
+
+#[test]
+fn the_minimap_has_limits() {
+    let s = Settings::parse("minimap_width=5\nminimap_side=top\nminimap_colour=pink");
+    assert_eq!((s.minimap_width, s.minimap_side, s.minimap_colour), (40, Side::Right, MapColour::Text));
+    assert_eq!(Settings::parse("minimap_width=9999").minimap_width, 300);
+    for (name, colour) in MapColour::ALL {
+        let s = Settings::parse(&format!("minimap_colour={name}"));
+        assert_eq!(s.minimap_colour, colour);
+        assert!(s.serialize().contains(&format!("minimap_colour={name}\n")));
+    }
 }
 
 #[test]

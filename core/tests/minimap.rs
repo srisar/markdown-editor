@@ -1,4 +1,4 @@
-use mdcore::minimap::{Scroll, ink, part};
+use mdcore::minimap::{Scroll, ink, letter, part};
 
 const LONG: Scroll = Scroll { lines: 10_000, first: 0, page: 40, rows: 400 };
 const SHORT: Scroll = Scroll { lines: 100, first: 0, page: 40, rows: 400 };
@@ -25,15 +25,28 @@ fn a_long_one_moves_along_and_both_reach_the_end() {
 }
 
 #[test]
-fn dragging_the_box_leads_where_the_box_then_is() {
+fn the_box_stays_under_the_mouse() {
     for scroll in [LONG, SHORT] {
-        for row in [0, 1, 17, 40, 60] {
-            let first = scroll.first_for_box(row as f32);
-            let shown = at(scroll, first).shown();
-            assert!(shown.start.abs_diff(row) <= 1, "{row} leads to {first}, where it is at {}", shown.start);
+        let middle = (scroll.lines - scroll.page) / 2;
+        for (from, rows) in [(0, 1), (0, 17), (0, 40), (0, 60), (middle, 20), (middle, -12)] {
+            let before = at(scroll, from).shown().start as isize;
+            let first = scroll.box_moved(from, rows as f32);
+            let now = at(scroll, first).shown().start as isize;
+            assert!((now - before - rows).abs() <= 1, "{from} by {rows} leads to {first}, from {before} to {now}");
         }
     }
-    assert_eq!((LONG.first_for_box(-5.0), LONG.first_for_box(9999.0)), (0, 9_960));
+    assert_eq!((LONG.box_moved(0, -5.0), LONG.box_moved(0, 9999.0)), (0, 9_960));
+}
+
+#[test]
+fn taking_something_does_not_move_the_text() {
+    for from in [0, 1, 278, 5_003, 9_959, 9_960] {
+        assert_eq!((LONG.box_moved(from, 0.0), LONG.thumb_moved(from, 0, 1000, 30)), (from, from));
+    }
+    // A click far from the box, and then the mouse moves a little.
+    let clicked = LONG.first_around(300.0);
+    assert_eq!(clicked, 280);
+    assert!(LONG.box_moved(clicked, 1.0) - clicked < 50);
 }
 
 #[test]
@@ -49,6 +62,8 @@ fn the_thin_bar_goes_from_end_to_end() {
     assert_eq!(SHORT.thumb(1000, 30), Some((0, 400)));
     assert_eq!((LONG.first_for_thumb(970, 1000, 30), LONG.first_for_thumb(485, 1000, 30)), (9_960, 4_980));
     assert_eq!((LONG.first_for_thumb(-9, 1000, 30), LONG.first_for_thumb(2000, 1000, 30)), (0, 9_960));
+    assert_eq!((LONG.thumb_moved(0, 970, 1000, 30), LONG.thumb_moved(9_960, -485, 1000, 30)), (9_960, 4_980));
+    assert_eq!((LONG.thumb_moved(4_980, -999, 1000, 30), LONG.thumb_moved(4_980, 999, 1000, 30)), (0, 9_960));
 }
 
 #[test]
@@ -57,7 +72,7 @@ fn with_nothing_to_scroll_there_is_no_box_and_no_bar() {
         let scroll = Scroll { lines, first: 0, page: 40, rows: 400 };
         assert!(!scroll.moves());
         assert_eq!((scroll.top(), scroll.thumb(1000, 30)), (0, None));
-        assert_eq!((scroll.first_for_box(9.0), scroll.first_around(9.0), scroll.first_for_thumb(9, 1000, 30)), (0, 0, 0));
+        assert_eq!((scroll.box_moved(0, 9.0), scroll.first_around(9.0), scroll.first_for_thumb(9, 1000, 30)), (0, 0, 0));
     }
 }
 
@@ -67,11 +82,12 @@ fn a_tiny_window_is_no_problem() {
         for first in [0, 50, 999] {
             let scroll = Scroll { lines: 1000, first, page, rows };
             assert!(scroll.top() <= 1000);
-            assert!(scroll.first_for_box(2.0) <= 1000 && scroll.first_around(2.0) <= 1000);
+            assert!(scroll.box_moved(first, 2.0) <= 1000 && scroll.first_around(2.0) <= 1000);
             if let Some((at, long)) = scroll.thumb(height, 30) {
                 assert!(at >= 0 && at + long <= height.max(0), "{at} {long} {height}");
             }
             scroll.first_for_thumb(5, height, 30);
+            scroll.thumb_moved(first, 5, height, 30);
         }
     }
 }
@@ -102,4 +118,10 @@ fn letters_leave_ink() {
     assert_eq!(found, [(1, 3)]);
     let amount = |text| marks(text)[0].2;
     assert!(amount(".") < amount("a") && amount("a") < amount("W"));
+}
+
+#[test]
+fn a_wider_picture_has_bigger_letters() {
+    assert_eq!([0, 40, 76, 114, 149].map(letter), [1; 5]);
+    assert_eq!([150, 156, 224, 225, 294, 450].map(letter), [2, 2, 2, 3, 3, 6]);
 }

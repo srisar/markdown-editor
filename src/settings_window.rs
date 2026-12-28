@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use mdcore::blocks::ListStyle;
 use mdcore::code::LANGUAGES;
 use mdcore::scripts::{self, SCRIPTS};
-use mdcore::settings::{Font, Settings, ToolbarStyle};
+use mdcore::settings::{Font, MapColour, Settings, Side, ToolbarStyle};
 use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
@@ -42,17 +42,21 @@ const TABLE_ROW: i32 = 30;
 const TABLE_ROWS: i32 = 4;
 const COLUMNS: [i32; 3] = [12, 176, 314];
 
-const PAGES: [(&str, &str); 6] = [
+const PAGES: [(&str, &str); 7] = [
     ("Fonts", icons::TEXT_STYLE),
     ("Editor", icons::EDITOR),
     ("Markdown", icons::MARKDOWN),
     ("Code blocks", icons::CODE_BLOCK),
     ("Toolbar", icons::TOOLBAR),
+    ("Minimap", icons::MINIMAP),
     ("Files", icons::FILES),
 ];
 /// Control numbers. `PAGE + index` for pages; `FONT + 2 * index` for fonts, plus 1 for their sizes.
 const PAGE: i32 = 20;
 const FONT: i32 = 30;
+const MAP_WIDTH: i32 = 36;
+const MAP_SIDE: i32 = 37;
+const MAP_COLOUR: i32 = 38;
 const INDENT: i32 = 40;
 const NEW_EOL: i32 = 41;
 const BULLET: i32 = 42;
@@ -79,6 +83,11 @@ const NUMBERS: [(&str, char); 2] = [("1.  Dot", '.'), ("1)  Bracket", ')')];
 const STYLES: [(&str, ToolbarStyle); 2] =
     [("Glossy buttons", ToolbarStyle::Glossy), ("Labelled groups", ToolbarStyle::Groups)];
 
+const MAP_WIDTHS: [i32; 9] = [40, 60, 80, 100, 120, 160, 200, 250, 300];
+/// For `MapColour::ALL`, in the same order.
+const MAP_COLOURS: [&str; MapColour::ALL.len()] =
+    ["As in the text", "Grey", "Blue", "Teal", "Green", "Orange", "Red", "Purple"];
+
 type Get<T> = fn(&mut Settings) -> &mut T;
 
 const FONTS: [(&str, Get<Font>); 3] = [
@@ -86,7 +95,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 15] = [
+const CHECKS: [(&str, Get<bool>); 16] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -102,13 +111,15 @@ const CHECKS: [(&str, Get<bool>); 15] = [
     ("Wrap long lines", |settings| &mut settings.code_wrap),
     ("Coloured icons", |settings| &mut settings.coloured_icons),
     ("Show the row for formatting", |settings| &mut settings.toolbar),
+    ("Show the minimap", |settings| &mut settings.minimap),
 ];
-/// Which of them are on the pages for the editor, markdown and code. The last two are for the toolbar.
+/// Which of them are on the pages for the editor, markdown and code. The last ones are for the toolbar and the minimap.
 const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
 const COLOURED: usize = 13;
 const FORMATTING: usize = 14;
+const MAP: usize = 15;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -116,6 +127,7 @@ struct SettingsWindow<'a> {
     /// The choices for each font: its default first, then the installed fonts.
     choices: [List; 3],
     sizes: [Vec<i32>; 3],
+    map_widths: Vec<i32>,
     /// The language whose font is shown, as a place in `SCRIPTS`.
     script: Cell<usize>,
     /// For samples of the languages. The older text of Windows puts some letters in the wrong place.
@@ -169,6 +181,14 @@ impl Page {
         Ok(())
     }
 
+    fn lines<const N: usize>(&mut self, dialog: &Dialog, lines: [&str; N]) -> Result<()> {
+        for line in lines {
+            self.controls.push(dialog.label(line, LEFT, self.top - 4, INNER)?);
+            self.top += 24;
+        }
+        Ok(())
+    }
+
     fn checks(&mut self, dialog: &Dialog, range: std::ops::Range<usize>, settings: &mut Settings) -> Result<()> {
         for index in range {
             let (name, value) = CHECKS[index];
@@ -178,6 +198,16 @@ impl Page {
         }
         Ok(())
     }
+}
+
+/// The choices with `value` among them, which can be another one in the settings file, and its place.
+fn including(choices: &[i32], value: i32) -> (Vec<i32>, usize) {
+    let mut choices = choices.to_vec();
+    let place = choices.binary_search(&value).unwrap_or_else(|place| {
+        choices.insert(place, value);
+        place
+    });
+    (choices, place)
 }
 
 /// Shows the settings until the window is closed. `families` are the installed fonts, and
@@ -216,11 +246,8 @@ pub fn show(
         let id = FONT + 2 * index as i32;
         // This also shows a font that isn't installed here.
         let family = if font.name.is_empty() { &choices[index].names[0] } else { &font.name };
-        sizes[index] = SIZES.to_vec();
-        if let Err(place) = SIZES.binary_search(&font.size) {
-            sizes[index].insert(place, font.size);
-        }
-        let size = sizes[index].iter().position(|size| *size == font.size).unwrap_or(0);
+        let size;
+        (sizes[index], size) = including(&SIZES, font.size);
         let points: Vec<_> = sizes[index].iter().map(i32::to_string).collect();
         let size_left = WIDTH - PAD - 66;
         let top = fonts.row(&dialog, name)?;
@@ -289,6 +316,18 @@ pub fn show(
     toolbar.section(&dialog, icons::BOLD, "Formatting")?;
     toolbar.checks(&dialog, FORMATTING..FORMATTING + 1, &mut settings)?;
 
+    let mut map = Page::new();
+    let (map_widths, chosen) = including(&MAP_WIDTHS, settings.minimap_width);
+    let widths: Vec<_> = map_widths.iter().map(|width| format!("{width} pixels")).collect();
+    map.section(&dialog, icons::MINIMAP, "Minimap")?;
+    map.checks(&dialog, MAP..MAP + 1, &mut settings)?;
+    map.top += 4;
+    map.list(&dialog, MAP_WIDTH, "Width", &widths, chosen)?;
+    map.list(&dialog, MAP_SIDE, "Side", &["Left", "Right"], (settings.minimap_side == Side::Right) as usize)?;
+    let chosen = MapColour::ALL.iter().position(|(_, colour)| *colour == settings.minimap_colour).unwrap_or(0);
+    map.list(&dialog, MAP_COLOUR, "Colour", &MAP_COLOURS, chosen)?;
+    map.lines(&dialog, ["It is there for code and plain text, and for markdown", "while the preview is hidden."])?;
+
     let (mut files, mut openers) = (Page::new(), Vec::new());
     files.section(&dialog, icons::WINDOW, "Programs that open your files")?;
     for ending in default_app::ENDINGS {
@@ -302,10 +341,7 @@ pub fn show(
         "Only you can change this, in the settings of Windows.",
         "Pick Markdown Editor there for each kind of file.",
     ];
-    for line in lines {
-        files.controls.push(dialog.label(line, LEFT, files.top - 4, INNER)?);
-        files.top += 24;
-    }
+    files.lines(&dialog, lines)?;
     files.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, files.top + 8, 220)?);
     dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, HEIGHT - 12 - FIELD, 96)?;
 
@@ -314,13 +350,14 @@ pub fn show(
         apply,
         choices,
         sizes,
+        map_widths,
         script: Cell::new(script),
         drawing: Drawing::new(&dialog.look).ok(),
         table_top,
         page: Cell::new(0),
         languages,
         openers,
-        pages: [fonts, editor, markdown, code, toolbar, files],
+        pages: [fonts, editor, markdown, code, toolbar, map, files],
     };
     window.show_page(&dialog, 0);
     window.show_openers();
@@ -599,6 +636,12 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.code_indent = chosen as i32);
         } else if let (LANGUAGE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.code_language = self.languages[chosen].clone());
+        } else if let (MAP_WIDTH, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.minimap_width = self.map_widths[chosen]);
+        } else if let (MAP_SIDE, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.minimap_side = if chosen == 0 { Side::Left } else { Side::Right });
+        } else if let (MAP_COLOUR, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.minimap_colour = MapColour::ALL[chosen].1);
         } else if let (STYLE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.toolbar_style = STYLES[chosen].1);
             dialog.set_glossy(STYLES[chosen].1 == ToolbarStyle::Glossy);
