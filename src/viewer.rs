@@ -76,7 +76,7 @@ const LINE_SPACING: f32 = 1.22;
 /// Laid-out blocks to keep before dropping the ones far from view.
 const MAX_LAID: usize = 1200;
 
-type BoxedImage = (String, Option<Pixels>);
+type BoxedImage = (String, PathBuf, Option<Pixels>);
 
 pub struct Viewer {
     pub hwnd: HWND,
@@ -161,6 +161,17 @@ struct Fill {
 struct Placed {
     rect: D2D_RECT_F,
     key: String,
+}
+
+/// What the preview shows, while another document is there.
+#[derive(Default)]
+pub struct Shown {
+    pub doc: Arc<Document>,
+    base: Option<PathBuf>,
+    anchor: usize,
+    offset: f32,
+    pictures: HashMap<String, Picture>,
+    across: HashMap<usize, f32>,
 }
 
 struct State {
@@ -579,6 +590,17 @@ impl State {
     }
 
     /// Forgets all layouts, for example after the width or theme changed.
+    fn show(&mut self, shown: Shown) {
+        let Shown { doc, base, anchor, offset, pictures, across } = shown;
+        (self.doc, self.base, self.anchor, self.offset) = (doc, base, anchor, offset);
+        (self.pictures, self.across) = (pictures, across);
+        self.editing = None;
+        self.dragging = None;
+        self.selecting = false;
+        self.selection = Default::default();
+        self.relayout();
+    }
+
     fn relayout(&mut self) {
         self.old_table = None;
         self.entries = (0..self.doc.blocks.len()).map(|index| self.fresh_entry(index)).collect();
@@ -1632,6 +1654,31 @@ impl Viewer {
         });
     }
 
+    /// Takes what it shows out, to show something else.
+    pub fn put_away(&self) -> Shown {
+        self.update(|state| {
+            state.lose_target();
+            let mut pictures = std::mem::take(&mut state.pictures);
+            // Those that are on their way won't be taken when they arrive.
+            pictures.retain(|_, picture| matches!(picture, Picture::Ready { .. }));
+            let shown = Shown {
+                doc: std::mem::take(&mut state.doc),
+                base: state.base.take(),
+                anchor: state.anchor,
+                offset: state.offset,
+                pictures,
+                across: std::mem::take(&mut state.across),
+            };
+            state.show(Shown::default());
+            shown
+        })
+    }
+
+    /// Shows what was put away.
+    pub fn show(&self, shown: Shown) {
+        self.update(|state| state.show(shown));
+    }
+
     /// Starts afresh for another file.
     pub fn reset(&self, base: Option<PathBuf>) {
         self.update(|state| {
@@ -2106,10 +2153,11 @@ impl Viewer {
                 return Some(LRESULT(1));
             }
             WM_IMAGE_READY => {
-                let (src, pixels) = *unsafe { Box::from_raw(lparam.0 as *mut BoxedImage) };
+                let (src, path, pixels) = *unsafe { Box::from_raw(lparam.0 as *mut BoxedImage) };
                 self.update(|state| {
-                    if !state.pictures.contains_key(&src) {
-                        return; // Belongs to a file that is no longer open.
+                    let is_here = image_path(state.base.as_deref(), &src).as_ref() == Some(&path);
+                    if !is_here || !state.pictures.contains_key(&src) {
+                        return; // Belongs to a file that is no longer open, or in another tab.
                     }
                     let picture = pixels.map_or(Picture::Failed, |pixels| Picture::Ready { pixels, bitmap: None });
                     state.pictures.insert(src.clone(), picture);
@@ -2149,7 +2197,8 @@ fn start_loader(hwnd: HWND) -> Sender<(String, PathBuf)> {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         for (src, path) in receiver {
-            let result: Box<BoxedImage> = Box::new((src, decode(&path).ok()));
+            let pixels = decode(&path).ok();
+            let result: Box<BoxedImage> = Box::new((src, path, pixels));
             let result = Box::into_raw(result);
             let window = Some(HWND(window as _));
             unsafe {

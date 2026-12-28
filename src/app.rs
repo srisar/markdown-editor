@@ -1,5 +1,6 @@
 //! The main window: toolbar, editor, preview and status bar.
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,7 +26,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Ole::{OleInitialize, RevokeDragDrop};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreciseAsFileTime};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, GetProcessTimes};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::{
     DRAWITEMSTRUCT, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, SetWindowTheme, WM_MOUSELEAVE,
@@ -42,7 +43,9 @@ mod minimap;
 mod plain_text;
 mod preview_editing;
 mod source;
+mod tab_bar;
 mod table_editing;
+mod tabs;
 
 use crate::about;
 use crate::clipboard::{self, Content};
@@ -52,6 +55,7 @@ use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown};
 use crate::icons;
+use crate::instance::{self, Family};
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
@@ -69,17 +73,24 @@ use crate::viewer::{
 const NAME: &str = "Stryk";
 /// The argument that shows the guide.
 const GUIDE: &str = "--help";
+/// The argument for an empty window.
+const NEW_WINDOW: &str = "--new";
 /// The window with the guide has a property of this name. A document could have the same title.
 const GUIDE_MARK: PCWSTR = w!("StrykGuide");
 /// `lparam` is a `Box<Parsed>`.
 const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
+/// There may be files that other programs handed over.
+const WM_OPEN_FILES: u32 = WM_APP + 3;
+/// How long to wait for others that start at the same time, in milliseconds.
+const WAIT_FOR_OTHERS: u32 = 5000;
 
 const STATUS: i32 = 26;
 /// Between the toolbar and the text of the editor.
 const ABOVE_TEXT: i32 = 10;
 /// Which of the kinds of files in a file dialog is all of them, counted from 1. It always comes last.
 const ALL_FILES: u32 = 3;
+const MARKDOWN_FILES: &str = "*.md;*.markdown;*.mdown;*.mkd";
 const SPLITTER: i32 = 6;
 /// The folder next to a document that receives its pictures.
 const PICTURES: &str = "images";
@@ -101,6 +112,8 @@ fn app() -> Option<Rc<App>> {
 }
 
 struct Parsed {
+    /// That of the job.
+    number: usize,
     doc: Arc<Document>,
     prefix: usize,
     suffix: usize,
@@ -118,7 +131,18 @@ pub struct App {
     viewer: Rc<Viewer>,
     map: minimap::Minimap,
     settings: RefCell<Settings>,
+    /// What they were when they were read or saved, to notice what was changed in this window.
+    saved: RefCell<Settings>,
+    /// Where the program put this window beside another one.
+    aside: Cell<Option<RECT>>,
     config: Option<PathBuf>,
+    family: Family,
+    /// Files that other programs handed over, and that aren't open yet.
+    waiting: RefCell<Vec<PathBuf>>,
+    /// All documents, in the order of their tabs, and which of them is in use.
+    tabs: RefCell<Vec<tabs::Tab>>,
+    tab: Cell<usize>,
+    tab_bar: tab_bar::TabBar,
     path: RefCell<Option<PathBuf>>,
     encoding: Cell<Encoding>,
     /// Whether another encoding was chosen since the file was saved.
@@ -145,6 +169,8 @@ pub struct App {
     /// While this window shows the guide, the view for documents. Nothing can be typed then.
     guide: Cell<Option<View>>,
     parser: Sender<Job>,
+    /// Counts the documents that were shown, so that what was parsed for one doesn't end up in the next.
+    number: Cell<usize>,
     parsing: Cell<bool>,
     /// The text changed while the last version was still being parsed.
     stale: Cell<bool>,
@@ -160,23 +186,28 @@ pub struct App {
     editor_painted: Cell<Option<f64>>,
 }
 
-/// The text to parse, and the place from `open_place` that is shown as what it is about to be. Plain text has no
-/// syntax: its words are only counted.
-type Job = (String, Option<Syntax>, Option<usize>);
+struct Job {
+    number: usize,
+    text: String,
+    /// Plain text has none: its words are only counted.
+    syntax: Option<Syntax>,
+    /// The place from `open_place` that is shown as what it is about to be.
+    open: Option<usize>,
+    /// What the preview shows now, to find out what changed.
+    before: Arc<Document>,
+}
 
 /// Parses on its own thread, so typing never waits for a large document.
 fn start_parser(hwnd: HWND, jobs: Receiver<Job>) {
     let window = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let mut current = Arc::new(Document::default());
-        for (text, syntax, open) in jobs {
+        for Job { number, text, syntax, open, before } in jobs {
             let doc = Arc::new(match syntax {
                 Some(syntax) => parse_open(&text, syntax, open),
                 None => Document { words: text.split_whitespace().count(), ..Default::default() },
             });
-            let (prefix, suffix) = unchanged(&current.blocks, &doc.blocks);
-            current = doc.clone();
-            let parsed = Box::into_raw(Box::new(Parsed { doc, prefix, suffix }));
+            let (prefix, suffix) = unchanged(&before.blocks, &doc.blocks);
+            let parsed = Box::into_raw(Box::new(Parsed { number, doc, prefix, suffix }));
             let window = Some(HWND(window as _));
             unsafe {
                 if PostMessageW(window, WM_PARSED, WPARAM(0), LPARAM(parsed as isize)).is_err() {
@@ -194,11 +225,22 @@ pub fn run() -> Result<()> {
         arguments.next();
         measure = arguments.next().map(PathBuf::from);
     }
-    let is_guide = arguments.peek().is_some_and(|argument| argument == GUIDE);
-    if is_guide {
-        arguments.next();
+    let is_guide = arguments.next_if(|argument| argument == GUIDE).is_some();
+    let is_new = arguments.next_if(|argument| argument == NEW_WINDOW).is_some();
+    let files: Vec<_> = arguments.map(|path| std::path::absolute(&path).unwrap_or(path.into())).collect();
+
+    let config = config_folder();
+    let family = Family::new(config.as_deref());
+    // Neither of these takes files that are opened in Windows.
+    let is_apart = is_guide || measure.is_some();
+    let mut lock = None;
+    if !is_apart {
+        // Several files can be opened at once, each with a program of its own. The first of them opens the window.
+        lock = family.lock(if is_new { 0 } else { WAIT_FOR_OTHERS });
+        if !files.is_empty() && !is_new && family.hand_over(&files) {
+            return Ok(());
+        }
     }
-    let file = arguments.next().map(|path| std::path::absolute(&path).unwrap_or(path.into()));
 
     unsafe {
         OleInitialize(None)?;
@@ -220,7 +262,6 @@ pub fn run() -> Result<()> {
         )?;
         set_window_icons(hwnd, GetDpiForWindow(hwnd));
 
-        let config = config_folder();
         let settings = config
             .as_ref()
             .and_then(|folder| files::read_settings(folder))
@@ -252,6 +293,11 @@ pub fn run() -> Result<()> {
             viewer: Viewer::new(hwnd, instance, dwrite, viewer_fonts(&settings, mono), code_look(&settings))?,
             map: minimap::Minimap::new(hwnd, instance)?,
             config,
+            family,
+            waiting: RefCell::default(),
+            tabs: RefCell::default(),
+            tab: Cell::new(0),
+            tab_bar: tab_bar::TabBar::new(hwnd, instance)?,
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
@@ -269,6 +315,7 @@ pub fn run() -> Result<()> {
             open_menu: Cell::new(None),
             guide: Cell::new(None),
             parser,
+            number: Cell::new(0),
             parsing: Cell::new(false),
             stale: Cell::new(false),
             viewer_ready: Cell::new(false),
@@ -279,7 +326,9 @@ pub fn run() -> Result<()> {
             find: FindBar::new(hwnd, instance)?,
             measure,
             editor_painted: Cell::new(None),
+            saved: RefCell::new(settings.clone()),
             settings: RefCell::new(settings),
+            aside: Cell::new(None),
         });
         APP.set(Some(app.clone()));
         save_text_on_crash();
@@ -287,7 +336,14 @@ pub fn run() -> Result<()> {
             app.guide.set(Some(app.view()));
             SetPropW(hwnd, GUIDE_MARK, Some(HANDLE(1 as _)))?;
         }
-        app.start(file)?;
+        // Another window may have the files from last time.
+        let reopens = !is_apart && !is_new && !family.has_window();
+        if !is_apart {
+            // Before the files are read: that can end in a message, and then others can already bring theirs.
+            family.join(hwnd);
+        }
+        app.start(&files, is_new, reopens)?;
+        drop(lock);
 
         let (accelerators, searching) = (cmd::accelerators(true)?, cmd::accelerators(false)?);
         let mut message = MSG::default();
@@ -310,20 +366,26 @@ pub fn run() -> Result<()> {
         }
     }
     // Release the drawing surfaces now: Direct2D crashes if that is left until the process ends.
-    APP.take();
+    let app = APP.take();
+    // Files that arrived during the last question, to which the answer was to close.
+    let files = app.map(|app| app.waiting.take()).unwrap_or_default();
+    if !files.is_empty() {
+        start_another(files)?;
+    }
     Ok(())
 }
 
 impl App {
-    fn start(&self, file: Option<PathBuf>) -> Result<()> {
+    fn start(&self, files: &[PathBuf], is_new: bool, reopens: bool) -> Result<()> {
         unsafe {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
             self.sci.send(SCI_SETDRAGDROPENABLED, 0, 0);
-            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd] {
+            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd] {
                 DragAcceptFiles(window, true);
             }
         }
+        self.tabs.borrow_mut().push(tabs::Tab::new(self.sci.text()));
         self.sci.send(SCI_SETEOLMODE, eol_mode(self.settings.borrow().new_eol) as usize, 0);
         self.apply_look();
         self.apply_editor_options();
@@ -333,8 +395,14 @@ impl App {
             self.guide.set(Some(view));
             self.settings.borrow_mut().view = View::Preview;
             self.update_status();
-        } else if let Some(file) = file {
-            self.load(&file);
+        } else {
+            if reopens && self.settings.borrow().reopen {
+                self.reopen(files.is_empty());
+            }
+            for file in files {
+                self.open_file(file);
+            }
+            self.drop_first_if_empty();
         }
         self.update_title();
 
@@ -342,8 +410,8 @@ impl App {
             let settings = self.settings.borrow();
             (settings.window, settings.maximized && !self.shows_guide())
         };
-        // The guide is beside the document, and not exactly on top of it.
-        let aside = if self.shows_guide() { self.scale(40) } else { 0 };
+        // These are beside the window that is there, and not exactly on top of it.
+        let aside = if self.shows_guide() || is_new { self.scale(40) } else { 0 };
         unsafe {
             if let Some([x, y, width, height]) = window {
                 let (x, y) = (x + aside, y + aside);
@@ -357,6 +425,7 @@ impl App {
                     };
                     placement.showCmd = SW_HIDE.0 as u32;
                     SetWindowPlacement(self.hwnd, &placement)?;
+                    self.aside.set((aside > 0).then_some(area));
                 }
             }
             self.arrange();
@@ -392,10 +461,25 @@ impl App {
         ((width as f32 * self.settings.borrow().split) as i32).clamp(least, (width - least).max(least))
     }
 
-    /// Positions the editor and the preview.
+    /// Where the text starts, below the toolbar and the tabs.
+    fn top(&self) -> i32 {
+        self.toolbar.height(self.client().right, &self.menu_look()) + self.tab_bar_height()
+    }
+
+    /// Positions the tabs, the editor and the preview.
     fn arrange(&self) {
         let client = self.client();
-        let top = self.toolbar.height(client.right, &self.menu_look());
+        let (top, tabs) = (self.top(), self.tab_bar_height());
+        let (width, _) = self.tab_bar.size();
+        unsafe {
+            let shown = if tabs > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let _ = SetWindowPos(
+                self.tab_bar.hwnd, None, 0, top - tabs, client.right, tabs, SWP_NOZORDER | SWP_NOACTIVATE | shown,
+            );
+        }
+        if tabs > 0 {
+            self.place_row((width != client.right).then(|| self.tab.get()));
+        }
         let height = (client.bottom - top - self.scale(STATUS)).max(0);
         let (editor, preview) = match self.view() {
             View::Editor => (Some((0, client.right)), None),
@@ -482,6 +566,7 @@ impl App {
             set_menu_theme(dark);
         }
         self.toolbar.set_look(&self.menu_look());
+        self.tab_bar.set_look(&self.menu_look());
         self.find.set_look(&self.menu_look());
         self.map_changed();
         self.redraw();
@@ -641,6 +726,7 @@ impl App {
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{mark}{name} — {NAME}")));
         }
+        self.tab_bar.redraw();
     }
 
     fn shows_guide(&self) -> bool {
@@ -670,8 +756,7 @@ impl App {
                 last = Some(window);
             }
         }
-        let opened = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(GUIDE).spawn());
-        if let Err(error) = opened {
+        if let Err(error) = start_another([GUIDE]) {
             self.notify(&format!("Can't open the guide: {error}"));
         }
     }
@@ -732,7 +817,7 @@ impl App {
         let theme = self.theme.get();
         let client = self.client();
         let look = self.menu_look();
-        let (bar, status) = (self.toolbar.height(client.right, &look), client.bottom - self.scale(STATUS));
+        let (bar, status) = (self.top(), client.bottom - self.scale(STATUS));
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let screen = BeginPaint(self.hwnd, &mut paint);
@@ -795,11 +880,24 @@ impl App {
         self.parsing.set(true);
         self.stale.set(false);
         let open = self.open_line();
-        let syntax = (!self.is_plain()).then(|| self.settings.borrow().syntax);
-        let _ = self.parser.send((self.sci.with_text(str::to_string), syntax, open));
+        let _ = self.parser.send(Job {
+            number: self.number.get(),
+            text: self.sci.with_text(str::to_string),
+            syntax: self.syntax(),
+            open,
+            before: self.viewer.document(),
+        });
+    }
+
+    /// What the document is parsed with.
+    fn syntax(&self) -> Option<Syntax> {
+        (!self.is_plain()).then(|| self.settings.borrow().syntax)
     }
 
     fn parsed(&self, parsed: Parsed) {
+        if parsed.number != self.number.get() {
+            return;
+        }
         self.words.set(parsed.doc.words);
         let empty = parsed.doc.blocks.is_empty();
         self.viewer.set_document(parsed.doc, parsed.prefix, parsed.suffix);
@@ -878,6 +976,11 @@ impl App {
         self.encoding.get() != self.saved_encoding.get() || self.sci.send(SCI_GETMODIFY, 0, 0) != 0
     }
 
+    /// Whether a dialog or a message is open that has to be closed before going on.
+    fn is_asking(&self) -> bool {
+        !unsafe { IsWindowEnabled(self.hwnd) }.as_bool()
+    }
+
     fn ask(&self, text: &str, buttons: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
         unsafe { MessageBoxW(Some(self.hwnd), &HSTRING::from(text), &HSTRING::from(NAME), buttons) }
     }
@@ -899,18 +1002,18 @@ impl App {
         }
     }
 
-    fn load(&self, path: &Path) {
-        let (content, encoding) = match std::fs::read(path) {
-            Ok(bytes) => text::decode(&bytes),
+    fn read(&self, path: &Path) -> Option<(String, Encoding)> {
+        match std::fs::read(path) {
+            Ok(bytes) => Some(text::decode(&bytes)),
             // Opening a name that doesn't exist yet starts a new file there.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (String::new(), Encoding::Utf8),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_dir() => {
+                Some((String::new(), Encoding::Utf8))
+            }
             Err(error) => {
                 self.ask(&format!("Can't open {}.\n\n{error}", path.display()), MB_ICONERROR);
-                return;
+                None
             }
-        };
-        self.show_text(&content, encoding, Some(path));
-        self.settings.borrow_mut().add_recent(&path.to_string_lossy());
+        }
     }
 
     fn show_text(&self, content: &str, encoding: Encoding, path: Option<&Path>) {
@@ -918,6 +1021,7 @@ impl App {
             self.sci.send(SCI_SETREADONLY, 0, 0);
             self.set_view(view);
             let _ = unsafe { RemovePropW(self.hwnd, GUIDE_MARK) };
+            self.family.join(self.hwnd);
         }
         self.leave_preview();
         // A new document is of the kind that was there before, and a file that is only read again stays as it is.
@@ -941,10 +1045,8 @@ impl App {
     }
 
     fn open(&self) {
-        if let Some(path) = self.choose_file(false)
-            && self.may_discard()
-        {
-            self.load(&path);
+        for path in self.choose_files() {
+            self.open_file(&path);
         }
     }
 
@@ -965,7 +1067,11 @@ impl App {
     }
 
     fn save_as(&self) -> bool {
-        let Some(path) = self.choose_file(true) else { return false };
+        let Some(path) = self.choose_file() else { return false };
+        if self.tab_of(&path).is_some_and(|tab| tab != self.tab.get()) {
+            self.ask(&format!("{} is open in another tab.\n\nClose it first, or choose another name.", path.display()), MB_ICONERROR);
+            return false;
+        }
         if !self.write(&path) {
             return false;
         }
@@ -1014,17 +1120,36 @@ impl App {
         if self.modified() && self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
             return;
         }
+        let Some((content, encoding)) = self.read(&path) else { return };
         let (top, caret) = (self.top_line(), self.sci.selection().start);
-        self.load(&path);
+        self.show_text(&content, encoding, Some(&path));
         let caret = caret.min(self.sci.len());
         self.sci.select(caret..caret);
         self.show_at_top(top);
         self.notify("Reloaded: the file was changed by another program");
     }
 
-    fn choose_file(&self, save: bool) -> Option<PathBuf> {
+    /// Asks for the files to open.
+    fn choose_files(&self) -> Vec<PathBuf> {
+        let code: Vec<_> = LANGUAGES.iter().map(patterns).collect();
+        let every = format!("{MARKDOWN_FILES};*.txt;*.log;{}", code.join(";"));
+        let kinds = [("Markdown, text and source code", every), ("Markdown", MARKDOWN_FILES.into()), all_files()];
+        let mut buffer = vec![0u16; 65536];
+        let flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+        if self.file_dialog(PCWSTR(filters(&kinds).as_ptr()), false, flags, &mut buffer).is_none() {
+            return Vec::new();
+        }
+        // The folder, and then the names in it. A single file is one path.
+        let mut parts = buffer.split(|unit| *unit == 0).take_while(|part| !part.is_empty()).map(String::from_utf16_lossy);
+        let first = PathBuf::from(parts.next().unwrap_or_default());
+        let names: Vec<_> = parts.map(|name| first.join(name)).collect();
+        if names.is_empty() { vec![first] } else { names }
+    }
+
+    /// Asks where to save the document.
+    fn choose_file(&self) -> Option<PathBuf> {
         let mut buffer = [0u16; 32768];
-        if save {
+        {
             let suggested = match &*self.path.borrow() {
                 Some(path) => path.to_string_lossy().into_owned(),
                 None => match self.kind() {
@@ -1038,21 +1163,13 @@ impl App {
                 *slot = unit;
             }
         }
-        let markdown = ("Markdown", "*.md;*.markdown;*.mdown;*.mkd".to_string());
-        let (text, all) = (("Text", "*.txt".to_string()), ("All files", "*.*".to_string()));
-        let filters = match (save, self.kind()) {
-            (false, _) => {
-                let code: Vec<_> = LANGUAGES.iter().map(patterns).collect();
-                let every = format!("{};*.txt;*.log;{}", markdown.1, code.join(";"));
-                vec![("Markdown, text and source code", every), markdown, all]
-            }
-            (true, Kind::Markdown) => vec![markdown, text, all],
-            (true, Kind::Plain) => vec![text, markdown, all],
-            (true, Kind::Code(language)) => vec![(language.name, patterns(language)), text, all],
+        let (markdown, text) = (("Markdown", MARKDOWN_FILES.to_string()), ("Text", "*.txt".to_string()));
+        let kinds = match self.kind() {
+            Kind::Markdown => [markdown, text, all_files()],
+            Kind::Plain => [text, markdown, all_files()],
+            Kind::Code(language) => [(language.name, patterns(language)), text, all_files()],
         };
-        debug_assert_eq!(filters.len(), ALL_FILES as usize);
-        let filters: String = filters.iter().map(|(name, patterns)| format!("{name}\0{patterns}\0")).collect();
-        self.file_dialog(PCWSTR(HSTRING::from(filters).as_ptr()), save, &mut buffer)
+        self.file_dialog(PCWSTR(filters(&kinds).as_ptr()), true, OPEN_FILENAME_FLAGS(0), &mut buffer)
     }
 
     /// What is added to the name of a file that is saved without an ending. Some do without one, such as a Makefile.
@@ -1068,10 +1185,12 @@ impl App {
     }
 
     fn choose_open(&self, filter: PCWSTR) -> Option<PathBuf> {
-        self.file_dialog(filter, false, &mut [0u16; 32768])
+        self.file_dialog(filter, false, OPEN_FILENAME_FLAGS(0), &mut [0u16; 32768])
     }
 
-    fn file_dialog(&self, filter: PCWSTR, save: bool, buffer: &mut [u16]) -> Option<PathBuf> {
+    fn file_dialog(
+        &self, filter: PCWSTR, save: bool, more: OPEN_FILENAME_FLAGS, buffer: &mut [u16],
+    ) -> Option<PathBuf> {
         let flags = if save {
             OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST
         } else {
@@ -1088,7 +1207,7 @@ impl App {
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
             lpstrDefExt: if save && ending.is_some() { PCWSTR(default.as_ptr()) } else { PCWSTR::null() },
-            Flags: flags | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
+            Flags: flags | more | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
             ..Default::default()
         };
         let chosen = unsafe {
@@ -1109,9 +1228,9 @@ impl App {
         let paths = clipboard::files(drop);
         unsafe { DragFinish(drop) };
         let (pictures, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| insert::is_picture(path));
-        if let Some(path) = others.first() {
-            if path.is_file() && self.may_discard() {
-                self.load(path);
+        if !others.is_empty() {
+            for path in others.iter().filter(|path| path.is_file()) {
+                self.open_file(path);
             }
         } else if self.is_plain() {
             self.notify("Pictures can only go into markdown");
@@ -1135,11 +1254,7 @@ impl App {
             Target::Web(address) => unsafe {
                 ShellExecuteW(Some(self.hwnd), w!("open"), &HSTRING::from(address), None, None, SW_SHOWNORMAL);
             },
-            Target::Document(path) if path.is_file() => {
-                if self.may_discard() {
-                    self.load(&path);
-                }
-            }
+            Target::Document(path) if path.is_file() => self.open_file(&path),
             Target::Document(path) => self.notify(&format!("{} doesn't exist", path.display())),
             Target::Blocked => self.notify("For safety, this kind of link isn't opened"),
         }
@@ -1150,17 +1265,33 @@ impl App {
             WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         let mut settings = self.settings.borrow_mut();
         let guide = self.guide.get();
-        if guide.is_none() && unsafe { GetWindowPlacement(self.hwnd, &mut placement) }.is_ok() {
+        let is_known = unsafe { GetWindowPlacement(self.hwnd, &mut placement) }.is_ok();
+        if guide.is_none() && is_known {
             let RECT { left, top, right, bottom } = placement.rcNormalPosition;
-            settings.window = Some([left, top, right - left, bottom - top]);
+            // Where the program put it beside another one is no place to keep.
+            if self.aside.get() != Some(placement.rcNormalPosition) {
+                settings.window = Some([left, top, right - left, bottom - top]);
+            }
             settings.maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+        }
+        if guide.is_none() {
+            (settings.open, settings.front) = self.open_files();
         }
         if let Some(folder) = &self.config {
             // Losing settings is not worth interrupting anyone for.
             let _ = std::fs::create_dir_all(folder);
             let view = guide.unwrap_or(settings.view);
-            let saved = Settings { view, ..settings.clone() };
-            let _ = std::fs::write(folder.join("settings.txt"), saved.serialize());
+            let own = Settings { view, ..settings.clone() };
+            // Several windows can be closed at once.
+            let _lock = self.family.lock_settings();
+            let saved = files::read_settings(folder).filter(|text| !text.trim().is_empty());
+            let saved = saved.map(|text| Settings::parse(&text));
+            let mut all = saved.map_or(own.clone(), |saved| own.merged(&self.saved.borrow(), &saved));
+            if guide.is_none() {
+                (all.open, all.front) = (own.open.clone(), own.front);
+            }
+            let _ = files::save(&folder.join("settings.txt"), all.serialize().as_bytes());
+            self.saved.replace(own);
         }
     }
 
@@ -1814,6 +1945,7 @@ impl App {
         match which {
             cmd::FILE_MENU => {
                 menu.item(cmd::NEW, "New\tCtrl+N", true, false);
+                menu.item(cmd::NEW_WINDOW, "New window", true, false);
                 menu.item(cmd::OPEN, "Open…\tCtrl+O", true, false);
                 let mut recent = Menu::new()?;
                 let paths = self.settings.borrow().recent.clone();
@@ -1824,6 +1956,7 @@ impl App {
                 menu.separator();
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
+                menu.item(cmd::TAB_CLOSE, "Close\tCtrl+W", true, false);
                 menu.separator();
                 menu.item(cmd::PRINT, "Print…\tCtrl+P", true, false);
                 menu.separator();
@@ -1986,12 +2119,20 @@ impl App {
             cmd::FILE_MENU..=cmd::HELP_MENU => {
                 let _ = self.show_menu(command);
             }
-            cmd::NEW => {
-                if self.may_discard() {
-                    self.show_text("", Encoding::Utf8, None);
-                    self.focus_document();
+            cmd::NEW_WINDOW => {
+                if let Err(error) = start_another([NEW_WINDOW]) {
+                    self.notify(&format!("Can't open a window: {error}"));
                 }
             }
+            cmd::NEW => {
+                self.add_tab();
+                self.show_text("", Encoding::Utf8, None);
+                self.focus_document();
+            }
+            cmd::TAB_NEXT => self.go_to_neighbour(true),
+            cmd::TAB_PREVIOUS => self.go_to_neighbour(false),
+            cmd::TAB_CLOSE if self.shows_guide() => self.command(cmd::EXIT),
+            cmd::TAB_CLOSE => self.close_tab(self.tab.get()),
             cmd::OPEN => self.open(),
             cmd::SAVE => {
                 self.save();
@@ -2070,8 +2211,8 @@ impl App {
                 if let Some(path) = path.map(PathBuf::from) {
                     if !path.is_file() {
                         self.notify(&format!("{} doesn't exist any more", path.display()));
-                    } else if self.may_discard() {
-                        self.load(&path);
+                    } else {
+                        self.open_file(&path);
                     }
                 }
             }
@@ -2179,7 +2320,7 @@ impl App {
         let (left, client) = (self.splitter_x(), self.client());
         self.view() == View::Split
             && (left..left + self.scale(SPLITTER)).contains(&x)
-            && y >= self.toolbar.height(client.right, &self.menu_look())
+            && y >= self.top()
             && y < client.bottom - self.scale(STATUS)
     }
 
@@ -2220,6 +2361,7 @@ impl App {
             WM_DPICHANGED => {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
                 self.toolbar.set_look(&self.menu_look());
+                self.tab_bar.set_look(&self.menu_look());
                 self.find.set_look(&self.menu_look());
                 unsafe {
                     let _ = DeleteObject(old.text.into());
@@ -2245,6 +2387,7 @@ impl App {
                 return None;
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF != 0 => unsafe {
+                instance::was_used(self.hwnd);
                 // Asking a question from here would interfere with activation.
                 let _ = PostMessageW(Some(self.hwnd), WM_CHECK_FILE, WPARAM(0), LPARAM(0));
                 return None;
@@ -2260,6 +2403,25 @@ impl App {
                     return None;
                 }
             }
+            // The message about an error is open, and after it this program ends.
+            WM_COPYDATA if std::thread::panicking() => {}
+            WM_COPYDATA => match instance::received(lparam) {
+                Some(files) => {
+                    self.waiting.borrow_mut().extend(files);
+                    self.open_waiting_later();
+                    // Anything but 0 says that they arrived.
+                    return Some(LRESULT(1));
+                }
+                None => return None,
+            },
+            WM_OPEN_FILES => self.open_waiting(),
+            // A dialog or a menu was closed.
+            WM_ENABLE | WM_EXITMENULOOP => {
+                self.open_waiting_later();
+                return None;
+            }
+            // Not during another question. When that is closed, this window becomes active, and this comes again.
+            WM_CHECK_FILE if self.is_asking() => {}
             WM_CHECK_FILE => self.check_file(),
             WM_NOTIFY => unsafe {
                 if (*(lparam.0 as *const NMHDR)).hwndFrom == self.sci.hwnd {
@@ -2351,10 +2513,14 @@ impl App {
             WM_VIEWER_BUTTON => self.table_button(wparam.0),
             WM_VIEWER_TYPED => self.typed_in_preview(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
-            WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard() as isize)),
+            // What is being asked is about the document in use, and so that one has to stay.
+            WM_QUERYENDSESSION if self.is_asking() => return Some(LRESULT(!self.is_any_modified() as isize)),
+            WM_CLOSE if self.is_asking() => {}
+            WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard_all() as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question
             // about unsaved changes was already asked by the message above.
             WM_ENDSESSION if wparam.0 != 0 => {
+                self.waiting.take();
                 if !self.shows_guide() {
                     self.save_settings();
                 }
@@ -2363,7 +2529,7 @@ impl App {
                 }
             }
             WM_CLOSE => {
-                if self.may_discard() {
+                if self.may_discard_all() {
                     // Its view and its place are not those of documents.
                     if !self.shows_guide() {
                         self.save_settings();
@@ -2404,6 +2570,15 @@ fn add_styles(menu: &mut Menu, editing: bool) {
     menu.item(cmd::ITALIC, "Italic\tCtrl+I", editing, false);
     menu.item(cmd::STRIKE, "Strikethrough\tCtrl+Shift+X", editing, false);
     menu.item(cmd::CODE, "Inline code\tCtrl+E", editing, false);
+}
+
+/// The kinds of files that a file dialog offers. The last of them is `ALL_FILES`.
+fn filters(kinds: &[(&str, String); ALL_FILES as usize]) -> HSTRING {
+    HSTRING::from(kinds.iter().map(|(name, patterns)| format!("{name}\0{patterns}\0")).collect::<String>())
+}
+
+fn all_files() -> (&'static str, String) {
+    ("All files", "*.*".to_string())
 }
 
 /// Which files are in a language, for a file dialog.
@@ -2462,6 +2637,11 @@ fn process_age_ms() -> f64 {
     }
 }
 
+/// Starts this program once more.
+fn start_another(arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> io::Result<()> {
+    std::process::Command::new(std::env::current_exe()?).args(arguments).spawn().map(drop)
+}
+
 fn config_folder() -> Option<PathBuf> {
     match std::env::var_os("STRYK_CONFIG") {
         Some(folder) => Some(folder.into()),
@@ -2474,15 +2654,11 @@ fn save_text_on_crash() {
     std::panic::set_hook(Box::new(|info| {
         let Some(app) = app() else { return };
         let mut message = format!("{NAME} has to close because of an error.\n\n{info}");
-        if app.modified()
-            && let Some(folder) = &app.config
-        {
-            let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs());
-            let file = folder.join(format!("recovered-{seconds}.md"));
+        if let Some(folder) = &app.config {
             let _ = std::fs::create_dir_all(folder);
-            let saved = app.sci.with_text(|text| std::fs::write(&file, text));
-            if saved.is_ok() {
-                message += &format!("\n\nYour text was saved to\n{}", file.display());
+            let files: Vec<_> = app.rescue(folder).iter().map(|file| file.display().to_string()).collect();
+            if !files.is_empty() {
+                message += &format!("\n\nText that wasn't saved is now in\n{}", files.join("\n"));
             }
         }
         app.ask(&message, MB_ICONERROR);

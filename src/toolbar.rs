@@ -4,9 +4,6 @@ use std::cell::{Cell, Ref, RefCell};
 use mdcore::settings::{ToolbarStyle, View};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PWSTR, w};
 
 use crate::canvas::{Canvas, Round, inside};
 use crate::commands as cmd;
@@ -15,6 +12,7 @@ use crate::find_bar::{self, Places, Shown};
 use crate::icons;
 use crate::menu::Look;
 use crate::theme::{Theme, bgr};
+use crate::tip::Tip;
 
 /// Sizes at 96 dots per inch.
 struct Sizes {
@@ -370,8 +368,7 @@ fn groups(buttons: &[Button]) -> Vec<(&'static str, RECT)> {
 }
 
 pub struct Toolbar {
-    owner: HWND,
-    tip: HWND,
+    tip: Tip,
     state: Cell<State>,
     hot: Cell<Option<u16>>,
     /// The buttons in view.
@@ -382,26 +379,8 @@ pub struct Toolbar {
 
 impl Toolbar {
     pub fn new(owner: HWND, state: State) -> Toolbar {
-        let tip = unsafe {
-            CreateWindowExW(
-                WS_EX_TOPMOST,
-                TOOLTIPS_CLASSW,
-                None,
-                WS_POPUP | WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP),
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                Some(owner),
-                None,
-                None,
-                None,
-            )
-        };
         Toolbar {
-            owner,
-            // The buttons work without tips too.
-            tip: tip.unwrap_or_default(),
+            tip: Tip::new(owner),
             state: Cell::new(state),
             hot: Cell::new(None),
             shown: RefCell::default(),
@@ -459,13 +438,7 @@ impl Toolbar {
 
     /// The font and colours have changed.
     pub fn set_look(&self, look: &Look) {
-        unsafe {
-            let name = if look.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
-            let _ = SetWindowTheme(self.tip, name, None);
-            SendMessageW(self.tip, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(0)));
-            // Without a largest width, Windows leaves out the shortcut in some tips.
-            SendMessageW(self.tip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(look.scale(400) as isize)));
-        }
+        self.tip.set_look(look);
     }
 
     pub fn button_at(&self, x: i32, y: i32) -> Option<u16> {
@@ -506,26 +479,10 @@ impl Toolbar {
         if before == command {
             return false;
         }
-        let mut info = TTTOOLINFOW {
-            cbSize: size_of::<TTTOOLINFOW>() as u32,
-            uFlags: TTF_SUBCLASS,
-            hwnd: self.owner,
-            ..Default::default()
-        };
-        let send = |message, info: &TTTOOLINFOW| unsafe {
-            SendMessageW(self.tip, message, None, Some(LPARAM(std::ptr::from_ref(info) as isize)));
-        };
-        if let Some(before) = before {
-            info.uId = before as usize;
-            send(TTM_DELTOOLW, &info);
-        }
         let shown = self.shown.borrow();
-        if let Some(button) = shown.iter().find(|button| Some(button.command) == command) {
-            let text = HSTRING::from(button.tip());
-            info.uId = button.command as usize;
-            info.rect = button.area;
-            info.lpszText = PWSTR(text.as_ptr().cast_mut());
-            send(TTM_ADDTOOLW, &info);
+        match shown.iter().find(|button| Some(button.command) == command) {
+            Some(button) => self.tip.show(button.command as usize, button.area, &button.tip()),
+            None => self.tip.hide(),
         }
         true
     }

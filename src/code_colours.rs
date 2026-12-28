@@ -51,14 +51,35 @@ impl Sci {
         if !is_code {
             self.send(SCI_SETILEXER, 0, 0);
         }
-        // A jump to the end of a long file shows it at once, and its colours as soon as they are there.
-        let idle = if is_code { SC_IDLESTYLING_TOVISIBLE } else { SC_IDLESTYLING_NONE };
-        self.send(SCI_SETIDLESTYLING, idle as usize, 0);
-        self.set_colours(theme);
+        self.look_like(kind, theme);
         // It all gets its colours again when it is drawn.
         self.send(SCI_STARTSTYLING, 0, 0);
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    /// Gets ready for a document that has its styles for `kind` already.
+    pub fn look_like(&self, kind: Kind, theme: &Theme) {
+        self.kind.set(kind);
+        // A jump to the end of a long file shows it at once, and its colours as soon as they are there.
+        let is_code = matches!(kind, Kind::Code(_));
+        let idle = if is_code { SC_IDLESTYLING_TOVISIBLE } else { SC_IDLESTYLING_NONE };
+        self.send(SCI_SETIDLESTYLING, idle as usize, 0);
+        self.set_colours(theme);
+    }
+
+    /// The first lines of the blocks that are folded.
+    pub fn folded(&self) -> Vec<usize> {
+        let next = |line: usize| usize::try_from(self.send(SCI_CONTRACTEDFOLDNEXT, line, 0)).ok();
+        std::iter::successors(next(0), |line| next(line + 1)).collect()
+    }
+
+    /// Folds what `folded` gave.
+    pub fn fold_again(&self, folded: &[usize]) {
+        // Those inside of others come first.
+        for line in folded.iter().rev() {
+            self.send(SCI_FOLDLINE, *line, SC_FOLDACTION_CONTRACT as isize);
         }
     }
 

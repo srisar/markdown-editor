@@ -62,6 +62,9 @@ administrator rights. Its script is `installer/stryk.iss`.
 - `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glossy menus, lists
   and buttons. `src/find_bar.rs`: the bar for Find and Replace; `src/app/finding.rs` has what it does.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
+- Tabs: `src/app/tabs.rs` keeps the documents that aren't in use, and `src/app/tab_bar.rs` has the row, with the rules for
+  both in `core/src/tabs.rs`. `src/unsaved.rs` asks about several unsaved files. `src/instance.rs` hands files over to a
+  window that is open; windows with different settings folders (`STRYK_CONFIG`) don't know each other.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the box for a line.

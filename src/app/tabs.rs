@@ -1,0 +1,499 @@
+//! Several documents in one window. `App` has the state of the one in use. That of the others waits in their tabs.
+use std::ffi::CString;
+
+use mdcore::tabs;
+
+use super::*;
+use crate::unsaved::{self, Answer};
+use crate::viewer::Shown as Preview;
+
+pub(super) struct Tab {
+    text: Text,
+    state: State,
+}
+
+enum State {
+    /// The tab in use. `App` has the rest.
+    InUse,
+    Away(Box<Away>),
+    /// A file from last time that wasn't looked at yet, and so wasn't read.
+    Unread(PathBuf),
+}
+
+/// A document while another one is in use.
+struct Away {
+    path: Option<PathBuf>,
+    encoding: Encoding,
+    saved_encoding: Encoding,
+    is_converted: bool,
+    stamp: Option<Stamp>,
+    is_modified: bool,
+    kind: Kind,
+    /// Which can differ from what is shown: code has no preview.
+    view: View,
+    selected: CString,
+    top: (usize, isize),
+    across: isize,
+    folded: Vec<usize>,
+    preview: Preview,
+    /// What the preview was parsed with, if it is that of the current text.
+    parsed: Option<Option<Syntax>>,
+    in_preview: bool,
+}
+
+impl Tab {
+    pub fn new(text: Text) -> Tab {
+        Tab { text, state: State::InUse }
+    }
+}
+
+impl App {
+    // ---- Opening
+
+    /// Shows a file in a new tab, or in the one that has it.
+    pub(super) fn open_file(&self, path: &Path) {
+        // A slash at the end would make a folder look like a file that doesn't exist yet.
+        let path = &path.components().collect::<PathBuf>();
+        let is_shown = match self.tab_of(path) {
+            Some(tab) if self.go_to_tab(tab) => true,
+            // It can't be read.
+            Some(_) if self.tab_of(path).is_some() => return,
+            _ => false,
+        };
+        if !is_shown {
+            let Some((content, encoding)) = self.read(path) else { return };
+            if !self.is_untouched() {
+                self.add_tab();
+            }
+            self.show_text(&content, encoding, Some(path));
+        }
+        self.settings.borrow_mut().add_recent(&path.to_string_lossy());
+        if self.find.focused().is_none() {
+            self.focus_document();
+        }
+    }
+
+    pub(super) fn open_waiting_later(&self) {
+        if !self.waiting.borrow().is_empty() {
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_OPEN_FILES, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    /// Opens the files that other programs handed over, but not while a dialog or a menu is about the document in use.
+    pub(super) fn open_waiting(&self) {
+        let mut state = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let is_busy = unsafe {
+            let _ = GetGUIThreadInfo(GetCurrentThreadId(), &mut state);
+            !IsWindowEnabled(self.hwnd).as_bool() || state.flags.contains(GUI_INMENUMODE)
+        };
+        if !is_busy {
+            for file in self.waiting.take() {
+                self.open_file(&file);
+            }
+        }
+    }
+
+    /// Whether the document can give way to another. The guide does, too.
+    fn is_untouched(&self) -> bool {
+        let is_empty = self.path.borrow().is_none() && !self.modified() && self.sci.len() == 0;
+        self.shows_guide() || is_empty && self.sci.send(SCI_CANUNDO, 0, 0) == 0
+    }
+
+    /// The tab that has a file.
+    pub(super) fn tab_of(&self, path: &Path) -> Option<usize> {
+        files::position(&self.paths(), path)
+    }
+
+    /// Starts a document beside the one in use. `show_text` has to come next.
+    pub(super) fn add_tab(&self) {
+        if self.shows_guide() {
+            return;
+        }
+        self.put_away();
+        let tab = self.tab.get() + 1;
+        self.tabs.borrow_mut().insert(tab, Tab::new(self.sci.new_text()));
+        self.tab.set(tab);
+        self.show_new();
+        self.tabs_changed();
+    }
+
+    /// Shows the text of the tab in use, which was never shown before.
+    fn show_new(&self) {
+        self.sci.show(&self.tabs.borrow()[self.tab.get()].text);
+        *self.path.borrow_mut() = None;
+        self.words.set(0);
+        // It has no colours yet, not even for the kind that was there before.
+        self.sci.set_kind(self.kind(), self.theme.get());
+        self.sci.send(SCI_SETTABWIDTH, self.settings.borrow().indent as usize, 0);
+        // What was found is in the other one.
+        self.look_up();
+    }
+
+    /// The names on the tabs.
+    pub(super) fn tab_names(&self) -> Vec<String> {
+        let paths = self.paths();
+        let paths: Vec<_> = paths.iter().map(|path| path.as_ref().map(|path| path.to_string_lossy())).collect();
+        tabs::names(&paths.iter().map(Option::as_deref).collect::<Vec<_>>())
+    }
+
+    fn paths(&self) -> Vec<Option<PathBuf>> {
+        (0..self.tabs.borrow().len()).map(|tab| self.path_of(tab)).collect()
+    }
+
+    pub(super) fn path_of(&self, tab: usize) -> Option<PathBuf> {
+        match &self.tabs.borrow()[tab].state {
+            State::InUse => self.path.borrow().clone(),
+            State::Away(away) => away.path.clone(),
+            State::Unread(path) => Some(path.clone()),
+        }
+    }
+
+    pub(super) fn move_tab(&self, from: usize, to: usize) {
+        let mut tabs = self.tabs.borrow_mut();
+        let tab = tabs.remove(from);
+        tabs.insert(to, tab);
+        self.tab.set(tabs::after_moving(self.tab.get(), from, to));
+    }
+
+    // ---- From one to another
+
+    pub(super) fn go_to_neighbour(&self, forward: bool) {
+        let (mut tab, count) = (self.tab.get(), self.tabs.borrow().len());
+        for _ in 0..count {
+            tab = tabs::neighbour(tab, count, forward);
+            // One that can't be shown now isn't in the way of those behind it.
+            if self.go_to_tab(tab) || self.tabs.borrow().len() < count {
+                return;
+            }
+        }
+    }
+
+    /// Returns false if that isn't possible: a file from last time may be gone.
+    pub(super) fn go_to_tab(&self, tab: usize) -> bool {
+        let unread = match &self.tabs.borrow()[tab].state {
+            State::InUse => return true,
+            State::Away(_) => None,
+            State::Unread(path) => Some(path.clone()),
+        };
+        let Some(path) = unread else {
+            self.put_away();
+            self.tab.set(tab);
+            self.take_out();
+            return true;
+        };
+        if files::is_gone(&path) {
+            self.drop_tab(tab);
+            self.notify(&format!("{} isn't there any more", path.display()));
+            return false;
+        }
+        if !path.exists() {
+            self.notify(&format!("{} can't be reached now", path.display()));
+            return false;
+        }
+        let Some((content, encoding)) = self.read(&path) else { return false };
+        self.put_away();
+        self.tab.set(tab);
+        self.tabs.borrow_mut()[tab].state = State::InUse;
+        self.show_new();
+        self.show_text(&content, encoding, Some(&path));
+        self.tabs_changed();
+        if self.find.focused().is_none() {
+            self.focus_document();
+        }
+        true
+    }
+
+    /// Keeps the state of the document in its tab.
+    fn put_away(&self) {
+        self.tab_bar.end_drag();
+        let in_preview = self.in_preview();
+        self.leave_preview();
+        let is_parsed = !self.parsing.get() && !self.stale.get();
+        let away = Away {
+            path: self.path.take(),
+            encoding: self.encoding.get(),
+            saved_encoding: self.saved_encoding.get(),
+            is_converted: self.is_converted.get(),
+            stamp: self.stamp.get(),
+            is_modified: self.modified(),
+            kind: self.kind(),
+            view: self.settings.borrow().view,
+            selected: self.sci.selected(),
+            top: self.top_line(),
+            across: self.sci.send(SCI_GETXOFFSET, 0, 0),
+            folded: self.sci.folded(),
+            preview: self.viewer.put_away(),
+            parsed: is_parsed.then(|| self.syntax()),
+            in_preview,
+        };
+        self.tabs.borrow_mut()[self.tab.get()].state = State::Away(Box::new(away));
+        // What is still being parsed belongs to this document.
+        self.number.set(self.number.get() + 1);
+        self.parsing.set(false);
+        self.stale.set(false);
+        self.viewer_leads.set(false);
+    }
+
+    /// Shows the document that `tab` leads to.
+    fn take_out(&self) {
+        let away = {
+            let mut tabs = self.tabs.borrow_mut();
+            let tab = &mut tabs[self.tab.get()];
+            self.sci.show(&tab.text);
+            std::mem::replace(&mut tab.state, State::InUse)
+        };
+        let State::Away(away) = away else { return };
+        *self.path.borrow_mut() = away.path;
+        self.encoding.set(away.encoding);
+        self.saved_encoding.set(away.saved_encoding);
+        self.is_converted.set(away.is_converted);
+        self.stamp.set(away.stamp);
+        self.settings.borrow_mut().view = away.view;
+        self.sci.look_like(away.kind, self.theme.get());
+        // The settings may be others by now.
+        self.sci.send(SCI_SETTABWIDTH, self.settings.borrow().indent as usize, 0);
+        self.set_indent(away.kind);
+        self.words.set(away.preview.doc.words);
+        self.viewer.show(away.preview);
+        if self.view() == View::Preview && self.find.is_open() {
+            self.hide_find();
+        }
+        self.size_margins();
+        // The toolbar has more rows for markdown than for code.
+        self.update_status();
+        self.arrange();
+        self.sci.fold_again(&away.folded);
+        self.sci.select_again(&away.selected);
+        self.sci.send(SCI_SETXOFFSET, away.across as usize, 0);
+        self.sci.send(SCI_SCROLLVERTICAL, away.top.0, away.top.1);
+        // The preview is where it was.
+        self.followed_to.set(self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0));
+        self.look_up();
+        self.show_brackets();
+        self.map_changed();
+        self.update_title();
+        self.update_status();
+        self.show_tab();
+        if away.parsed != Some(self.syntax()) {
+            self.text_changed();
+        }
+        if away.in_preview {
+            self.go_to_selection();
+        }
+        if self.find.focused().is_none() {
+            self.focus_document();
+        }
+        unsafe {
+            // It can have been changed by another program.
+            let _ = PostMessageW(Some(self.hwnd), WM_CHECK_FILE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    // ---- Closing
+
+    /// Closes all tabs, or all but one.
+    pub(super) fn close_tabs(&self, keep: Option<usize>) {
+        let others: Vec<_> = (0..self.tabs.borrow().len()).filter(|tab| Some(*tab) != keep).collect();
+        if self.may_discard_tabs(&others) {
+            let own = self.tab.get();
+            // From the end, so that the others keep their places. The one in use is last, so that no other is shown.
+            for tab in others.into_iter().rev().filter(|tab| *tab != own) {
+                self.drop_tab(tab);
+            }
+            if Some(own) != keep {
+                self.remove_tab(self.tab.get());
+            }
+        }
+    }
+
+    /// Closes a tab, unless the user wants to keep what isn't saved. After the last one there is an empty document.
+    pub(super) fn close_tab(&self, tab: usize) {
+        if self.may_discard_tabs(&[tab]) {
+            self.remove_tab(tab);
+        }
+    }
+
+    fn remove_tab(&self, tab: usize) {
+        let scroll = self.tab_bar.scroll();
+        if tab != self.tab.get() {
+            self.drop_tab(tab);
+        } else if let Some(tab) = self.leave_tab() {
+            // The one that follows takes its place, and so the row needn't move for it.
+            self.tab_bar.scroll_to(scroll);
+            self.drop_tab(tab);
+            self.show_tab();
+        } else {
+            self.show_text("", Encoding::Utf8, None);
+            self.focus_document();
+        }
+    }
+
+    /// Goes to the tab that follows when the one in use is closed, and returns where that one is. There may be no other
+    /// that can be shown.
+    fn leave_tab(&self) -> Option<usize> {
+        loop {
+            let (own, count) = (self.tab.get(), self.tabs.borrow().len());
+            let next = tabs::after_closing(own, own, count)?;
+            // That was counted without the closed one.
+            let next = if next >= own { next + 1 } else { next };
+            if self.go_to_tab(next) {
+                return Some(own);
+            }
+            if self.tabs.borrow().len() == count {
+                // It isn't gone, but can't be read now. One that was read before can always be shown.
+                let is_read = |tab: &usize| matches!(self.tabs.borrow()[*tab].state, State::Away(_));
+                let near = (0..count).filter(is_read).min_by_key(|tab| tab.abs_diff(own));
+                if near.is_some_and(|tab| self.go_to_tab(tab)) {
+                    return Some(own);
+                }
+                // From the end, because those that are gone are taken away.
+                return (0..count).rev().filter(|tab| *tab != next).find_map(|tab| {
+                    let own = self.tab.get();
+                    (tab != own && self.go_to_tab(tab)).then_some(own)
+                });
+            }
+        }
+    }
+
+    /// Takes away a tab that isn't in use.
+    fn drop_tab(&self, tab: usize) {
+        let mut tabs = self.tabs.borrow_mut();
+        let next = tabs::after_closing(self.tab.get(), tab, tabs.len());
+        self.sci.release(tabs.remove(tab).text);
+        self.tab.set(next.unwrap_or(0));
+        drop(tabs);
+        self.tab_bar.end_drag();
+        self.tab_closed();
+    }
+
+    pub(super) fn is_tab_modified(&self, tab: usize) -> bool {
+        match &self.tabs.borrow()[tab].state {
+            State::InUse => self.modified(),
+            State::Away(away) => away.is_modified,
+            State::Unread(_) => false,
+        }
+    }
+
+    pub(super) fn is_any_modified(&self) -> bool {
+        (0..self.tabs.borrow().len()).any(|tab| self.is_tab_modified(tab))
+    }
+
+    /// Offers to save what isn't saved in any tab. Returns false if the user wants to stay.
+    pub(super) fn may_discard_all(&self) -> bool {
+        let all: Vec<_> = (0..self.tabs.borrow().len()).collect();
+        self.may_discard_tabs(&all)
+    }
+
+    /// The same for some of the tabs. Asks only once.
+    fn may_discard_tabs(&self, tabs: &[usize]) -> bool {
+        let unsaved: Vec<_> = tabs.iter().copied().filter(|tab| self.is_tab_modified(*tab)).collect();
+        match unsaved[..] {
+            [] => return true,
+            [tab] => {
+                self.go_to_tab(tab);
+                return self.may_discard();
+            }
+            _ => {}
+        }
+        let mut names = self.tab_names();
+        let names: Vec<_> = unsaved.iter().map(|tab| std::mem::take(&mut names[*tab])).collect();
+        match unsaved::ask(self.hwnd, self.menu_look(), &names) {
+            Ok(Answer::Save) => unsaved.iter().all(|tab| {
+                self.go_to_tab(*tab);
+                self.save()
+            }),
+            Ok(Answer::Discard) => true,
+            // If it can't even be asked, nothing gets lost.
+            Ok(Answer::Cancel) | Err(_) => false,
+        }
+    }
+
+    // ---- The files from last time
+
+    /// The files that are open, and which of them is in front.
+    pub(super) fn open_files(&self) -> (Vec<String>, usize) {
+        let paths = self.paths();
+        // A document without a name isn't kept. Then the file before it is in front.
+        let front = paths[..=self.tab.get()].iter().flatten().count().saturating_sub(1);
+        (paths.iter().flatten().map(|path| path.to_string_lossy().into_owned()).collect(), front)
+    }
+
+    /// Makes tabs for the files from last time, after the one that is there. Reads only the file that was in front, or
+    /// none if other files are to be shown.
+    pub(super) fn reopen(&self, shows_front: bool) {
+        let (files, front) = {
+            let settings = self.settings.borrow();
+            (settings.open.clone(), settings.front)
+        };
+        let unread = |file: String| Tab { text: self.sci.new_text(), state: State::Unread(file.into()) };
+        self.tabs.borrow_mut().extend(files.into_iter().map(unread));
+        self.tabs_changed();
+        while shows_front && self.tab.get() == 0 && self.tabs.borrow().len() > 1 {
+            let count = self.tabs.borrow().len();
+            if !self.go_to_tab((front + 1).min(count - 1)) && self.tabs.borrow().len() == count {
+                // It can't be read now. The others probably can't either, and they can be tried later.
+                break;
+            }
+        }
+        self.notify("");
+    }
+
+    /// At the start there is an empty document, which isn't needed beside files.
+    pub(super) fn drop_first_if_empty(&self) {
+        if self.tab.get() != 0 && self.path_of(0).is_none() {
+            self.drop_tab(0);
+        }
+    }
+
+    // ---- When the program fails
+
+    /// Writes the text of every document that isn't saved to its own file in `folder`, the one in use first. Returns
+    /// the files.
+    pub(super) fn rescue(&self, folder: &Path) -> Vec<PathBuf> {
+        let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs());
+        let mut files = Vec::new();
+        let mut write = |path: Option<&Path>| {
+            let file = folder.join(rescued_name(seconds, files.len() + 1, path));
+            if self.sci.with_text(|text| std::fs::write(&file, text)).is_ok() {
+                files.push(file);
+            }
+        };
+        if self.modified() {
+            // It may have failed right where this is used.
+            write(self.path.try_borrow().ok().and_then(|path| path.clone()).as_deref());
+        }
+        let Ok(tabs) = self.tabs.try_borrow() else { return files };
+        for tab in tabs.iter() {
+            if let State::Away(away) = &tab.state
+                && away.is_modified
+            {
+                self.sci.show(&tab.text);
+                write(away.path.as_deref());
+            }
+        }
+        // The message about the error comes next, over the document that was there.
+        if let Some(tab) = tabs.get(self.tab.get()) {
+            self.sci.show(&tab.text);
+        }
+        files
+    }
+}
+
+/// The name of the file for the text of a document, after the program failed.
+fn rescued_name(seconds: u64, number: usize, path: Option<&Path>) -> String {
+    let name = path.and_then(Path::file_name).map_or("Untitled.md".into(), |name| name.to_string_lossy());
+    format!("recovered-{seconds}-{number}-{name}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rescued_files_say_what_they_were() {
+        assert_eq!(rescued_name(17, 1, Some(Path::new("C:\\notes\\plan.md"))), "recovered-17-1-plan.md");
+        assert_eq!(rescued_name(17, 2, None), "recovered-17-2-Untitled.md");
+    }
+}

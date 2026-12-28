@@ -45,6 +45,15 @@ pub const FOLD_ALL: u16 = 85;
 pub const UNFOLD_ALL: u16 = 86;
 /// Shows or hides the small picture of the text.
 pub const MINIMAP: u16 = 87;
+/// For the tabs. The last ones are about the tab that was clicked.
+pub const TAB_NEXT: u16 = 88;
+pub const TAB_PREVIOUS: u16 = 89;
+pub const TAB_CLOSE: u16 = 90;
+pub const TAB_CLOSE_OTHERS: u16 = 91;
+pub const TAB_CLOSE_ALL: u16 = 92;
+pub const TAB_COPY_PATH: u16 = 93;
+pub const TAB_FOLDER: u16 = 94;
+pub const NEW_WINDOW: u16 = 95;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;
@@ -128,6 +137,8 @@ pub const CODE_LANGUAGE: u16 = 196;
 pub const CODE_COPY: u16 = 197;
 /// `RECENT + index`.
 pub const RECENT: u16 = 200;
+/// `TAB + index`, only in the list of tabs.
+pub const TAB: u16 = 300;
 
 /// Whether a command writes in the document. Its shortcut does nothing while the keyboard is somewhere else.
 pub fn writes(command: u16) -> bool {
@@ -159,6 +170,8 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (a, VK_UP, MOVE_UP), (a, VK_DOWN, MOVE_DOWN),
         (c, VK_OEM_PLUS, ZOOM_IN), (c, VK_ADD, ZOOM_IN), (c, VK_OEM_MINUS, ZOOM_OUT), (c, VK_SUBTRACT, ZOOM_OUT),
         (c, VK_0, ZOOM_RESET),
+        (c, VK_TAB, TAB_NEXT), (c | s, VK_TAB, TAB_PREVIOUS), (c, VK_NEXT, TAB_NEXT), (c, VK_PRIOR, TAB_PREVIOUS),
+        (c, VK_W, TAB_CLOSE), (c, VK_F4, TAB_CLOSE),
     ];
     for level in 1..=6 {
         table.push((c, VIRTUAL_KEY(VK_0.0 + level), HEADING + level));

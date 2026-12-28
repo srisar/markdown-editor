@@ -1,4 +1,6 @@
 //! User settings, stored as `key=value` lines.
+use std::collections::BTreeMap;
+
 use crate::blocks::ListStyle;
 use crate::model::Syntax;
 use crate::scripts;
@@ -148,6 +150,11 @@ pub struct Settings {
     pub code_language: String,
     /// Most recent first.
     pub recent: Vec<String>,
+    /// Open the files again that were open the last time.
+    pub reopen: bool,
+    /// These files, in their order, and which of them was in front.
+    pub open: Vec<String>,
+    pub front: usize,
 }
 
 pub const MAX_RECENT: usize = 10;
@@ -191,6 +198,9 @@ impl Default for Settings {
             code_indent: 0,
             code_language: String::new(),
             recent: Vec::new(),
+            reopen: false,
+            open: Vec::new(),
+            front: 0,
         }
     }
 }
@@ -271,9 +281,15 @@ impl Settings {
                     let window = <[i32; 4]>::try_from(numbers).ok();
                     s.window = window.filter(|[_, _, width, height]| *width >= 200 && *height >= 150);
                 }
+                ("reopen", _) => read_bool(value, &mut s.reopen),
+                ("open", _) => s.open.push(value.to_string()),
+                ("front", _) => s.front = value.parse().unwrap_or(0),
                 ("recent", _) if s.recent.len() < MAX_RECENT => s.recent.push(value.to_string()),
                 _ => {}
             }
+        }
+        if !s.reopen {
+            (s.open, s.front) = (Vec::new(), 0);
         }
         s
     }
@@ -350,7 +366,38 @@ impl Settings {
         for path in &self.recent {
             out += &format!("recent={path}\n");
         }
+        // Without this, nobody expects their names to be kept.
+        if self.reopen {
+            for path in &self.open {
+                out += &format!("open={path}\n");
+            }
+            out += &format!("reopen=1\nfront={}\n", self.front);
+        }
         out
+    }
+
+    /// What to save if other windows have saved their settings meanwhile, which are in `saved`. Only what is different
+    /// from `before`, when this window read or saved its own, counts more than theirs.
+    pub fn merged(&self, before: &Settings, saved: &Settings) -> Settings {
+        let mut all = self.merged_by_key(before, saved);
+        if self.recent != before.recent && saved.recent != before.recent && !self.recent.is_empty() {
+            // Both opened files.
+            all.recent = saved.recent.clone();
+            for path in self.recent.iter().filter(|path| !before.recent.contains(path)).rev() {
+                all.add_recent(path);
+            }
+        }
+        all
+    }
+
+    fn merged_by_key(&self, before: &Settings, saved: &Settings) -> Settings {
+        let [own, before, saved] = [self, before, saved].map(|settings| by_key(&settings.serialize()));
+        let mut text = String::new();
+        for key in own.keys().chain(saved.keys().filter(|key| !own.contains_key(*key))) {
+            let from = if own.get(key) == before.get(key) { &saved } else { &own };
+            text.extend(from.get(key).into_iter().flatten().map(|line| format!("{line}\n")));
+        }
+        Settings::parse(&text)
     }
 
     pub fn add_recent(&mut self, path: &str) {
@@ -358,6 +405,16 @@ impl Settings {
         self.recent.insert(0, path.to_string());
         self.recent.truncate(MAX_RECENT);
     }
+}
+
+/// The lines of saved settings. Some keys have several.
+fn by_key(text: &str) -> BTreeMap<String, Vec<String>> {
+    let mut lines = BTreeMap::<String, Vec<String>>::new();
+    for line in text.lines() {
+        let key = line.split('=').next().unwrap_or_default();
+        lines.entry(key.to_string()).or_default().push(line.to_string());
+    }
+    lines
 }
 
 fn read_number(value: &str, least: i32, most: i32, target: &mut i32) {

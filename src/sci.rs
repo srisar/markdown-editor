@@ -1,5 +1,6 @@
 //! A thin wrapper around the Scintilla editing control.
 use std::cell::Cell;
+use std::ffi::{CStr, CString};
 use std::ops::Range;
 
 use mdcore::languages::Kind;
@@ -44,12 +45,17 @@ pub struct Notification {
     pub updated: i32,
 }
 
+/// One of several documents that Scintilla can show. It must go back to `Sci::release`.
+pub struct Text(isize);
+
 pub struct Sci {
     pub hwnd: HWND,
     function: DirectFunction,
     pointer: isize,
     /// What the text gets its colours for.
     pub kind: Cell<Kind>,
+    /// The colour of the line ends, if they are shown.
+    faint: Cell<isize>,
 }
 
 impl Sci {
@@ -63,7 +69,8 @@ impl Sci {
             )?;
             let ask = |message| SendMessageW(hwnd, message, Some(WPARAM(0)), Some(LPARAM(0))).0;
             let function = std::mem::transmute::<isize, DirectFunction>(ask(SCI_GETDIRECTFUNCTION));
-            let sci = Sci { hwnd, function, pointer: ask(SCI_GETDIRECTPOINTER), kind: Cell::new(Kind::Markdown) };
+            let pointer = ask(SCI_GETDIRECTPOINTER);
+            let sci = Sci { hwnd, function, pointer, kind: Cell::new(Kind::Markdown), faint: Cell::new(0) };
             sci.configure();
             Ok(sci)
         }
@@ -101,19 +108,25 @@ impl Sci {
         self.send(SCI_AUTOCSETSEPARATOR, '\n' as usize, 0);
         self.send(SCI_AUTOCSETMAXHEIGHT, 8, 0);
         self.send(SCI_SETWHITESPACESIZE, 2, 0);
-        for end in [c"\r\n", c"\n", c"\r"] {
-            // Which kind it is, is in the status bar.
-            self.send(SCI_SETREPRESENTATION, end.as_ptr() as usize, c"↵".as_ptr() as isize);
-            self.send(SCI_SETREPRESENTATIONAPPEARANCE, end.as_ptr() as usize, SC_REPRESENTATION_COLOUR as isize);
-        }
         self.configure_code();
+        self.configure_text();
         // The marks on what was found.
         let mark = INDICATOR_CONTAINER as usize;
-        self.send(SCI_SETINDICATORCURRENT, mark, 0);
         self.send(SCI_INDICSETSTYLE, mark, INDIC_STRAIGHTBOX as isize);
         self.send(SCI_INDICSETUNDER, mark, 1);
         self.send(SCI_INDICSETALPHA, mark, 255);
         self.send(SCI_INDICSETOUTLINEALPHA, mark, 255);
+    }
+
+    /// What Scintilla forgets when it shows another document.
+    fn configure_text(&self) {
+        self.send(SCI_SETINDICATORCURRENT, INDICATOR_CONTAINER as usize, 0);
+        for end in [c"\r\n", c"\n", c"\r"] {
+            // Which kind it is, is in the status bar.
+            self.send(SCI_SETREPRESENTATION, end.as_ptr() as usize, c"↵".as_ptr() as isize);
+            self.send(SCI_SETREPRESENTATIONAPPEARANCE, end.as_ptr() as usize, SC_REPRESENTATION_COLOUR as isize);
+            self.send(SCI_SETREPRESENTATIONCOLOUR, end.as_ptr() as usize, self.faint.get());
+        }
     }
 
     /// Room above and below each line, in pixels.
@@ -138,9 +151,8 @@ impl Sci {
         self.send(SCI_INDICSETFORE, INDICATOR_CONTAINER as usize, bgr(theme.mark));
         let opaque = |colour| bgr(colour) | 0xFF00_0000;
         self.send(SCI_SETELEMENTCOLOUR, SC_ELEMENT_WHITE_SPACE as usize, opaque(theme.faint));
-        for end in [c"\r\n", c"\n", c"\r"] {
-            self.send(SCI_SETREPRESENTATIONCOLOUR, end.as_ptr() as usize, opaque(theme.faint));
-        }
+        self.faint.set(opaque(theme.faint));
+        self.configure_text();
         for element in [
             SC_ELEMENT_SELECTION_BACK,
             SC_ELEMENT_SELECTION_ADDITIONAL_BACK,
@@ -194,6 +206,42 @@ impl Sci {
         let bytes = unsafe { std::slice::from_raw_parts(start, len) };
         // Pasted text could in principle be damaged, so this can't assume valid UTF-8.
         use_text(&String::from_utf8_lossy(bytes))
+    }
+
+    /// The document that is shown, which stays there until it is released.
+    pub fn text(&self) -> Text {
+        let text = self.send(SCI_GETDOCPOINTER, 0, 0);
+        self.send(SCI_ADDREFDOCUMENT, 0, text);
+        Text(text)
+    }
+
+    /// An empty document. What is folded in the one that is shown is lost, so another has to be shown right after.
+    pub fn new_text(&self) -> Text {
+        Text(self.send(SCI_CREATEDOCUMENT, 0, 0))
+    }
+
+    /// Shows a document. Its text, undo history and styles are as they were, but nothing is selected or folded.
+    pub fn show(&self, text: &Text) {
+        self.send(SCI_AUTOCCANCEL, 0, 0);
+        self.send(SCI_SETDOCPOINTER, 0, text.0);
+        self.configure_text();
+        self.send(SCI_SETSCROLLWIDTH, 1, 0);
+    }
+
+    /// Lets go of a document that isn't shown.
+    pub fn release(&self, text: Text) {
+        self.send(SCI_RELEASEDOCUMENT, 0, text.0);
+    }
+
+    /// What is selected, also in several places, to give to `select_again`.
+    pub fn selected(&self) -> CString {
+        let mut buffer = vec![0u8; self.send(SCI_GETSELECTIONSERIALIZED, 0, 0) as usize + 1];
+        self.send(SCI_GETSELECTIONSERIALIZED, 0, buffer.as_mut_ptr() as isize);
+        CString::from_vec_with_nul(buffer).unwrap_or_default()
+    }
+
+    pub fn select_again(&self, selected: &CStr) {
+        self.send(SCI_SETSELECTIONSERIALIZED, 0, selected.as_ptr() as isize);
     }
 
     /// Replaces the document and forgets the undo history.

@@ -42,6 +42,9 @@ fn settings_round_trip() {
         code_indent: 2,
         code_language: "c++".into(),
         recent: vec![r"C:\a=b\é.md".into(), "D:/x.md".into()],
+        reopen: true,
+        open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
+        front: 1,
     };
     assert_eq!(Settings::parse(&s.serialize()), s);
 }
@@ -97,4 +100,30 @@ fn recent_files_are_unique_ignoring_case_and_capped() {
 fn only_known_scripts_have_a_font() {
     let text = "font_for_tamil= Latha \nfont_for_klingon=X\nfont_for_thai=\nfont_for_tamil=Other\n";
     assert_eq!(Settings::parse(text).script_fonts, [("tamil".to_string(), "Latha".to_string())]);
+}
+
+#[test]
+fn without_reopening_no_open_files_are_kept() {
+    let s = Settings { open: vec!["D:/secret.md".into()], front: 1, ..Settings::default() };
+    assert!(!s.serialize().contains("secret"));
+    assert_eq!(Settings::parse("open=a.md\nreopen=0\n").open, Vec::<String>::new());
+}
+
+#[test]
+fn what_another_window_saved_stays() {
+    let before = Settings { theme: Theme::Light, split: 0.5, recent: vec!["a".into()], ..Settings::default() };
+    let theirs = Settings { theme: Theme::Dark, reopen: true, open: vec!["b".into()], ..before.clone() };
+    let own = Settings { split: 0.3, recent: vec!["c".into(), "a".into()], ..before.clone() };
+    let all = own.merged(&before, &theirs);
+    assert_eq!((all.theme, all.split, all.reopen), (Theme::Dark, 0.3, true));
+    assert_eq!((&all.recent, &all.open), (&own.recent, &theirs.open));
+    // What was turned off here doesn't come back.
+    let off = Settings { reopen: false, ..theirs.clone() };
+    assert!(!off.merged(&theirs, &theirs).reopen);
+    assert_eq!(own.merged(&before, &before), own);
+    // Both opened a file.
+    let theirs = Settings { recent: vec!["d".into(), "a".into()], ..before.clone() };
+    assert_eq!(own.merged(&before, &theirs).recent, ["c", "d", "a"]);
+    let cleared = Settings { recent: Vec::new(), ..before.clone() };
+    assert!(cleared.merged(&before, &theirs).recent.is_empty());
 }

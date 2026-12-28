@@ -14,6 +14,7 @@ mod gloss;
 mod go_to;
 mod icons;
 mod images;
+mod instance;
 mod link_box;
 mod menu;
 mod menu_bar;
@@ -25,7 +26,9 @@ mod script_fonts;
 mod settings_window;
 mod table_grid;
 mod theme;
+mod tip;
 mod toolbar;
+mod unsaved;
 mod updates;
 mod viewer;
 
