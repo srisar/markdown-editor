@@ -247,9 +247,7 @@ impl App {
                 }
                 if pressed.is_some() && pressed == self.tab_part_at(x, y) {
                     match pressed {
-                        Some(Part::Close(tab)) => {
-                            self.close_tab(tab);
-                        }
+                        Some(Part::Close(tab)) => self.close_tab(tab),
                         Some(Part::Add) => self.command(cmd::NEW),
                         Some(Part::List) => self.list_tabs(),
                         _ => {}
@@ -351,9 +349,7 @@ impl App {
         menu.item(cmd::TAB_COPY_PATH, "Copy path", path.is_some(), false);
         menu.item(cmd::TAB_FOLDER, "Show in folder", path.as_deref().is_some_and(Path::exists), false);
         match (self.show_menu_here(&mut menu, x, y), path) {
-            (Some(cmd::TAB_CLOSE), _) => {
-                self.close_tab(tab);
-            }
+            (Some(cmd::TAB_CLOSE), _) => self.close_tab(tab),
             (Some(cmd::TAB_CLOSE_OTHERS), _) => self.close_tabs(Some(tab)),
             (Some(cmd::TAB_CLOSE_ALL), _) => self.close_tabs(None),
             (Some(cmd::TAB_COPY_PATH), Some(path)) => clipboard::copy(self.hwnd, &path.to_string_lossy()),

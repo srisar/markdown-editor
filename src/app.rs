@@ -2054,9 +2054,7 @@ impl App {
             cmd::TAB_NEXT => self.go_to_neighbour(true),
             cmd::TAB_PREVIOUS => self.go_to_neighbour(false),
             cmd::TAB_CLOSE if self.shows_guide() => self.command(cmd::EXIT),
-            cmd::TAB_CLOSE => {
-                self.close_tab(self.tab.get());
-            }
+            cmd::TAB_CLOSE => self.close_tab(self.tab.get()),
             cmd::OPEN => self.open(),
             cmd::SAVE => {
                 self.save();
@@ -2326,6 +2324,8 @@ impl App {
                     return None;
                 }
             }
+            // Not during another question. When that is closed, this window becomes active, and this comes again.
+            WM_CHECK_FILE if !unsafe { IsWindowEnabled(self.hwnd) }.as_bool() => {}
             WM_CHECK_FILE => self.check_file(),
             WM_NOTIFY => unsafe {
                 if (*(lparam.0 as *const NMHDR)).hwndFrom == self.sci.hwnd {
@@ -2549,15 +2549,11 @@ fn save_text_on_crash() {
     std::panic::set_hook(Box::new(|info| {
         let Some(app) = app() else { return };
         let mut message = format!("{NAME} has to close because of an error.\n\n{info}");
-        if app.modified()
-            && let Some(folder) = &app.config
-        {
-            let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs());
-            let file = folder.join(format!("recovered-{seconds}.md"));
+        if let Some(folder) = &app.config {
             let _ = std::fs::create_dir_all(folder);
-            let saved = app.sci.with_text(|text| std::fs::write(&file, text));
-            if saved.is_ok() {
-                message += &format!("\n\nYour text was saved to\n{}", file.display());
+            let files: Vec<_> = app.rescue(folder).iter().map(|file| file.display().to_string()).collect();
+            if !files.is_empty() {
+                message += &format!("\n\nText that wasn't saved is now in\n{}", files.join("\n"));
             }
         }
         app.ask(&message, MB_ICONERROR);

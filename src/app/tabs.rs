@@ -4,6 +4,7 @@ use std::ffi::CString;
 use mdcore::tabs;
 
 use super::*;
+use crate::unsaved::{self, Answer};
 use crate::viewer::Shown as Preview;
 
 pub(super) struct Tab {
@@ -217,28 +218,28 @@ impl App {
 
     /// Closes all tabs, or all but one.
     pub(super) fn close_tabs(&self, keep: Option<usize>) {
-        let count = self.tabs.borrow().len();
-        // From the end, so that the others keep their places.
-        let all_closed = (0..count).rev().filter(|tab| Some(*tab) != keep).all(|tab| self.close_tab(tab));
-        if keep.is_some() && all_closed {
-            self.go_to_tab(0);
+        let others: Vec<_> = (0..self.tabs.borrow().len()).filter(|tab| Some(*tab) != keep).collect();
+        if self.may_discard_tabs(&others) {
+            // From the end, so that the others keep their places.
+            for tab in others.into_iter().rev() {
+                self.remove_tab(tab);
+            }
         }
     }
 
-    /// Closes a tab. After the last one there is an empty document. Returns false if the user wants to keep what isn't
-    /// saved.
-    pub(super) fn close_tab(&self, tab: usize) -> bool {
-        if self.is_tab_modified(tab) {
-            self.go_to_tab(tab);
-            if !self.may_discard() {
-                return false;
-            }
+    /// Closes a tab, unless the user wants to keep what isn't saved. After the last one there is an empty document.
+    pub(super) fn close_tab(&self, tab: usize) {
+        if self.may_discard_tabs(&[tab]) {
+            self.remove_tab(tab);
         }
+    }
+
+    fn remove_tab(&self, tab: usize) {
         let count = self.tabs.borrow().len();
         let Some(next) = tabs::after_closing(self.tab.get(), tab, count) else {
             self.show_text("", Encoding::Utf8, None);
             self.focus_document();
-            return true;
+            return;
         };
         let is_shown = tab == self.tab.get();
         if is_shown {
@@ -251,7 +252,6 @@ impl App {
         }
         self.sci.release(closed.text);
         self.tabs_changed();
-        true
     }
 
     pub(super) fn is_tab_modified(&self, tab: usize) -> bool {
@@ -259,12 +259,77 @@ impl App {
         tabs[tab].away.as_ref().map_or_else(|| self.modified(), |away| away.is_modified)
     }
 
-    /// Offers to save what isn't saved, in all tabs. Returns false if the user wants to stay.
+    /// Offers to save what isn't saved in any tab. Returns false if the user wants to stay.
     pub(super) fn may_discard_all(&self) -> bool {
-        let count = self.tabs.borrow().len();
-        (0..count).filter(|tab| self.is_tab_modified(*tab)).all(|tab| {
-            self.go_to_tab(tab);
-            self.may_discard()
-        })
+        let all: Vec<_> = (0..self.tabs.borrow().len()).collect();
+        self.may_discard_tabs(&all)
+    }
+
+    /// The same for some of the tabs. Asks only once.
+    fn may_discard_tabs(&self, tabs: &[usize]) -> bool {
+        let unsaved: Vec<_> = tabs.iter().copied().filter(|tab| self.is_tab_modified(*tab)).collect();
+        match unsaved[..] {
+            [] => return true,
+            [tab] => {
+                self.go_to_tab(tab);
+                return self.may_discard();
+            }
+            _ => {}
+        }
+        let mut names = self.tab_names();
+        let names: Vec<_> = unsaved.iter().map(|tab| std::mem::take(&mut names[*tab])).collect();
+        match unsaved::ask(self.hwnd, self.menu_look(), &names) {
+            Ok(Answer::Save) => unsaved.iter().all(|tab| {
+                self.go_to_tab(*tab);
+                self.save()
+            }),
+            Ok(Answer::Discard) => true,
+            // If it can't even be asked, nothing gets lost.
+            Ok(Answer::Cancel) | Err(_) => false,
+        }
+    }
+
+    // ---- When the program fails
+
+    /// Writes the text of every document that isn't saved to its own file in `folder`, the one in use first. Returns
+    /// the files.
+    pub(super) fn rescue(&self, folder: &Path) -> Vec<PathBuf> {
+        let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs());
+        let mut files = Vec::new();
+        let mut write = |path: Option<&Path>| {
+            let file = folder.join(rescued_name(seconds, files.len() + 1, path));
+            if self.sci.with_text(|text| std::fs::write(&file, text)).is_ok() {
+                files.push(file);
+            }
+        };
+        if self.modified() {
+            // It may have failed right where this is used.
+            write(self.path.try_borrow().ok().and_then(|path| path.clone()).as_deref());
+        }
+        let Ok(tabs) = self.tabs.try_borrow() else { return files };
+        for tab in tabs.iter() {
+            if let Some(away) = tab.away.as_ref().filter(|away| away.is_modified) {
+                self.sci.show(&tab.text);
+                write(away.path.as_deref());
+            }
+        }
+        files
+    }
+}
+
+/// The name of the file for the text of a document, after the program failed.
+fn rescued_name(seconds: u64, number: usize, path: Option<&Path>) -> String {
+    let name = path.and_then(Path::file_name).map_or("Untitled.md".into(), |name| name.to_string_lossy());
+    format!("recovered-{seconds}-{number}-{name}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rescued_files_say_what_they_were() {
+        assert_eq!(rescued_name(17, 1, Some(Path::new("C:\\notes\\plan.md"))), "recovered-17-1-plan.md");
+        assert_eq!(rescued_name(17, 2, None), "recovered-17-2-Untitled.md");
     }
 }
