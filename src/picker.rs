@@ -20,6 +20,7 @@ use crate::canvas::{Canvas, Round};
 use crate::gloss::{Behind, EDGE, Gloss};
 use crate::icons;
 use crate::menu::{self, Look, round};
+use crate::scroll_bar;
 use crate::theme::bgr;
 use crate::viewer::colour;
 
@@ -33,8 +34,6 @@ const PAD: i32 = 12;
 const GLOSSY_SEARCH: i32 = 44;
 const AROUND: i32 = 7;
 /// The thin bar for scrolling: the room for it, how wide it is, and its least height.
-const BAR: i32 = 12;
-const THUMB: i32 = 5;
 const LEAST: i32 = 24;
 const SAMPLE: f32 = 16.0;
 
@@ -361,7 +360,7 @@ impl Picker<'_> {
     fn bar(&self) -> RECT {
         let (client, look) = (self.client(), self.look);
         RECT {
-            left: client.right - 1 - look.scale(BAR),
+            left: client.right - 1 - look.scale(scroll_bar::ROOM),
             top: header(look, self.names) + edge(look),
             right: client.right - 1,
             bottom: client.bottom - 1 - edge(look),
@@ -524,9 +523,9 @@ impl Picker<'_> {
         let bar = self.bar();
         if let Some((at, long)) = self.scroll().thumb(bar.bottom - bar.top, look.scale(LEAST)) {
             let is_hot = self.is_hot.get() || self.drag.get().is_some();
-            let (wide, end) = (look.scale(THUMB), bar.right - look.scale(EDGE) + 1);
-            let area = RECT { left: end - wide, top: bar.top + at, right: end, bottom: bar.top + at + long };
-            canvas.shape(area, Round::all(wide / 2), &[if is_hot { theme.text } else { theme.muted }], 170);
+            let (wide, end) = (look.scale(scroll_bar::THUMB), bar.right - look.scale(EDGE) + 1);
+            let room = RECT { left: end - wide, right: end, ..bar };
+            scroll_bar::draw(&mut canvas, room, (at, long), wide, is_hot, theme);
         }
         canvas
     }

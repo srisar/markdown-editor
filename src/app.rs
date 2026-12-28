@@ -29,7 +29,7 @@ use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreci
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, GetProcessTimes};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, SetWindowTheme, WM_MOUSELEAVE,
+    DRAWITEMSTRUCT, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -61,6 +61,7 @@ use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
 use crate::sci::*;
 use crate::script_fonts::{self, ScriptFonts};
+use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED};
 use crate::settings_window;
 use crate::table_grid;
 use crate::theme::{self, LIGHT, Theme, bgr};
@@ -130,6 +131,8 @@ pub struct App {
     sci: Sci,
     viewer: Rc<Viewer>,
     map: minimap::Minimap,
+    /// The scroll bars at the side of the editor and below it.
+    bars: [ScrollBar; 2],
     settings: RefCell<Settings>,
     /// What they were when they were read or saved, to notice what was changed in this window.
     saved: RefCell<Settings>,
@@ -292,9 +295,13 @@ pub fn run() -> Result<()> {
             word: false,
             found: false,
         };
+        let sci = Sci::new(hwnd, instance)?;
+        scroll_bar::hide_windows_bars(sci.hwnd);
+        let bar = |is_across| ScrollBar::new(hwnd, sci.hwnd, hwnd, is_across);
         let app = Rc::new(App {
             hwnd,
-            sci: Sci::new(hwnd, instance)?,
+            bars: [bar(false)?, bar(true)?],
+            sci,
             viewer: Viewer::new(hwnd, instance, dwrite, viewer_fonts(&settings, mono), code_look(&settings))?,
             map: minimap::Minimap::new(hwnd, instance)?,
             config,
@@ -495,11 +502,14 @@ impl App {
                 (Some((0, divider)), Some((right, (client.right - right).max(0))))
             }
         };
-        let place = |window: HWND, area: Option<(i32, i32)>, above: i32| unsafe {
+        // Without wrapping, there is room for a bar below, even while all lines are short.
+        let bar = self.scale(scroll_bar::ROOM);
+        let below = if self.settings.borrow().wrap { 0 } else { bar };
+        let place = |window: HWND, area: Option<(i32, i32)>, above: i32, below: i32| unsafe {
             let _ = match area {
                 Some((x, width)) => {
                     SetWindowPos(
-                        window, None, x, top + above, width, (height - above).max(0),
+                        window, None, x, top + above, width, (height - above - below).max(0),
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     )
                 }
@@ -509,19 +519,30 @@ impl App {
                 ),
             };
         };
+        let above = self.scale(ABOVE_TEXT);
+        let place_bar = |bar: &ScrollBar, area: Option<(i32, i32)>, above: i32| {
+            let (top, bottom) = (top + above, top + height);
+            bar.place(area.map(|(x, width)| RECT { left: x, top, right: x + width, bottom }));
+        };
         let map = editor.map_or(0, |(_, width)| self.give_map_room(width));
-        let [text, map] = match editor {
+        // The map has its own bar.
+        let side = if map > 0 { map } else { bar };
+        let [text, beside] = match editor {
             Some((x, width)) => {
-                let is_left = self.settings.borrow().minimap_side == Side::Left;
-                let (text, picture) = if is_left { (x + map, x) } else { (x, x + width - map) };
-                [Some((text, width - map)), Some((picture, map)).filter(|_| map > 0)]
+                let is_left = map > 0 && self.settings.borrow().minimap_side == Side::Left;
+                let (text, beside) = if is_left { (x + side, x) } else { (x, x + width - side) };
+                [Some((text, (width - side).max(0))), Some((beside, side))]
             }
             None => [None, None],
         };
-        place(self.sci.hwnd, text, self.scale(ABOVE_TEXT));
-        place(self.map.hwnd, map, self.scale(ABOVE_TEXT));
+        place(self.sci.hwnd, text, above, below);
+        place(self.map.hwnd, beside.filter(|_| map > 0), above, 0);
+        place_bar(&self.bars[0], beside.filter(|_| map == 0), above);
+        place_bar(&self.bars[1], text.filter(|_| below > 0), (height - below).max(0));
         // Until there is something to show, the window's own background looks calmer.
-        place(self.viewer.hwnd, preview.filter(|_| self.viewer_ready.get()), 0);
+        let preview = preview.filter(|_| self.viewer_ready.get());
+        place(self.viewer.hwnd, preview.map(|(x, width)| (x, (width - bar).max(0))), 0, 0);
+        place_bar(&self.viewer.bar, preview.map(|(x, width)| (x + width - bar, bar)), 0);
         self.arrange_find();
         self.redraw();
     }
@@ -560,11 +581,10 @@ impl App {
             let _ = DwmSetWindowAttribute(
                 self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const value).cast(), size_of_val(&value) as u32,
             );
-            let name = if dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
-            for window in [self.sci.hwnd, self.viewer.hwnd] {
-                let _ = SetWindowTheme(window, name, None);
-            }
             set_menu_theme(dark);
+        }
+        for bar in &self.bars {
+            bar.set_look(theme, theme.editor);
         }
         self.toolbar.set_look(&self.menu_look());
         self.tab_bar.set_look(&self.menu_look());
@@ -708,7 +728,7 @@ impl App {
         self.update_status();
         let places = |settings: &Settings| {
             let map = (settings.minimap, settings.minimap_width, settings.minimap_bar, settings.minimap_side);
-            (settings.toolbar, settings.toolbar_style, map)
+            (settings.toolbar, settings.toolbar_style, settings.wrap, map)
         };
         if places(&before) != places(settings) {
             self.arrange();
@@ -2197,6 +2217,9 @@ impl App {
                     }
                 }
                 self.apply_editor_options();
+                if command == cmd::WRAP {
+                    self.arrange();
+                }
                 self.update_status();
             }
             cmd::MINIMAP => {
@@ -2531,6 +2554,7 @@ impl App {
                 return None;
             }
             WM_PARSED => self.parsed(*unsafe { Box::from_raw(lparam.0 as *mut Parsed) }),
+            WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_VIEWER_SCROLLED => {
                 if self.view() == View::Split {
                     self.sync_editor();

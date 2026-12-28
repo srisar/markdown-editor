@@ -44,6 +44,7 @@ use editing::{BLINK, Editing};
 use crate::icons;
 use crate::images::{self, Pixels, decode};
 use crate::script_fonts::ScriptFonts;
+use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED};
 use crate::theme::{LIGHT, PAPER, Theme};
 
 /// Sent to the owner after the user scrolls the preview.
@@ -80,6 +81,8 @@ type BoxedImage = (String, PathBuf, Option<Pixels>);
 
 pub struct Viewer {
     pub hwnd: HWND,
+    /// Beside the window, not in it.
+    pub bar: ScrollBar,
     owner: HWND,
     state: RefCell<State>,
     /// Set once a document has been drawn, for measuring start-up.
@@ -1538,6 +1541,7 @@ impl Viewer {
                 WINDOW_EX_STYLE(0), w!("MarkdownViewer"), w!(""), style, 0, 0, 0, 0,
                 Some(owner), None, Some(instance), None,
             )?;
+            scroll_bar::hide_windows_bars(hwnd);
             let icons = icons::collection(&dwrite).ok();
             let state = State {
                 hwnd,
@@ -1577,6 +1581,7 @@ impl Viewer {
             };
             let viewer = Rc::new(Viewer {
                 hwnd,
+                bar: ScrollBar::new(owner, hwnd, hwnd, false)?,
                 owner,
                 state: RefCell::new(state),
                 painted: std::cell::Cell::new(false),
@@ -1590,10 +1595,11 @@ impl Viewer {
     /// Runs `change`, then brings the scroll bar and the picture up to date.
     /// The borrow ends first because `SetScrollInfo` can call back into this window.
     fn update<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
-        let (result, (position, total), height) = {
+        let (result, (position, total), height, theme, has_desk) = {
             let mut state = self.state.borrow_mut();
             let result = change(&mut state);
-            (result, state.position(), state.height)
+            let has_desk = page_edges(state.width, state.column_x(), state.column()).is_some();
+            (result, state.position(), state.height, state.gfx.theme, has_desk)
         };
         let info = SCROLLINFO {
             cbSize: size_of::<SCROLLINFO>() as u32,
@@ -1604,9 +1610,12 @@ impl Viewer {
             ..Default::default()
         };
         unsafe {
-            SetScrollInfo(self.hwnd, SB_VERT, &info, true);
+            // Windows doesn't draw it, but still tells others about it.
+            SetScrollInfo(self.hwnd, SB_VERT, &info, false);
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
+        self.bar.set_look(theme, if has_desk { theme.desk } else { theme.page });
+        self.bar.follow(scroll_bar::place_of(self.hwnd, SB_VERT));
         result
     }
 
@@ -1903,6 +1912,10 @@ impl Viewer {
                     }
                     _ => {}
                 }
+            }
+            WM_BAR_MOVED => {
+                self.update(|state| state.jump(wparam.0 as f32));
+                self.scrolled();
             }
             WM_MOUSEWHEEL => {
                 let notches = (wparam.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32;

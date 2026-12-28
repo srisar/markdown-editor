@@ -1,6 +1,7 @@
 //! Dialog windows in the program's own font and colours, and the controls inside them.
 use std::cell::{Cell, RefCell};
 
+use mdcore::minimap::Scroll;
 use mdcore::settings::Accent;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -18,6 +19,7 @@ use crate::gloss::{self, Flat, Gloss};
 use crate::icons;
 use crate::menu::{self, Look};
 use crate::picker::{self, List, Picked};
+use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED};
 use crate::theme::{Theme, bgr};
 
 /// Height of a text field, list or button at 96 dots per inch.
@@ -77,8 +79,8 @@ pub struct Dialog {
     searched: RefCell<Vec<(i32, &'static str)>>,
     /// Whether a list is open.
     is_open: Cell<bool>,
-    /// Tables.
-    scrolled: RefCell<Vec<HWND>>,
+    /// Each has its place, with room for the bar that scrolls it.
+    tables: RefCell<Vec<(HWND, RECT, ScrollBar)>>,
     /// Text fields, with the frames drawn around them.
     fields: RefCell<Vec<(HWND, RECT)>>,
     /// The control that had the keyboard when another window was last active.
@@ -126,7 +128,7 @@ impl Dialog {
                 background: Cell::default(),
                 searched: RefCell::default(),
                 is_open: Cell::new(false),
-                scrolled: RefCell::default(),
+                tables: RefCell::default(),
                 bold: bold(look.text),
                 look,
                 owner,
@@ -151,23 +153,38 @@ impl Dialog {
             let brush = CreateSolidBrush(COLORREF(bgr(theme.editor) as u32));
             let _ = DeleteObject(self.background.replace(brush).into());
         }
-        for window in self.scrolled.borrow().iter() {
-            self.theme_scroll_bar(*window);
+        for (_, _, bar) in self.tables.borrow().iter() {
+            bar.set_look(theme, theme.editor);
         }
         self.redraw();
     }
 
-    fn theme_scroll_bar(&self, window: HWND) {
-        let name = if self.look.theme().dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
+    /// Shows how far a table is scrolled.
+    fn follow_table(&self, table: HWND) -> Scroll {
+        let ask = |message| unsafe { SendMessageW(table, message, None, None) }.0.max(0) as usize;
+        let mut client = RECT::default();
         unsafe {
-            let _ = SetWindowTheme(window, name, None);
+            let _ = GetClientRect(table, &mut client);
         }
+        let page = client.bottom as usize / ask(LB_GETITEMHEIGHT).max(1);
+        let scroll = Scroll { lines: ask(LB_GETCOUNT), first: ask(LB_GETTOPINDEX), page, rows: 0 };
+        if let Some((_, _, bar)) = self.tables.borrow().iter().find(|(window, ..)| *window == table) {
+            bar.follow(scroll);
+        }
+        scroll
     }
 
-    /// For a window that can have a scroll bar, which Windows draws.
-    fn add_scrolled(&self, window: HWND) {
-        self.theme_scroll_bar(window);
-        self.scrolled.borrow_mut().push(window);
+    /// Gives a table a bar beside its rows if there are too many of them.
+    fn arrange_table(&self, table: HWND, is_shown: bool) {
+        let has_bar = self.follow_table(table).moves();
+        let tables = self.tables.borrow();
+        let Some((_, area, bar)) = tables.iter().find(|(window, ..)| *window == table) else { return };
+        let edge = area.right - if has_bar { self.look.scale(scroll_bar::ROOM) } else { 0 };
+        unsafe {
+            let (width, height) = (edge - area.left, area.bottom - area.top);
+            let _ = SetWindowPos(table, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        bar.place((has_bar && is_shown).then_some(RECT { left: edge, ..*area }));
     }
 
     /// Shows the dialog and waits until it is closed.
@@ -245,8 +262,12 @@ impl Dialog {
     pub fn table(&self, id: i32, empty: &str, [left, top, width, height]: [i32; 4], row: i32) -> Result<HWND> {
         let look = LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT;
         let style = (WS_TABSTOP.0 | WS_VSCROLL.0) as i32 | look;
-        let table = self.child(w!("LISTBOX"), empty, style, id, self.area(left, top, width, height))?;
-        self.add_scrolled(table);
+        let area = self.area(left, top, width, height);
+        let table = self.child(w!("LISTBOX"), empty, style, id, area)?;
+        scroll_bar::hide_windows_bars(table);
+        let bar = ScrollBar::new(self.window, table, table, false)?;
+        bar.set_look(self.look.theme(), self.look.theme().editor);
+        self.tables.borrow_mut().push((table, area, bar));
         unsafe {
             SendMessageW(table, LB_SETITEMHEIGHT, None, Some(LPARAM(self.look.scale(row) as isize)));
             let _ = SetWindowSubclass(table, Some(table_procedure), 1, 0);
@@ -268,6 +289,7 @@ impl Dialog {
         }
         ask(LB_SETCURSEL, chosen.unwrap_or(usize::MAX), 0);
         ask(WM_SETREDRAW, 1, 0);
+        self.arrange_table(table, unsafe { GetWindowLongPtrW(table, GWL_STYLE) } as u32 & WS_VISIBLE.0 != 0);
         unsafe {
             let _ = InvalidateRect(Some(table), None, false);
         }
@@ -809,6 +831,15 @@ extern "system" fn table_procedure(
                 dialog.fill(dc, area, dialog.look.theme().editor);
                 dialog.write(dc, &Dialog::text_of(table), area, dialog.look.text, dialog.look.theme().muted, DT_CENTER);
                 let _ = EndPaint(table, &paint);
+                return LRESULT(0);
+            }
+            // However it was scrolled, it has to be painted.
+            WM_PAINT => {
+                dialog.follow_table(table);
+            }
+            WM_SHOWWINDOW => dialog.arrange_table(table, wparam.0 != 0),
+            WM_BAR_MOVED => {
+                SendMessageW(table, LB_SETTOPINDEX, Some(wparam), None);
                 return LRESULT(0);
             }
             _ => {}

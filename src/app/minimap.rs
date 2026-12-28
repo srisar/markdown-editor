@@ -6,11 +6,8 @@ use mdcore::settings::{MapBackground, MapColour, Side};
 
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
+use crate::scroll_bar::{self, LEAST};
 
-/// How wide the thin bar beside the picture is.
-const BAR: i32 = 12;
-/// The thin bar is at least this long.
-const LEAST: i32 = 28;
 /// How much has to be left for the editor.
 const ROOM: i32 = 330;
 /// Colouring this many bytes takes too long to do it at once, as after a jump to the end.
@@ -88,7 +85,7 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 }
 
 impl App {
-    /// How wide the map is beside an editor of this width, or 0 without one. Also shows the usual scroll bar then.
+    /// How wide the map is beside an editor of this width, or 0 without one.
     pub(super) fn give_map_room(&self, width: i32) -> i32 {
         let (is_on, picture) = {
             let settings = self.settings.borrow();
@@ -97,15 +94,13 @@ impl App {
         // Beside a preview there is no room, and it already shows the text.
         let map = self.scale(picture) + self.map_bar();
         let has_map = is_on && self.view() == View::Editor && width >= map + self.scale(ROOM);
-        if self.map.is_shown.replace(has_map) != has_map {
-            self.sci.send(SCI_SETVSCROLLBAR, !has_map as usize, 0);
-        }
+        self.map.is_shown.set(has_map);
         if has_map { map } else { 0 }
     }
 
     /// How wide the thin bar is, or 0 without it.
     fn map_bar(&self) -> i32 {
-        if self.settings.borrow().minimap_bar { self.scale(BAR) } else { 0 }
+        if self.settings.borrow().minimap_bar { self.scale(scroll_bar::ROOM) } else { 0 }
     }
 
     /// Where the picture and the thin bar are, from left to right. The bar is at the edge of the window.
@@ -180,6 +175,8 @@ impl App {
 
     /// After the editor was painted, which can be for no reason but the blinking caret.
     pub(super) fn follow_editor(&self) {
+        self.bars[0].follow(self.map_scroll());
+        self.bars[1].follow(self.across());
         if !self.map.is_shown.get() {
             return;
         }
@@ -191,6 +188,21 @@ impl App {
         if !is_same {
             self.map.redraw();
         }
+    }
+
+    /// How far the editor is scrolled to the side.
+    fn across(&self) -> Scroll {
+        // It has noted the width of a longer line, but tells Windows a little later.
+        let known = scroll_bar::place_of(self.sci.hwnd, SB_HORZ);
+        let widest = self.sci.send(SCI_GETSCROLLWIDTH, 0, 0).max(0) as usize + 1;
+        let first = self.sci.send(SCI_GETXOFFSET, 0, 0).max(0) as usize;
+        Scroll { lines: known.lines.max(widest), first, ..known }
+    }
+
+    /// The thin bar at the side or below the editor was moved.
+    pub(super) fn bar_moved(&self, first: usize, bar: LPARAM) {
+        let message = if self.bars[1].sent(bar) { SCI_SETXOFFSET } else { SCI_SETFIRSTVISIBLELINE };
+        self.sci.send(message, first, 0);
     }
 
     fn map_scroll(&self) -> Scroll {
@@ -332,9 +344,8 @@ impl App {
             canvas.shape(area, Round::all(0), &[theme.text], if is_hot { 48 } else { 28 });
         }
         if let Some((at, long)) = scroll.thumb(height, self.scale(LEAST)).filter(|_| !bar.is_empty()) {
-            let side = self.scale(3);
-            let area = RECT { left: bar.start + side, top: at, right: bar.end - side, bottom: at + long };
-            canvas.shape(area, Round::all(self.scale(3)), &[theme.faint], if is_hot { 230 } else { 140 });
+            let room = RECT { left: bar.start, top: 0, right: bar.end, bottom: height };
+            scroll_bar::draw(&mut canvas, room, (at, long), self.scale(scroll_bar::THUMB), is_hot, theme);
         }
         unsafe {
             let mut paint = PAINTSTRUCT::default();
