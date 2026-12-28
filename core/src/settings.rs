@@ -148,6 +148,11 @@ pub struct Settings {
     pub code_language: String,
     /// Most recent first.
     pub recent: Vec<String>,
+    /// Open the files again that were open the last time.
+    pub reopen: bool,
+    /// These files, in their order, and which of them was in front.
+    pub open: Vec<String>,
+    pub front: usize,
 }
 
 pub const MAX_RECENT: usize = 10;
@@ -191,6 +196,9 @@ impl Default for Settings {
             code_indent: 0,
             code_language: String::new(),
             recent: Vec::new(),
+            reopen: false,
+            open: Vec::new(),
+            front: 0,
         }
     }
 }
@@ -271,9 +279,15 @@ impl Settings {
                     let window = <[i32; 4]>::try_from(numbers).ok();
                     s.window = window.filter(|[_, _, width, height]| *width >= 200 && *height >= 150);
                 }
+                ("reopen", _) => read_bool(value, &mut s.reopen),
+                ("open", _) => s.open.push(value.to_string()),
+                ("front", _) => s.front = value.parse().unwrap_or(0),
                 ("recent", _) if s.recent.len() < MAX_RECENT => s.recent.push(value.to_string()),
                 _ => {}
             }
+        }
+        if !s.reopen {
+            (s.open, s.front) = (Vec::new(), 0);
         }
         s
     }
@@ -349,6 +363,13 @@ impl Settings {
         }
         for path in &self.recent {
             out += &format!("recent={path}\n");
+        }
+        // Without this, nobody expects their names to be kept.
+        if self.reopen {
+            for path in &self.open {
+                out += &format!("open={path}\n");
+            }
+            out += &format!("reopen=1\nfront={}\n", self.front);
         }
         out
     }

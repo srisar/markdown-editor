@@ -98,7 +98,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 17] = [
+const CHECKS: [(&str, Get<bool>); 18] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -116,14 +116,17 @@ const CHECKS: [(&str, Get<bool>); 17] = [
     ("Show the row for formatting", |settings| &mut settings.toolbar),
     ("Show the minimap", |settings| &mut settings.minimap),
     ("Show a scroll bar beside the minimap", |settings| &mut settings.minimap_bar),
+    ("Open the files from last time", |settings| &mut settings.reopen),
 ];
-/// Which of them are on the pages for the editor, markdown and code. The last ones are for the toolbar and the minimap.
+/// Which of them are on the pages for the editor, markdown and code. The last ones are for the toolbar, the minimap
+/// and files.
 const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
 const COLOURED: usize = 13;
 const FORMATTING: usize = 14;
 const MAP: usize = 15;
+const REOPEN: usize = 17;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -335,6 +338,8 @@ pub fn show(
     map.lines(&dialog, ["It is there for code and plain text, and for markdown", "while the preview is hidden."])?;
 
     let (mut files, mut openers) = (Page::new(), Vec::new());
+    files.section(&dialog, icons::HISTORY, "When Stryk starts")?;
+    files.checks(&dialog, REOPEN..REOPEN + 1, &mut settings)?;
     files.section(&dialog, icons::WINDOW, "Programs that open your files")?;
     for ending in default_app::ENDINGS {
         let top = files.row(&dialog, &format!("{ending} files"))?;

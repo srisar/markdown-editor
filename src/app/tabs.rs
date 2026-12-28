@@ -9,8 +9,15 @@ use crate::viewer::Shown as Preview;
 
 pub(super) struct Tab {
     text: Text,
-    /// `None` for the tab in use.
-    away: Option<Away>,
+    state: State,
+}
+
+enum State {
+    /// The tab in use. `App` has the rest.
+    InUse,
+    Away(Box<Away>),
+    /// A file from last time that wasn't looked at yet, and so wasn't read.
+    Unread(PathBuf),
 }
 
 /// A document while another one is in use.
@@ -36,7 +43,7 @@ struct Away {
 
 impl Tab {
     pub fn new(text: Text) -> Tab {
-        Tab { text, away: None }
+        Tab { text, state: State::InUse }
     }
 }
 
@@ -46,7 +53,9 @@ impl App {
     /// Shows a file in a new tab, or in the one that has it.
     pub(super) fn open_file(&self, path: &Path) {
         if let Some(tab) = self.tab_of(path) {
-            self.go_to_tab(tab);
+            if !self.go_to_tab(tab) {
+                return;
+            }
         } else {
             let Some((content, encoding)) = self.read(path) else { return };
             if !self.is_untouched() {
@@ -90,13 +99,8 @@ impl App {
 
     /// The tab that has a file.
     pub(super) fn tab_of(&self, path: &Path) -> Option<usize> {
-        let is_it = |other: Option<&Path>| other.is_some_and(|other| files::is_same(other, path));
-        let own = self.path.borrow();
-        let tabs = self.tabs.borrow();
-        tabs.iter().position(|tab| match &tab.away {
-            Some(away) => is_it(away.path.as_deref()),
-            None => is_it(own.as_deref()),
-        })
+        let count = self.tabs.borrow().len();
+        (0..count).find(|tab| self.path_of(*tab).is_some_and(|other| files::is_same(&other, path)))
     }
 
     /// Starts a document beside the one in use. `show_text` has to come next.
@@ -105,17 +109,21 @@ impl App {
             return;
         }
         self.put_away();
-        let text = self.sci.new_text();
-        self.sci.show(&text);
         let tab = self.tab.get() + 1;
-        self.tabs.borrow_mut().insert(tab, Tab::new(text));
+        self.tabs.borrow_mut().insert(tab, Tab::new(self.sci.new_text()));
         self.tab.set(tab);
+        self.show_new();
+        self.tabs_changed();
+    }
+
+    /// Shows the text of the tab in use, which was never shown before.
+    fn show_new(&self) {
+        self.sci.show(&self.tabs.borrow()[self.tab.get()].text);
         *self.path.borrow_mut() = None;
         self.words.set(0);
         // It has no colours yet, not even for the kind that was there before.
         self.sci.set_kind(self.kind(), self.theme.get());
         self.sci.send(SCI_SETTABWIDTH, self.settings.borrow().indent as usize, 0);
-        self.tabs_changed();
     }
 
     /// The names on the tabs.
@@ -126,8 +134,11 @@ impl App {
     }
 
     pub(super) fn path_of(&self, tab: usize) -> Option<PathBuf> {
-        let tabs = self.tabs.borrow();
-        tabs[tab].away.as_ref().map_or_else(|| self.path.borrow().clone(), |away| away.path.clone())
+        match &self.tabs.borrow()[tab].state {
+            State::InUse => self.path.borrow().clone(),
+            State::Away(away) => away.path.clone(),
+            State::Unread(path) => Some(path.clone()),
+        }
     }
 
     pub(super) fn move_tab(&self, from: usize, to: usize) {
@@ -144,12 +155,35 @@ impl App {
         self.go_to_tab(tabs::neighbour(self.tab.get(), count, forward));
     }
 
-    pub(super) fn go_to_tab(&self, tab: usize) {
-        if tab != self.tab.get() {
+    /// Returns false if that isn't possible: a file from last time may be gone.
+    pub(super) fn go_to_tab(&self, tab: usize) -> bool {
+        let unread = match &self.tabs.borrow()[tab].state {
+            State::InUse => return true,
+            State::Away(_) => None,
+            State::Unread(path) => Some(path.clone()),
+        };
+        let Some(path) = unread else {
             self.put_away();
             self.tab.set(tab);
             self.take_out();
+            return true;
+        };
+        if !path.exists() {
+            self.drop_tab(tab);
+            self.notify(&format!("{} isn't there any more", path.display()));
+            return false;
         }
+        let Some((content, encoding)) = self.read(&path) else { return false };
+        self.put_away();
+        self.tab.set(tab);
+        self.tabs.borrow_mut()[tab].state = State::InUse;
+        self.show_new();
+        self.show_text(&content, encoding, Some(&path));
+        self.tabs_changed();
+        if self.find.focused().is_none() {
+            self.focus_document();
+        }
+        true
     }
 
     /// Keeps the state of the document in its tab.
@@ -174,7 +208,7 @@ impl App {
             parsed: is_parsed.then(|| self.syntax()),
             in_preview,
         };
-        self.tabs.borrow_mut()[self.tab.get()].away = Some(away);
+        self.tabs.borrow_mut()[self.tab.get()].state = State::Away(Box::new(away));
         // What is still being parsed belongs to this document.
         self.number.set(self.number.get() + 1);
         self.parsing.set(false);
@@ -188,9 +222,9 @@ impl App {
             let mut tabs = self.tabs.borrow_mut();
             let tab = &mut tabs[self.tab.get()];
             self.sci.show(&tab.text);
-            tab.away.take()
+            std::mem::replace(&mut tab.state, State::InUse)
         };
-        let Some(away) = away else { return };
+        let State::Away(away) = away else { return };
         *self.path.borrow_mut() = away.path;
         self.encoding.set(away.encoding);
         self.saved_encoding.set(away.saved_encoding);
@@ -256,29 +290,41 @@ impl App {
         }
     }
 
-    fn remove_tab(&self, tab: usize) {
-        let count = self.tabs.borrow().len();
-        let Some(next) = tabs::after_closing(self.tab.get(), tab, count) else {
-            self.show_text("", Encoding::Utf8, None);
-            self.focus_document();
-            return;
-        };
-        let is_shown = tab == self.tab.get();
-        if is_shown {
-            self.put_away();
+    fn remove_tab(&self, mut tab: usize) {
+        while tab == self.tab.get() {
+            let count = self.tabs.borrow().len();
+            let Some(next) = tabs::after_closing(tab, tab, count) else {
+                self.show_text("", Encoding::Utf8, None);
+                self.focus_document();
+                return;
+            };
+            // That was counted without the closed one.
+            let next = if next >= tab { next + 1 } else { next };
+            if !self.go_to_tab(next) && self.tabs.borrow().len() == count {
+                self.drop_tab(next);
+            }
+            // Those that can't be shown are gone, too.
+            tab -= (next < tab && self.tabs.borrow().len() < count) as usize;
         }
-        let closed = self.tabs.borrow_mut().remove(tab);
-        self.tab.set(next);
-        if is_shown {
-            self.take_out();
-        }
-        self.sci.release(closed.text);
+        self.drop_tab(tab);
+    }
+
+    /// Takes away a tab that isn't in use.
+    fn drop_tab(&self, tab: usize) {
+        let mut tabs = self.tabs.borrow_mut();
+        let next = tabs::after_closing(self.tab.get(), tab, tabs.len());
+        self.sci.release(tabs.remove(tab).text);
+        self.tab.set(next.unwrap_or(0));
+        drop(tabs);
         self.tabs_changed();
     }
 
     pub(super) fn is_tab_modified(&self, tab: usize) -> bool {
-        let tabs = self.tabs.borrow();
-        tabs[tab].away.as_ref().map_or_else(|| self.modified(), |away| away.is_modified)
+        match &self.tabs.borrow()[tab].state {
+            State::InUse => self.modified(),
+            State::Away(away) => away.is_modified,
+            State::Unread(_) => false,
+        }
     }
 
     /// Offers to save what isn't saved in any tab. Returns false if the user wants to stay.
@@ -311,6 +357,44 @@ impl App {
         }
     }
 
+    // ---- The files from last time
+
+    /// The files that are open, and which of them is in front.
+    pub(super) fn open_files(&self) -> (Vec<String>, usize) {
+        let paths: Vec<_> = (0..self.tabs.borrow().len()).map(|tab| self.path_of(tab)).collect();
+        // A document without a name isn't kept. Then the file before it is in front.
+        let front = paths[..=self.tab.get()].iter().flatten().count().saturating_sub(1);
+        (paths.iter().flatten().map(|path| path.to_string_lossy().into_owned()).collect(), front)
+    }
+
+    /// Makes tabs for the files from last time, after the one that is there. Reads only the file that was in front, or
+    /// none if other files are to be shown.
+    pub(super) fn reopen(&self, shows_front: bool) {
+        let (files, front) = {
+            let settings = self.settings.borrow();
+            (settings.open.clone(), settings.front)
+        };
+        let unread = |file: String| Tab { text: self.sci.new_text(), state: State::Unread(file.into()) };
+        self.tabs.borrow_mut().extend(files.into_iter().map(unread));
+        self.tabs_changed();
+        let mut next = front + 1;
+        while shows_front && self.tab.get() == 0 && self.tabs.borrow().len() > 1 {
+            let count = self.tabs.borrow().len();
+            next = next.min(count - 1);
+            if !self.go_to_tab(next) && self.tabs.borrow().len() == count {
+                self.drop_tab(next);
+            }
+        }
+        self.notify("");
+    }
+
+    /// At the start there is an empty document, which isn't needed beside files.
+    pub(super) fn drop_first_if_empty(&self) {
+        if self.tab.get() != 0 && self.path_of(0).is_none() {
+            self.drop_tab(0);
+        }
+    }
+
     // ---- When the program fails
 
     /// Writes the text of every document that isn't saved to its own file in `folder`, the one in use first. Returns
@@ -330,7 +414,9 @@ impl App {
         }
         let Ok(tabs) = self.tabs.try_borrow() else { return files };
         for tab in tabs.iter() {
-            if let Some(away) = tab.away.as_ref().filter(|away| away.is_modified) {
+            if let State::Away(away) = &tab.state
+                && away.is_modified
+            {
                 self.sci.show(&tab.text);
                 write(away.path.as_deref());
             }

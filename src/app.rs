@@ -330,7 +330,9 @@ pub fn run() -> Result<()> {
             app.guide.set(Some(app.view()));
             SetPropW(hwnd, GUIDE_MARK, Some(HANDLE(1 as _)))?;
         }
-        app.start(&files, is_new)?;
+        // Another window may have the files from last time.
+        let reopens = !is_apart && !is_new && !family.has_window();
+        app.start(&files, is_new, reopens)?;
         if !is_apart {
             family.join(hwnd);
         }
@@ -367,7 +369,7 @@ pub fn run() -> Result<()> {
 }
 
 impl App {
-    fn start(&self, files: &[PathBuf], is_new: bool) -> Result<()> {
+    fn start(&self, files: &[PathBuf], is_new: bool, reopens: bool) -> Result<()> {
         unsafe {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
@@ -387,9 +389,13 @@ impl App {
             self.settings.borrow_mut().view = View::Preview;
             self.update_status();
         } else {
+            if reopens && self.settings.borrow().reopen {
+                self.reopen(files.is_empty());
+            }
             for file in files {
                 self.open_file(file);
             }
+            self.drop_first_if_empty();
         }
         self.update_title();
 
@@ -1247,6 +1253,9 @@ impl App {
             let RECT { left, top, right, bottom } = placement.rcNormalPosition;
             settings.window = Some([left, top, right - left, bottom - top]);
             settings.maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+        }
+        if guide.is_none() {
+            (settings.open, settings.front) = self.open_files();
         }
         if let Some(folder) = &self.config {
             // Losing settings is not worth interrupting anyone for.

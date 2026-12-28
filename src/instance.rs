@@ -82,6 +82,10 @@ impl Family {
         true
     }
 
+    pub fn has_window(self) -> bool {
+        self.last_used().is_some()
+    }
+
     fn last_used(self) -> Option<HWND> {
         let mut windows = Vec::new();
         unsafe {

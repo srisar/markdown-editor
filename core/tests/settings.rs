@@ -42,6 +42,9 @@ fn settings_round_trip() {
         code_indent: 2,
         code_language: "c++".into(),
         recent: vec![r"C:\a=b\é.md".into(), "D:/x.md".into()],
+        reopen: true,
+        open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
+        front: 1,
     };
     assert_eq!(Settings::parse(&s.serialize()), s);
 }
@@ -97,4 +100,11 @@ fn recent_files_are_unique_ignoring_case_and_capped() {
 fn only_known_scripts_have_a_font() {
     let text = "font_for_tamil= Latha \nfont_for_klingon=X\nfont_for_thai=\nfont_for_tamil=Other\n";
     assert_eq!(Settings::parse(text).script_fonts, [("tamil".to_string(), "Latha".to_string())]);
+}
+
+#[test]
+fn without_reopening_no_open_files_are_kept() {
+    let s = Settings { open: vec!["D:/secret.md".into()], front: 1, ..Settings::default() };
+    assert!(!s.serialize().contains("secret"));
+    assert_eq!(Settings::parse("open=a.md\nreopen=0\n").open, Vec::<String>::new());
 }
