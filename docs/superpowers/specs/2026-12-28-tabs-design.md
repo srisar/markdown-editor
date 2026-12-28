@@ -1,6 +1,6 @@
 # Tabs
 
-Status: waiting for approval (2026-12-28).
+Status: approved on 2026-12-28.
 
 ## Why
 

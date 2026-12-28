@@ -21,6 +21,7 @@ pub mod search;
 pub mod settings;
 pub mod style;
 pub mod table;
+pub mod tabs;
 pub mod text;
 pub mod typing;
 pub mod update;
