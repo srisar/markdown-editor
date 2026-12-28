@@ -1727,12 +1727,11 @@ impl App {
             _ => {
                 let settings = self.settings.borrow().clone();
                 let view = settings.view;
-                let can_choose = !self.shows_guide();
                 menu.item(cmd::VIEW_EDITOR, "Editor only\tCtrl+Shift+1", true, view == View::Editor);
                 menu.item(cmd::VIEW_SPLIT, "Editor and preview\tCtrl+Shift+2", true, view == View::Split);
                 menu.item(cmd::VIEW_PREVIEW, "Preview only\tCtrl+Shift+3", true, view == View::Preview);
                 menu.separator();
-                menu.item(cmd::TOOLBAR, "Formatting toolbar", can_choose, settings.toolbar);
+                menu.item(cmd::TOOLBAR, "Formatting toolbar", true, settings.toolbar);
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.separator();
@@ -1741,14 +1740,14 @@ impl App {
                 menu.item(cmd::ZOOM_RESET, "Normal size\tCtrl+0", true, false);
                 menu.separator();
                 let theme = settings.theme;
-                menu.item(cmd::THEME_SYSTEM, "Match Windows theme", can_choose, theme == ThemeChoice::System);
-                menu.item(cmd::THEME_LIGHT, "Light", can_choose, theme == ThemeChoice::Light);
-                menu.item(cmd::THEME_DARK, "Dark", can_choose, theme == ThemeChoice::Dark);
+                menu.item(cmd::THEME_SYSTEM, "Match Windows theme", true, theme == ThemeChoice::System);
+                menu.item(cmd::THEME_LIGHT, "Light", true, theme == ThemeChoice::Light);
+                menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
                 menu.separator();
                 let style = settings.toolbar_style;
-                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", can_choose, style == ToolbarStyle::Glossy);
-                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", can_choose, style == ToolbarStyle::Groups);
-                menu.item(cmd::COLOURED_ICONS, "Coloured icons", can_choose, settings.coloured_icons);
+                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
+                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
+                menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
             }
         }
         Ok(menu)
@@ -1794,8 +1793,9 @@ impl App {
         let send = |message| {
             self.sci.send(message, 0, 0);
         };
-        // The other windows wouldn't know about a choice made in the guide, and would write over it.
-        if self.shows_guide() && (cmd::writes(command) || cmd::is_choice(command)) {
+        // A document's window wouldn't know about settings from here, and would write its own over them. How the
+        // guide itself looks can be changed, but isn't kept.
+        if self.shows_guide() && (cmd::writes(command) || command == cmd::SETTINGS) {
             return;
         }
         if command == cmd::TABLE_SIZE {

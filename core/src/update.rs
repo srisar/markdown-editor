@@ -1,10 +1,8 @@
-//! Finding out whether there is a newer version, from what GitHub says about the last release.
+//! Finding out whether there is a newer version, from where GitHub's page for the latest release leads.
 
-/// The version of the last release, such as `0.3.0`, in GitHub's answer.
-pub fn version_in(answer: &str) -> Option<&str> {
-    let (_, rest) = answer.split_once("\"tag_name\"")?;
-    let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    let (tag, _) = rest.split_once('"')?;
+/// The version in the address of a release, such as `https://github.com/me/it/releases/tag/v0.3.0`.
+pub fn version_in(address: &str) -> Option<&str> {
+    let (_, tag) = address.trim_end().rsplit_once("/releases/tag/")?;
     let version = tag.strip_prefix('v').unwrap_or(tag);
     parts(version).map(|_| version)
 }

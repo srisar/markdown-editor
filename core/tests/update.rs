@@ -1,20 +1,17 @@
 use mdcore::update::{is_newer, version_in};
 
 #[test]
-fn the_version_is_found_in_the_answer() {
-    let answer = r#"{"url":"https://x/1","tag_name":"v0.3.0","name":"Markdown Editor v0.3.0","draft":false}"#;
-    assert_eq!(version_in(answer), Some("0.3.0"));
-    assert_eq!(version_in("{ \"tag_name\" : \"12.0.7\" }"), Some("12.0.7"));
+fn the_version_is_found_in_the_address() {
+    assert_eq!(version_in("https://github.com/srisar/markdown-editor/releases/tag/v0.3.0"), Some("0.3.0"));
+    assert_eq!(version_in("https://github.com/a/b/releases/tag/12.0.7\r\n"), Some("12.0.7"));
 }
 
 #[test]
 fn anything_else_is_no_version() {
-    for answer in [
-        "", "{}", r#"{"message":"Not Found"}"#, r#"{"tag_name":null}"#, r#"{"tag_name":"v1.2"}"#, r#"{"tag_name":"v1.2.3"#,
-        r#"{"tag_name":"v1.2.3.4"}"#, r#"{"tag_name":"v1.2.x"}"#, r#"{"tag_name":"v+1.2.3"}"#, r#"{"tag_name":"v1..3"}"#,
-        r#"{"tag_name":"v1.2.99999999999"}"#, r#"{"tag_name":"nightly"}"#,
-    ] {
-        assert_eq!(version_in(answer), None, "{answer}");
+    // Without a release, the address is that of the list of releases.
+    assert_eq!(version_in("https://github.com/srisar/markdown-editor/releases"), None);
+    for tag in ["", "v1.2", "v1.2.3.4", "v1.2.x", "v+1.2.3", "v1..3", "v1.2.99999999999", "nightly", "v1.2.3/x", "v1.2.3?a"] {
+        assert_eq!(version_in(&format!("https://github.com/a/b/releases/tag/{tag}")), None, "{tag}");
     }
 }
 
