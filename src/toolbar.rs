@@ -695,7 +695,9 @@ impl Toolbar {
         for button in shown.iter() {
             let is_hot = self.hot.get() == Some(button.command) && button.enabled;
             let mut area = button.area;
-            let mut round = Round::all(look.scale(5));
+            // Inside the box of a group, corners are less round, so that they run parallel to those of the box.
+            let is_boxed = state.style == ToolbarStyle::Groups && !button.group.is_empty();
+            let mut round = Round::all(look.scale(if is_boxed { 3 } else { 5 }));
             if let Face::Framed(_) = button.face {
                 canvas.framed(area, round, pixel, skin.border, skin.group);
             }
