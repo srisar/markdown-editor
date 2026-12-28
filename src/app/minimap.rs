@@ -37,6 +37,8 @@ pub(super) struct Minimap {
     is_hot: Cell<bool>,
     /// Whether the text was changed, and the picture waits for more to come.
     is_late: Cell<bool>,
+    /// Up to where the text needs its colours, if that was too far to do it at once.
+    missing: Cell<Option<usize>>,
     /// What the picture was painted for.
     painted: Cell<Option<Scroll>>,
 }
@@ -46,6 +48,8 @@ impl Minimap {
         unsafe {
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
+                // In another size, all of it looks different.
+                style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(procedure),
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -241,6 +245,11 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.map.hwnd), wparam.0);
                 }
+                // The editor only colours as far as it shows the text, so the rest comes from here, piece by piece.
+                if let Some(end) = self.map.missing.take().filter(|_| matches!(self.kind(), Kind::Code(_))) {
+                    let piece = self.sci.send(SCI_GETENDSTYLED, 0, 0).max(0) as usize + FAR;
+                    self.sci.colour_to(self.sci.line_range(self.sci.line_at(piece)).end.min(end));
+                }
                 self.map_changed();
             }
             WM_MOUSELEAVE => {
@@ -355,6 +364,7 @@ impl App {
             let end = ask(SCI_POSITIONFROMLINE, ask(SCI_DOCLINEFROMVISIBLE, lines - 1) + 1);
             let is_far = matches!(self.kind(), Kind::Code(_)) && end > ask(SCI_GETENDSTYLED, 0) + FAR;
             if is_far {
+                self.map.missing.set(Some(end));
                 self.map_later();
             } else if !self.map.is_late.get() {
                 // The editor paints itself again after that, so not for each key.
