@@ -21,6 +21,8 @@ pub struct Gloss {
     /// The blue glass of what is chosen or turned on, and the text on it.
     pub glass: Glass,
     pub on_glass: u32,
+    /// The rim of glass with the focus.
+    pub focus: u32,
 }
 
 pub const DARK: Gloss = Gloss {
@@ -31,8 +33,11 @@ pub const DARK: Gloss = Gloss {
     line: [0x1D2023, 0x4E555E],
     muted: 0xB4BCC6,
     faint: 0x848D98,
-    glass: Glass { tint: 0x2F80F0, body: [92, 208], reach: 11, light: 0xCFE6FF, rim: [176, 104], shine: 34 },
+    glass: Glass {
+        tint: [0x4A98FF, 0x1A56C4], body: [150, 214], reach: 11, light: 0x62A6FA, rim: [190, 150],
+    },
     on_glass: 0xFFFFFF,
+    focus: 0xB0D2FC,
 };
 pub const LIGHT: Gloss = Gloss {
     shades: [0xFFFFFF, 0xE0E4EA],
@@ -42,8 +47,11 @@ pub const LIGHT: Gloss = Gloss {
     line: [0xBCC3CD, 0xFFFFFF],
     muted: 0x59636E,
     faint: 0x8F98A3,
-    glass: Glass { tint: 0x2F80F0, body: [52, 128], reach: 11, light: 0x2A6FD0, rim: [130, 180], shine: 0 },
+    glass: Glass {
+        tint: [0x2F80F0; 2], body: [52, 128], reach: 11, light: 0x2A6FD0, rim: [130, 180],
+    },
     on_glass: 0x0B2A55,
+    focus: 0x0B2A55,
 };
 
 /// Between the chosen item and the edges of its menu or list, at 96 dots per inch.
@@ -100,17 +108,17 @@ impl Gloss {
         canvas.framed(area, round, pixel, if button.focus { accent } else { self.border }, &shades);
     }
 
-    /// Lays the blue glass over an area. With the focus, its whole rim has the colour of the text.
+    /// Lays the blue glass over an area. With the focus, its rim stands out.
     pub fn lay_glass(&self, canvas: &mut Canvas, area: RECT, round: Round, pressed: bool, focus: bool, dpi: i32) {
         let mut glass = Glass { reach: (self.glass.reach * dpi / 96).max(1), ..self.glass };
         if pressed {
-            // More colour and no light on top, as if it were pushed in.
+            // More colour, and that of the edges everywhere, as if it were pushed in.
+            glass.tint[0] = glass.tint[1];
             glass.body[0] = (glass.body[0] + glass.body[1]) / 2;
             glass.rim.reverse();
-            glass.shine = 0;
         }
         if focus {
-            (glass.light, glass.rim, glass.shine) = (self.on_glass, [256; 2], 0);
+            (glass.light, glass.rim) = (self.focus, [256; 2]);
         }
         canvas.glass(area, round, (dpi / 96).max(1), &glass);
     }
@@ -165,6 +173,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn glass_is_brighter_in_the_middle_and_has_a_blue_rim() {
+        for gloss in [&DARK, &LIGHT] {
+            let mut canvas = Canvas::new(200, 28);
+            canvas.fill(area(200, 28), &[gloss.flat()]);
+            gloss.lay_glass(&mut canvas, area(200, 28), Round::all(5), false, false, 96);
+            let [rim, edge, middle] = [0, 1, 100].map(|x| canvas.at(x, 14));
+            // Against black, the brighter colour stands out more.
+            assert!(contrast(middle, 0) > contrast(edge, 0), "{edge:x} {middle:x}");
+            assert!((rim & 0xFF) > (rim >> 16) + 80, "{rim:x}");
+        }
+    }
+
     /// How much two colours stand out from each other, as the rules for accessible pages count it.
     fn contrast(one: u32, two: u32) -> f32 {
         let light = |colour: u32| {
@@ -208,7 +229,7 @@ mod tests {
         assert_eq!(column(false, false, false), [DARK.border, raised[0], raised[2]]);
         assert_eq!(column(false, true, false), [DARK.border, raised[2], raised[0]]);
         assert_eq!(column(false, false, true), [ACCENT, raised[0], raised[2]]);
-        assert_eq!(column(true, false, true)[0], DARK.on_glass);
+        assert_eq!(column(true, false, true)[0], DARK.focus);
         assert_ne!(column(true, true, false), column(true, false, false));
     }
 

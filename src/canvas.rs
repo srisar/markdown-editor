@@ -45,16 +45,15 @@ impl Round {
 /// Coloured glass: a clear middle, more colour towards the edges, and a bright rim. Amounts go up to 256.
 #[derive(Clone, Copy)]
 pub struct Glass {
-    pub tint: u32,
-    /// How much of the colour there is in the middle and at the edges. The rest is what is behind the glass.
+    /// The colour in the middle and at the edges.
+    pub tint: [u32; 2],
+    /// How much of these colours there is. The rest is what is behind the glass.
     pub body: [u32; 2],
     /// How far the edges reach into the middle, in pixels.
     pub reach: i32,
     pub light: u32,
     /// How much light there is on the rim, at the top and at the bottom.
     pub rim: [u32; 2],
-    /// How much light the upper half reflects. It fades towards the middle.
-    pub shine: u32,
 }
 
 /// `amount` is how much of `over` there is, from 0 to 256.
@@ -138,7 +137,6 @@ impl Canvas {
         for y in area.top.max(0)..area.bottom.min(self.height) {
             let down = (y - area.top) as f32 / (height - 1.0).max(1.0);
             let rim = glass.rim[0] as f32 * (1.0 - down) + glass.rim[1] as f32 * down;
-            let shine = glass.shine as f32 * (1.0 - 2.0 * down).max(0.0);
             for x in area.left.max(0)..area.right.min(self.width) {
                 let depth = round.depth(area, x, y);
                 let covered = depth.clamp(0.0, 1.0);
@@ -149,8 +147,8 @@ impl Canvas {
                 let body = glass.body[0] as f32 * (1.0 - edge) + glass.body[1] as f32 * edge;
                 let on_rim = 1.0 - (depth - line as f32).clamp(0.0, 1.0);
                 let pixel = &mut self.pixels[(y * self.width + x) as usize];
-                *pixel = mix(*pixel, glass.tint, part(body * covered));
-                *pixel = mix(*pixel, glass.light, part((shine * (1.0 - on_rim) + rim * on_rim) * covered));
+                *pixel = mix(*pixel, mix(glass.tint[0], glass.tint[1], part(edge * 256.0)), part(body * covered));
+                *pixel = mix(*pixel, glass.light, part(rim * on_rim * covered));
             }
         }
     }
@@ -240,7 +238,7 @@ mod tests {
     #[test]
     fn glass_is_clear_in_the_middle_and_bright_at_the_rim() {
         let glass =
-            Glass { tint: 0x0000FF, body: [64, 128], reach: 6, light: 0xFFFFFF, rim: [200, 100], shine: 0 };
+            Glass { tint: [0x0000FF; 2], body: [64, 128], reach: 6, light: 0xFFFFFF, rim: [200, 100] };
         let area = RECT { left: 0, top: 0, right: 60, bottom: 40 };
         let over = |under: u32| {
             let mut canvas = Canvas::new(60, 40);
