@@ -146,10 +146,10 @@ pub fn writes(command: u16) -> bool {
         || (HEADING..=HEADING + 6).contains(&command)
 }
 
-/// Whether a command is about markdown or the preview, so that it does nothing in plain text.
+/// Whether a command is about markdown or the preview, so that it does nothing in plain text and code.
 pub fn formats(command: u16) -> bool {
-    matches!(command, BOLD..=IMAGE | NUMBERS..=TABLE_SIZE | VIEW_EDITOR..=VIEW_PREVIEW | TOOLBAR)
-        || matches!(command, ALERT..ROW_ABOVE | HEADING_MENU..=ALERT_MENU | MORE_INSERT_MENU)
+    matches!(command, BOLD..=IMAGE | NUMBERS..=TABLE_SIZE | VIEW_EDITOR..=VIEW_PREVIEW)
+        || matches!(command, ALERT..ROW_ABOVE | HEADING_MENU..=ALERT_MENU)
         || (HEADING..=HEADING + 6).contains(&command)
 }
 

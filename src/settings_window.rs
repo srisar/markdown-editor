@@ -113,7 +113,7 @@ const CHECKS: [(&str, Get<bool>); 18] = [
     ("Number the lines", |settings| &mut settings.code_numbers),
     ("Wrap long lines", |settings| &mut settings.code_wrap),
     ("Coloured icons", |settings| &mut settings.coloured_icons),
-    ("Show the row for formatting", |settings| &mut settings.toolbar),
+    ("Show the row with tools below the menus", |settings| &mut settings.toolbar),
     ("Show the minimap", |settings| &mut settings.minimap),
     ("Show a scroll bar beside the minimap", |settings| &mut settings.minimap_bar),
     ("Open the files from last time", |settings| &mut settings.reopen),
@@ -124,7 +124,7 @@ const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
 const COLOURED: usize = 13;
-const FORMATTING: usize = 14;
+const TOOLS: usize = 14;
 const MAP: usize = 15;
 const REOPEN: usize = 17;
 
@@ -320,8 +320,8 @@ pub fn show(
     toolbar.section(&dialog, icons::COLOURS, "Look")?;
     toolbar.list(&dialog, STYLE, "Style", &STYLES.map(|style| style.0), chosen)?;
     toolbar.checks(&dialog, COLOURED..COLOURED + 1, &mut settings)?;
-    toolbar.section(&dialog, icons::BOLD, "Formatting")?;
-    toolbar.checks(&dialog, FORMATTING..FORMATTING + 1, &mut settings)?;
+    toolbar.section(&dialog, icons::TOOLBAR, "Tools")?;
+    toolbar.checks(&dialog, TOOLS..TOOLS + 1, &mut settings)?;
 
     let mut map = Page::new();
     let (map_widths, chosen) = including(&MAP_WIDTHS, settings.minimap_width);

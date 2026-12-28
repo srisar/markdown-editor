@@ -30,6 +30,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 - **Tabs:** keep many files open in one window. A double click in Windows opens a file there too, and if you like, Stryk starts with the files from last time.
 - **Three views:** editor, preview, or both side by side, which scroll together.
 - **Everything has a button:** headings, lists, tables, links, pictures, notes and tips, code blocks and footnotes. And a shortcut, if you prefer the keyboard.
+- **Tools that fit the file:** the toolbar has formatting for markdown, sorting and tidying lines for plain text, and comments and folding for code. One click hides that row.
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked.

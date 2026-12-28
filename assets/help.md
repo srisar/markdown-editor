@@ -11,7 +11,7 @@ This guide is part of the program, so it is also there without the internet.
 | Editor and preview | Ctrl+Shift+2 |
 | Preview only | Ctrl+Shift+3 |
 
-The buttons at the right end of the toolbar do the same. Drag the line between the editor and the preview to give one of
+The buttons near the right end of the toolbar do the same. Drag the line between the editor and the preview to give one of
 them more room.
 
 ## Files
@@ -142,6 +142,14 @@ The bar above a code block changes its language and copies the code.
 | Match case, or whole words only | Alt+C, Alt+W |
 | Replace all | Ctrl+Alt+Enter |
 | Close the bar | Esc |
+
+## The row with tools
+
+The second row of the toolbar has the tools for the file you are in: formatting for markdown, sorting and tidying lines
+for plain text, and comments and folding for code. Its first button changes the heading in markdown, and the language in
+the others.
+
+The arrow at the right end of the first row hides or shows it. **View > Row with tools** does the same.
 
 ## In the editor
 

@@ -279,7 +279,12 @@ pub fn run() -> Result<()> {
             undo: false,
             redo: false,
             second: settings.toolbar,
-            plain: false,
+            kind: Kind::Markdown,
+            comments: false,
+            wrap: settings.wrap,
+            numbers: settings.line_numbers,
+            spaces: settings.spaces,
+            map: settings.minimap,
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
             find: Shown::Closed,
@@ -777,6 +782,7 @@ impl App {
     /// Shows on the toolbar what can be done at the caret, which is in a line with this heading level.
     fn update_toolbar(&self, heading: usize) {
         let can = |question| self.sci.send(question, 0, 0) != 0;
+        let settings = self.settings.borrow();
         let state = toolbar::State {
             view: self.view(),
             heading,
@@ -785,10 +791,15 @@ impl App {
             in_code: self.in_code(),
             undo: can(SCI_CANUNDO),
             redo: can(SCI_CANREDO),
-            second: self.settings.borrow().toolbar && !self.is_plain(),
-            plain: self.is_plain(),
-            style: self.settings.borrow().toolbar_style,
-            coloured: self.settings.borrow().coloured_icons,
+            second: settings.toolbar,
+            kind: self.kind(),
+            comments: self.has_comments(),
+            wrap: settings.wrap,
+            numbers: settings.line_numbers,
+            spaces: settings.spaces,
+            map: settings.minimap,
+            style: settings.toolbar_style,
+            coloured: settings.coloured_icons,
             find: self.find.shown.get(),
             case: self.find.case.get(),
             word: self.find.word.get(),
@@ -1982,7 +1993,7 @@ impl App {
                             add_alerts(&mut alerts);
                             menu.submenu(icons::ALERT, button.name, alerts, button.enabled);
                         }
-                        command => menu.item(command, &button.label(), button.enabled, false),
+                        command => menu.item(command, &button.label(), button.enabled, button.active),
                     }
                 }
             }
@@ -2033,7 +2044,7 @@ impl App {
                 menu.item(cmd::VIEW_SPLIT, "Editor and preview\tCtrl+Shift+2", has_views, view == View::Split);
                 menu.item(cmd::VIEW_PREVIEW, "Preview only\tCtrl+Shift+3", has_views, view == View::Preview);
                 menu.separator();
-                menu.item(cmd::TOOLBAR, "Formatting toolbar", has_views, settings.toolbar && has_views);
+                menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.item(cmd::SPACES, "Spaces and line ends", true, settings.spaces);
@@ -2173,12 +2184,14 @@ impl App {
                     }
                 }
                 self.apply_editor_options();
+                self.update_status();
             }
             cmd::MINIMAP => {
                 {
                     let mut settings = self.settings.borrow_mut();
                     settings.minimap = !settings.minimap;
                 }
+                self.update_status();
                 self.arrange();
             }
             cmd::TOOLBAR | cmd::TOOLBAR_GROUPS | cmd::TOOLBAR_GLOSSY | cmd::COLOURED_ICONS => {
@@ -2465,6 +2478,10 @@ impl App {
                     self.dragging_splitter.set(true);
                     unsafe { SetCapture(self.hwnd) };
                 } else if let Some(command) = self.toolbar.command_at(x, y) {
+                    if command == cmd::MODE_MENU {
+                        self.choose_kind(true);
+                        return Some(LRESULT(0));
+                    }
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
                     self.command(if closes { cmd::FIND_CLOSE } else { command });
