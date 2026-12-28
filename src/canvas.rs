@@ -21,6 +21,40 @@ impl Round {
     pub fn all(radius: i32) -> Round {
         Round { radius, left: true, right: true }
     }
+
+    /// Not more round than the area has room for.
+    fn fitting(self, area: RECT) -> Round {
+        let most = (area.bottom - area.top).min(area.right - area.left) / 2;
+        Round { radius: self.radius.min(most).max(0), ..self }
+    }
+
+    /// How deep a pixel is inside the shape, where 1 is the first one at an edge. Below 1, the shape only covers
+    /// a part of it.
+    fn depth(&self, area: RECT, x: i32, y: i32) -> f32 {
+        let (left, right) = (x - area.left + 1, area.right - x);
+        let (up, side) = ((y - area.top + 1).min(area.bottom - y), left.min(right));
+        let is_round = if left < right { self.left } else { self.right };
+        if is_round && up <= self.radius && side <= self.radius {
+            let from = |distance: i32| (self.radius - distance) as f32 + 0.5;
+            return self.radius as f32 + 0.5 - from(up).hypot(from(side));
+        }
+        up.min(side) as f32
+    }
+}
+
+/// Coloured glass: a clear middle, more colour towards the edges, and a bright rim. Amounts go up to 256.
+#[derive(Clone, Copy)]
+pub struct Glass {
+    pub tint: u32,
+    /// How much of the colour there is in the middle and at the edges. The rest is what is behind the glass.
+    pub body: [u32; 2],
+    /// How far the edges reach into the middle, in pixels.
+    pub reach: i32,
+    pub light: u32,
+    /// How much light there is on the rim, at the top and at the bottom.
+    pub rim: [u32; 2],
+    /// How much light the upper half reflects. It fades towards the middle.
+    pub shine: u32,
 }
 
 /// `amount` is how much of `over` there is, from 0 to 256.
@@ -79,27 +113,11 @@ impl Canvas {
             }
             return;
         }
-        let radius = round.radius.min((area.bottom - area.top) / 2).min((area.right - area.left) / 2).max(0);
+        let round = round.fitting(area);
         for y in area.top.max(0)..area.bottom.min(self.height) {
             let colour = shade(shades, y - area.top, area.bottom - area.top);
-            // How far into the round part this row is.
-            let up = (area.top + radius - y).max(y - (area.bottom - radius) + 1);
             for x in area.left.max(0)..area.right.min(self.width) {
-                let (from_left, from_right) = (area.left + radius - x, x - (area.right - radius) + 1);
-                let side = if round.left && from_left > 0 {
-                    from_left
-                } else if round.right && from_right > 0 {
-                    from_right
-                } else {
-                    0
-                };
-                let covered = if up > 0 && side > 0 {
-                    let (up, side) = (up as f32 - 0.5, side as f32 - 0.5);
-                    let inside = radius as f32 - up.hypot(side) + 0.5;
-                    (inside.clamp(0.0, 1.0) * amount as f32) as u32
-                } else {
-                    amount
-                };
+                let covered = (round.depth(area, x, y).clamp(0.0, 1.0) * amount as f32) as u32;
                 let pixel = &mut self.pixels[(y * self.width + x) as usize];
                 *pixel = if covered == 256 { colour } else { mix(*pixel, colour, covered) };
             }
@@ -110,6 +128,36 @@ impl Canvas {
     pub fn framed(&mut self, area: RECT, round: Round, line: i32, border: u32, shades: &[u32]) {
         self.shape(area, round, &[border], 256);
         self.shape(inside(area, line), Round { radius: round.radius - line, ..round }, shades, 256);
+    }
+
+    /// Lays glass over what is there. Its rim is `line` pixels wide.
+    pub fn glass(&mut self, area: RECT, round: Round, line: i32, glass: &Glass) {
+        let round = round.fitting(area);
+        let height = (area.bottom - area.top) as f32;
+        let part = |amount: f32| amount.clamp(0.0, 256.0) as u32;
+        for y in area.top.max(0)..area.bottom.min(self.height) {
+            let down = (y - area.top) as f32 / (height - 1.0).max(1.0);
+            let rim = glass.rim[0] as f32 * (1.0 - down) + glass.rim[1] as f32 * down;
+            let shine = glass.shine as f32 * (1.0 - 2.0 * down).max(0.0);
+            for x in area.left.max(0)..area.right.min(self.width) {
+                let depth = round.depth(area, x, y);
+                let covered = depth.clamp(0.0, 1.0);
+                if covered == 0.0 {
+                    continue;
+                }
+                let edge = (1.0 - (depth - 1.0) / glass.reach as f32).clamp(0.0, 1.0).powi(2);
+                let body = glass.body[0] as f32 * (1.0 - edge) + glass.body[1] as f32 * edge;
+                let on_rim = 1.0 - (depth - line as f32).clamp(0.0, 1.0);
+                let pixel = &mut self.pixels[(y * self.width + x) as usize];
+                *pixel = mix(*pixel, glass.tint, part(body * covered));
+                *pixel = mix(*pixel, glass.light, part((shine * (1.0 - on_rim) + rim * on_rim) * covered));
+            }
+        }
+    }
+
+    /// The pixels, row by row from the top.
+    pub fn pixels(&self) -> &[u32] {
+        &self.pixels
     }
 
     /// Puts the picture in the top left corner of a window or bitmap.
@@ -187,6 +235,29 @@ mod tests {
         canvas.shape(RECT { left: 3, top: 3, right: 1, bottom: 1 }, Round::all(4), &[9], 256);
         Canvas::new(-5, 0).fill(ALL, &[1]);
         assert!(canvas.pixels.iter().all(|pixel| *pixel == 7));
+    }
+
+    #[test]
+    fn glass_is_clear_in_the_middle_and_bright_at_the_rim() {
+        let glass =
+            Glass { tint: 0x0000FF, body: [64, 128], reach: 6, light: 0xFFFFFF, rim: [200, 100], shine: 0 };
+        let area = RECT { left: 0, top: 0, right: 60, bottom: 40 };
+        let over = |under: u32| {
+            let mut canvas = Canvas::new(60, 40);
+            canvas.fill(area, &[under]);
+            canvas.glass(area, Round { radius: 8, left: true, right: false }, 1, &glass);
+            canvas
+        };
+        let (black, red) = (over(0), over(0xFF0000));
+        // What is behind it shows through.
+        assert_eq!([at(&black, 30, 20), at(&red, 30, 20)], [mix(0, 0xFF, 64), mix(0xFF0000, 0xFF, 64)]);
+        let row = [1, 3, 5, 20].map(|x| at(&black, x, 20));
+        assert!(row.is_sorted_by(|one, next| one > next), "{row:x?}");
+        let green = |x, y| at(&black, x, y) >> 8 & 0xFF;
+        assert!(green(30, 0) > green(30, 39) && green(30, 39) > 80 && green(30, 1) == 0);
+        // Round on the left only, but with a rim on both sides.
+        assert_eq!([at(&black, 0, 0), at(&red, 0, 0)], [0, 0xFF0000]);
+        assert_eq!([at(&black, 59, 20), at(&black, 59, 0)], [at(&black, 0, 20), at(&black, 30, 0)]);
     }
 
     #[test]

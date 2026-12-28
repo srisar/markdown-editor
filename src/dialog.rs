@@ -456,13 +456,14 @@ impl Dialog {
         let mut words = area;
         if let Role::Page { icon, .. } = role {
             if blue {
-                self.write(item.hDC, icon, self.page_icon(area), self.look.icons, 0xFFFFFF, DT_CENTER);
+                self.write(item.hDC, icon, self.page_icon(area), self.look.icons, gloss.on_glass, DT_CENTER);
             } else {
                 self.icon(item.hDC, icon, self.page_icon(area));
             }
             words.left += self.look.scale(PAGE_TEXT);
         }
-        let (colour, align) = (if blue { 0xFFFFFF } else { theme.text }, if is_page { DT_LEFT } else { DT_CENTER });
+        let colour = if blue { gloss.on_glass } else { theme.text };
+        let align = if is_page { DT_LEFT } else { DT_CENTER };
         self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.text, colour, align);
     }
 
@@ -499,7 +500,7 @@ impl Dialog {
             self.look.frame(dc, square, fill, if on { theme.accent } else { theme.faint });
         }
         if on {
-            let colour = if glossy { 0xFFFFFF } else { theme.editor };
+            let colour = if glossy { Gloss::of(theme).on_glass } else { theme.editor };
             self.write(dc, icons::CHECK, square, self.look.small_icons, colour, DT_CENTER);
         }
         let words = RECT { left: square.right + self.look.scale(9), ..area };
@@ -537,7 +538,7 @@ impl Dialog {
             if selected {
                 let inside = RECT { left: 0, top: above, right: width, bottom: height - below };
                 gloss.draw_behind(&mut canvas, inside, Behind::Chosen, self.look.dpi);
-                colour = 0xFFFFFF;
+                colour = gloss.on_glass;
             }
             canvas.show_at(item.hDC, whole.left, whole.top);
         } else {

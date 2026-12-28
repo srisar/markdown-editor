@@ -14,11 +14,10 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Interface, PCWSTR, Result, w};
-use windows_numerics::Vector2;
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::canvas::{Canvas, Round};
-use crate::gloss::{CHOSEN, EDGE, Gloss, ROUND};
+use crate::gloss::{Behind, EDGE, Gloss};
 use crate::icons;
 use crate::menu::{self, Look, round};
 use crate::theme::bgr;
@@ -100,10 +99,10 @@ pub struct Drawing {
     plain: (HSTRING, f32),
 }
 
-/// The colours of a row, and whether it has the glossy bar of a chosen one.
+/// The colours of a row. A chosen one can have glass behind its name.
 struct Row {
     fill: u32,
-    is_raised: bool,
+    glass: Option<&'static Gloss>,
     text: u32,
 }
 
@@ -546,8 +545,8 @@ impl Picker<'_> {
         let glossy = self.look.glossy.get();
         let row = Row {
             fill: if selected && !glossy { theme.pressed } else { surface(self.look) },
-            is_raised: selected && glossy,
-            text: if selected && glossy { 0xFFFFFF } else { theme.text },
+            glass: (selected && glossy).then(|| Gloss::of(theme)),
+            text: if selected && glossy { Gloss::of(theme).on_glass } else { theme.text },
         };
         // Nothing useful can be done if a row can't be drawn; the others still can.
         let _ = self.drawing.row(item, &self.name(index), self.names.fonts.get(index), self.names.sample, row);
@@ -603,23 +602,20 @@ impl Drawing {
         }
     }
 
-    /// Brushes for the bar behind a chosen row of this size: its shades and its border.
-    unsafe fn bar(&self, size: D2D_SIZE_F) -> Result<[ID2D1Brush; 2]> {
-        let shades = CHOSEN.0;
-        let stop = |index: usize| D2D1_GRADIENT_STOP {
-            position: index as f32 / (shades.len() - 1) as f32,
-            color: colour(shades[index]),
+    /// A picture of a chosen row, as large as `area`.
+    fn glass_row(&self, area: RECT, fill: u32, gloss: &Gloss, dpi: i32) -> Result<ID2D1Bitmap> {
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        let all = RECT { left: 0, top: 0, right: width, bottom: height };
+        let mut canvas = Canvas::new(width, height);
+        canvas.fill(all, &[fill]);
+        gloss.draw_behind(&mut canvas, all, Behind::Chosen, dpi);
+        let about = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+            dpiX: dpi as f32,
+            dpiY: dpi as f32,
         };
-        let stops: Vec<D2D1_GRADIENT_STOP> = (0..shades.len()).map(stop).collect();
-        let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: Vector2 { x: 0.0, y: 0.0 },
-            endPoint: Vector2 { x: 0.0, y: size.height },
-        };
-        unsafe {
-            let stops = self.target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-            let shades = self.target.CreateLinearGradientBrush(&ends, None, &stops)?;
-            Ok([shades.cast()?, self.target.CreateSolidColorBrush(&colour(CHOSEN.1), None)?.cast()?])
-        }
+        let size = D2D_SIZE_U { width: width as u32, height: height as u32 };
+        unsafe { self.target.CreateBitmap(size, Some(canvas.pixels().as_ptr().cast()), size.width * 4, &about) }
     }
 
     /// Writes text in a font, on an area filled with a colour.
@@ -674,16 +670,13 @@ impl Drawing {
             let size = target.GetSize();
             let area = D2D_RECT_F { left: PAD as f32, top: 0.0, right: size.width - PAD as f32, bottom: size.height };
             let options = D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
-            let bar = if row.is_raised { Some(self.bar(size)?) } else { None };
+            let mut dpi = [0.0; 2];
+            target.GetDpi(&mut dpi[0], &mut dpi[1]);
+            let glass = row.glass.map(|gloss| self.glass_row(item.rcItem, row.fill, gloss, dpi[0] as i32)).transpose()?;
             target.BeginDraw();
             target.Clear(Some(&colour(row.fill)));
-            if let Some([shades, border]) = &bar {
-                // The border is drawn half inside and half outside of these edges.
-                let side = EDGE as f32 + 0.5;
-                let rect = D2D_RECT_F { left: side, top: 0.5, right: size.width - side, bottom: size.height - 0.5 };
-                let bar = D2D1_ROUNDED_RECT { rect, radiusX: ROUND as f32, radiusY: ROUND as f32 };
-                target.FillRoundedRectangle(&bar, shades);
-                target.DrawRoundedRectangle(&bar, border, 1.0, None);
+            if let Some(glass) = &glass {
+                target.DrawBitmap(glass, None, 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
             }
             target.DrawText(&units, &name_format, &area, &brush, options, DWRITE_MEASURING_MODE_NATURAL);
             if let Some(format) = sample_format {

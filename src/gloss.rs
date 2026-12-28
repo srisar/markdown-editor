@@ -1,7 +1,7 @@
 //! The glossy look of menus and lists, which goes with the glossy toolbar.
 use windows::Win32::Foundation::RECT;
 
-use crate::canvas::{Canvas, Round, inside, mix};
+use crate::canvas::{Canvas, Glass, Round, mix};
 use crate::theme::Theme;
 
 /// Colours. Several shades go from top to bottom.
@@ -18,6 +18,9 @@ pub struct Gloss {
     /// Text of shortcuts, and of items that can't be chosen.
     pub muted: u32,
     pub faint: u32,
+    /// The blue glass of what is chosen or turned on, and the text on it.
+    pub glass: Glass,
+    pub on_glass: u32,
 }
 
 pub const DARK: Gloss = Gloss {
@@ -28,6 +31,8 @@ pub const DARK: Gloss = Gloss {
     line: [0x1D2023, 0x4E555E],
     muted: 0xB4BCC6,
     faint: 0x848D98,
+    glass: Glass { tint: 0x2F80F0, body: [92, 208], reach: 11, light: 0xCFE6FF, rim: [176, 104], shine: 34 },
+    on_glass: 0xFFFFFF,
 };
 pub const LIGHT: Gloss = Gloss {
     shades: [0xFFFFFF, 0xE0E4EA],
@@ -37,9 +42,9 @@ pub const LIGHT: Gloss = Gloss {
     line: [0xBCC3CD, 0xFFFFFF],
     muted: 0x59636E,
     faint: 0x8F98A3,
+    glass: Glass { tint: 0x2F80F0, body: [52, 128], reach: 11, light: 0x2A6FD0, rim: [130, 180], shine: 0 },
+    on_glass: 0x0B2A55,
 };
-/// The chosen item of a menu or list: its shades and its border.
-pub const CHOSEN: ([u32; 3], u32) = ([0x4A8CE0, 0x2F6FC8, 0x2560B4], 0x1A4A90);
 
 /// Between the chosen item and the edges of its menu or list, at 96 dots per inch.
 pub const EDGE: i32 = 4;
@@ -84,19 +89,30 @@ impl Gloss {
 
     pub fn draw_button(&self, canvas: &mut Canvas, area: RECT, button: Button, accent: u32, dpi: i32) {
         let pixel = (dpi / 96).max(1);
-        let mut round = Round::all(button.round * dpi / 96);
-        let (mut shades, border) = if button.blue { CHOSEN } else { (self.raised, self.border) };
+        let round = Round::all(button.round * dpi / 96);
+        if button.blue {
+            return self.lay_glass(canvas, area, round, button.pressed, button.focus, dpi);
+        }
+        let mut shades = self.raised;
         if button.pressed {
             shades.reverse();
         }
-        if button.blue && button.focus {
-            // The accent colour doesn't stand out against blue, but a white line inside the border does.
-            canvas.shape(area, round, &[border], 256);
-            round.radius -= pixel;
-            canvas.framed(inside(area, pixel), round, pixel, 0xFFFFFF, &shades);
-        } else {
-            canvas.framed(area, round, pixel, if button.focus { accent } else { border }, &shades);
+        canvas.framed(area, round, pixel, if button.focus { accent } else { self.border }, &shades);
+    }
+
+    /// Lays the blue glass over an area. With the focus, its whole rim has the colour of the text.
+    pub fn lay_glass(&self, canvas: &mut Canvas, area: RECT, round: Round, pressed: bool, focus: bool, dpi: i32) {
+        let mut glass = Glass { reach: (self.glass.reach * dpi / 96).max(1), ..self.glass };
+        if pressed {
+            // More colour and no light on top, as if it were pushed in.
+            glass.body[0] = (glass.body[0] + glass.body[1]) / 2;
+            glass.rim.reverse();
+            glass.shine = 0;
         }
+        if focus {
+            (glass.light, glass.rim, glass.shine) = (self.on_glass, [256; 2], 0);
+        }
+        canvas.glass(area, round, (dpi / 96).max(1), &glass);
     }
 
     /// Draws what is behind the text of an item in this area.
@@ -107,7 +123,7 @@ impl Gloss {
             Behind::Nothing => {}
             Behind::Chosen => {
                 let area = RECT { left: area.left + scale(EDGE), right: area.right - scale(EDGE), ..area };
-                canvas.framed(area, Round::all(scale(ROUND)), pixel, CHOSEN.1, &CHOSEN.0);
+                self.lay_glass(canvas, area, Round::all(scale(ROUND)), false, false, dpi);
             }
             Behind::Line => {
                 let middle = (area.top + area.bottom) / 2;
@@ -138,13 +154,45 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_item_is_blue_with_round_corners() {
-        let plain = DARK.surface(200, 28, 0, 28);
-        let mut canvas = DARK.surface(200, 28, 0, 28);
-        DARK.draw_behind(&mut canvas, area(200, 28), Behind::Chosen, 96);
-        assert_eq!([canvas.at(4, 0), canvas.at(100, 0)], [plain.at(4, 0), CHOSEN.1]);
-        assert_eq!([canvas.at(100, 1), canvas.at(100, 26)], [CHOSEN.0[0], CHOSEN.0[2]]);
-        assert_eq!(canvas.at(1, 14), plain.at(1, 14));
+    fn a_chosen_item_is_blue_glass_with_round_corners() {
+        for gloss in [&DARK, &LIGHT] {
+            let plain = gloss.surface(200, 28, 0, 28);
+            let mut canvas = gloss.surface(200, 28, 0, 28);
+            gloss.draw_behind(&mut canvas, area(200, 28), Behind::Chosen, 96);
+            assert_eq!([canvas.at(4, 0), canvas.at(1, 14)], [plain.at(4, 0), plain.at(1, 14)]);
+            let [red, blue] = [16, 0].map(|shift| canvas.at(100, 14) >> shift & 0xFF);
+            assert!(blue > red + 40);
+        }
+    }
+
+    /// How much two colours stand out from each other, as the rules for accessible pages count it.
+    fn contrast(one: u32, two: u32) -> f32 {
+        let light = |colour: u32| {
+            let part = |shift: u32| {
+                let part = (colour >> shift & 0xFF) as f32 / 255.0;
+                if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) + 0.05
+        };
+        let (one, two) = (light(one), light(two));
+        one.max(two) / one.min(two)
+    }
+
+    #[test]
+    fn text_on_glass_can_be_read() {
+        for gloss in [&DARK, &LIGHT] {
+            // Menus, opened lists, and buttons in the toolbar.
+            for under in [&gloss.shades[..], &[gloss.flat()], &gloss.raised] {
+                for (pressed, focus) in [(false, false), (true, false), (false, true)] {
+                    let mut canvas = Canvas::new(200, 28);
+                    canvas.fill(area(200, 28), under);
+                    gloss.lay_glass(&mut canvas, area(200, 28), Round::all(5), pressed, focus, 96);
+                    // Where the letters are.
+                    let least = (6..22).map(|y| contrast(canvas.at(100, y), gloss.on_glass)).fold(99.0, f32::min);
+                    assert!(least >= 4.5, "{least} on {under:x?}, pressed {pressed}, focus {focus}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -160,8 +208,8 @@ mod tests {
         assert_eq!(column(false, false, false), [DARK.border, raised[0], raised[2]]);
         assert_eq!(column(false, true, false), [DARK.border, raised[2], raised[0]]);
         assert_eq!(column(false, false, true), [ACCENT, raised[0], raised[2]]);
-        assert_eq!(column(true, false, false), [CHOSEN.1, CHOSEN.0[0], CHOSEN.0[2]]);
-        assert_eq!(column(true, false, true), [CHOSEN.1, 0xFFFFFF, 0xFFFFFF]);
+        assert_eq!(column(true, false, true)[0], DARK.on_glass);
+        assert_ne!(column(true, true, false), column(true, false, false));
     }
 
     #[test]

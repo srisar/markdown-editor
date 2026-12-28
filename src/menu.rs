@@ -418,7 +418,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
         let (text, muted) = if grayed {
             (faint, faint)
         } else if selected && glossy {
-            (0xFFFFFF, 0xFFFFFF)
+            (gloss.on_glass, gloss.on_glass)
         } else {
             (theme.text, muted)
         };

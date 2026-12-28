@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Gdi::*;
 
 use crate::canvas::{Canvas, Round, inside};
 use crate::commands as cmd;
-use crate::gloss;
+use crate::gloss::{self, Gloss};
 use crate::find_bar::{self, Places, Shown};
 use crate::icons;
 use crate::menu::Look;
@@ -61,7 +61,7 @@ struct Skin {
     /// A button under the mouse: the colour, how much of it there is, and its border.
     hover: (u32, u32, Option<u32>),
     /// A lit button, its border and what is on it.
-    active: ([u32; 2], Option<u32>, u32),
+    active: (Option<(u32, u32)>, u32),
     disabled: u32,
 }
 
@@ -75,7 +75,7 @@ const GROUPS_DARK: Skin = Skin {
     divider: 0x30343A,
     name: [0x24272B, 0xAEB7C2],
     hover: (0x444A53, 256, Some(0x666F7A)),
-    active: ([0x453B34; 2], Some(0xB08A68), 0xFBD2B1),
+    active: (Some((0x453B34, 0xB08A68)), 0xFBD2B1),
     disabled: 0x737C87,
 };
 const GROUPS_LIGHT: Skin = Skin {
@@ -87,7 +87,7 @@ const GROUPS_LIGHT: Skin = Skin {
     divider: 0xF4F7FB,
     name: [0xD9E3F0, 0x3E5371],
     hover: (0xD0E1F8, 256, Some(0x8FB0DC)),
-    active: ([0xFCEBDC; 2], Some(0xC07F40), 0x7A4310),
+    active: (Some((0xFCEBDC, 0xC07F40)), 0x7A4310),
     disabled: 0x9AA2AC,
 };
 const GLOSSY_DARK: Skin = Skin {
@@ -99,7 +99,7 @@ const GLOSSY_DARK: Skin = Skin {
     divider: 0x22262B,
     name: [0, 0],
     hover: (0xFFFFFF, 28, None),
-    active: ([0x1F56A0, 0x3D7FD6], None, 0xFFFFFF),
+    active: (None, gloss::DARK.on_glass),
     disabled: 0x7F8893,
 };
 const GLOSSY_LIGHT: Skin = Skin {
@@ -111,7 +111,7 @@ const GLOSSY_LIGHT: Skin = Skin {
     divider: 0xC6CCD5,
     name: [0, 0],
     hover: (0x000000, 22, None),
-    active: ([0x1F56A0, 0x3D7FD6], None, 0xFFFFFF),
+    active: (None, gloss::LIGHT.on_glass),
     disabled: 0x9AA2AC,
 };
 
@@ -714,16 +714,18 @@ impl Toolbar {
                     area.left += pixel;
                 }
             }
-            let (shades, border, amount) = if button.active {
-                (skin.active.0, skin.active.1, 256)
-            } else if is_hot {
-                ([skin.hover.0; 2], skin.hover.2, skin.hover.1)
-            } else {
-                continue;
+            let (colour, border, amount) = match skin.active.0 {
+                Some((colour, border)) if button.active => (colour, Some(border), 256),
+                None if button.active => {
+                    Gloss::of(theme).lay_glass(&mut canvas, area, round, false, false, look.dpi);
+                    continue;
+                }
+                _ if is_hot => (skin.hover.0, skin.hover.2, skin.hover.1),
+                _ => continue,
             };
             match border {
-                Some(border) => canvas.framed(area, round, pixel, border, &shades),
-                None => canvas.shape(area, round, &shades, amount),
+                Some(border) => canvas.framed(area, round, pixel, border, &[colour]),
+                None => canvas.shape(area, round, &[colour], amount),
             }
         }
         (canvas, names)
@@ -743,7 +745,7 @@ impl Toolbar {
             let colour = if !button.enabled {
                 skin.disabled
             } else if button.active {
-                skin.active.2
+                skin.active.1
             } else {
                 button.icon_colour(theme.dark).filter(|_| self.state.get().coloured).unwrap_or(theme.text)
             };
