@@ -95,7 +95,7 @@ pub fn markdown(owner: HWND) -> Option<String> {
 }
 
 fn markdown_format() -> u32 {
-    unsafe { RegisterClipboardFormatW(w!("Markdown Editor text")) }
+    unsafe { RegisterClipboardFormatW(w!("Stryk text")) }
 }
 
 fn read_text(owner: HWND, format: u32) -> Option<String> {

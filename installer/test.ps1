@@ -3,12 +3,17 @@
 param([Parameter(Mandatory)][string]$Setup)
 $ErrorActionPreference = 'Stop'
 
-$app = "$env:LOCALAPPDATA\Programs\Markdown Editor"
-$exe = "$app\markdown-editor.exe"
-$shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Markdown Editor.lnk"
+$app = "$env:LOCALAPPDATA\Programs\Stryk"
+$exe = "$app\stryk.exe"
+$shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Stryk.lnk"
+# What versions up to 0.5.0 leave behind, from when the program had another name.
+$oldExe = "$app\markdown-editor.exe"
+$oldShortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Markdown Editor.lnk"
+$oldKey = 'HKCU:\Software\MarkdownEditor'
+$apps = 'HKCU:\Software\RegisteredApplications'
 $command = 'HKCU:\Software\Classes\MarkdownEditor.Document\shell\open\command'
 $openWith = 'HKCU:\Software\Classes\.md\OpenWithProgids'
-$env:MARKDOWN_EDITOR_CONFIG = Join-Path ([IO.Path]::GetTempPath()) "mdeditor-$PID"
+$env:STRYK_CONFIG = Join-Path ([IO.Path]::GetTempPath()) "stryk-$PID"
 
 function Check([string]$what, [bool]$passed) {
     if (-not $passed) { throw "Failed: $what" }
@@ -24,7 +29,7 @@ function Test-OpenWith {
 }
 # The way that Windows' default apps find the program.
 function Get-Associations {
-    $path = (Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -ErrorAction Ignore).'Markdown Editor'
+    $path = (Get-ItemProperty $apps -ErrorAction Ignore).Stryk
     if ($path -and (Test-Path "HKCU:\$path\FileAssociations")) { Get-ItemProperty "HKCU:\$path\FileAssociations" }
 }
 
@@ -43,10 +48,25 @@ Start-Sleep 2
 Invoke-Quietly $Setup
 Check 'open program closed for the update' ($running.WaitForExit(5000) -and $running.ExitCode -eq 0)
 
+Copy-Item $exe $oldExe
+Copy-Item $shortcut $oldShortcut
+$null = New-Item "$oldKey\Capabilities" -Force
+Set-ItemProperty $apps 'Markdown Editor' 'Software\MarkdownEditor\Capabilities'
+$running = Start-Process $oldExe -PassThru
+$null = $running.Handle
+Check 'program with the old name starts' ($running.WaitForInputIdle(20000) -and -not $running.HasExited)
+Start-Sleep 2
+Invoke-Quietly $Setup
+Check 'program with the old name closed' ($running.WaitForExit(5000) -and $running.ExitCode -eq 0)
+Check 'program with the old name removed' (-not (Test-Path $oldExe) -and -not (Test-Path $oldShortcut))
+Check 'old name not offered any more' (
+    -not (Test-Path $oldKey) -and (Get-Item $apps).Property -notcontains 'Markdown Editor')
+Check 'program with the new name still there' ((Test-Path $exe) -and (Test-Path $shortcut) -and (Get-Associations))
+
 Invoke-Quietly "$app\unins000.exe"
 # The uninstaller finishes in a copy of itself.
 for ($i = 0; $i -lt 50 -and (Test-Path $app); $i++) { Start-Sleep -Milliseconds 200 }
 Check 'program removed' (-not (Test-Path $app))
 Check 'Start menu entry removed' (-not (Test-Path $shortcut))
 Check 'file type removed' (-not (Test-Path $command) -and -not (Test-OpenWith))
-Check 'default app removed' (-not (Get-Associations) -and -not (Test-Path 'HKCU:\Software\MarkdownEditor'))
+Check 'default app removed' (-not (Get-Associations) -and -not (Test-Path 'HKCU:\Software\Stryk'))

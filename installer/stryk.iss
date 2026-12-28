@@ -1,14 +1,18 @@
 ; Builds the installer with Inno Setup 6:
-;   ISCC.exe /DAppVersion=0.1.0 installer\markdown-editor.iss
+;   ISCC.exe /DAppVersion=0.1.0 installer\stryk.iss
 ; Build the program first with: cargo build --release
 #ifndef AppVersion
   #error Pass the version with /DAppVersion=1.2.3
 #endif
-#define AppName "Markdown Editor"
-#define AppExe "markdown-editor.exe"
+#define AppName "Stryk"
+#define AppExe "stryk.exe"
+; What the program was called up to version 0.5.0.
+#define OldName "Markdown Editor"
+#define OldExe "markdown-editor.exe"
+; From the old name. Windows keeps the user's choice under these, so another name would undo it.
 #define FileType "MarkdownEditor.Document"
 #define TextType "MarkdownEditor.Text"
-#define Capabilities "Software\MarkdownEditor\Capabilities"
+#define Capabilities "Software\Stryk\Capabilities"
 
 [Setup]
 ; Never change this: it is how Windows recognises an older version to update.
@@ -36,7 +40,7 @@ UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
 SetupIconFile=..\assets\app.ico
 OutputDir=..\target\installer
-OutputBaseFilename=markdown-editor-{#AppVersion}-setup
+OutputBaseFilename=stryk-{#AppVersion}-setup
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -49,17 +53,24 @@ Source: "..\vendor\scintilla\License.txt"; DestDir: "{app}"; DestName: "Scintill
 Source: "..\vendor\lexilla\License.txt"; DestDir: "{app}"; DestName: "Lexilla licence.txt"; Flags: ignoreversion
 Source: "..\vendor\tabler\LICENSE"; DestDir: "{app}"; DestName: "Tabler Icons licence.txt"; Flags: ignoreversion
 
+[InstallDelete]
+Type: files; Name: "{app}\{#OldExe}"
+Type: files; Name: "{autoprograms}\{#OldName}.lnk"
+Type: files; Name: "{autodesktop}\{#OldName}.lnk"
+
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: none; ValueName: "{#OldName}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\MarkdownEditor"; ValueType: none; Flags: deletekey
 ; Offers the program under "Open with" and in Windows' default apps, without changing which program opens these
 ; files. src/default_app.rs writes the same for a copy that isn't installed.
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "{#Capabilities}"; Flags: uninsdeletevalue
-Root: HKA; Subkey: "Software\MarkdownEditor"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Stryk"; Flags: uninsdeletekey
 Root: HKA; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
-Root: HKA; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Writes and shows markdown"
+Root: HKA; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Edits markdown, text and source code"
 Root: HKA; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#AppExe},0"
 Root: HKA; Subkey: "Software\Classes\{#FileType}"; ValueType: string; ValueData: "Markdown document"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#FileType}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "Markdown document"

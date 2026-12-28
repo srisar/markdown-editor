@@ -342,10 +342,10 @@ pub fn show(
         files.top = top + CHECK_ROW;
     }
     files.controls.extend(&openers);
-    files.section(&dialog, icons::SETTINGS, "Open them with Markdown Editor")?;
+    files.section(&dialog, icons::SETTINGS, "Open them with Stryk")?;
     let lines = [
         "Only you can change this, in the settings of Windows.",
-        "Pick Markdown Editor there for each kind of file.",
+        "Pick Stryk there for each kind of file.",
     ];
     files.lines(&dialog, lines)?;
     files.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, files.top + 8, 220)?);
@@ -610,7 +610,7 @@ impl Content for SettingsWindow<'_> {
         } else if id == DEFAULT_APP {
             if let Err(error) = default_app::choose(dialog.window()) {
                 let text = HSTRING::from(format!("Can't show the settings of Windows: {error}"));
-                unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Markdown Editor"), MB_ICONWARNING) };
+                unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Stryk"), MB_ICONWARNING) };
             }
         } else if id == SCRIPT_FONT {
             self.choose_script_font(dialog);

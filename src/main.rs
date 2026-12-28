@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-//! A fast, native markdown editor for Windows.
+//! A fast, native editor for markdown, text and source code on Windows.
 mod about;
 mod app;
 mod canvas;
@@ -34,8 +34,8 @@ use windows::core::{HSTRING, w};
 
 fn main() {
     if let Err(error) = app::run() {
-        let text = HSTRING::from(format!("Markdown Editor can't start.\n\n{error}"));
-        unsafe { MessageBoxW(None, &text, w!("Markdown Editor"), MB_ICONERROR) };
+        let text = HSTRING::from(format!("Stryk can't start.\n\n{error}"));
+        unsafe { MessageBoxW(None, &text, w!("Stryk"), MB_ICONERROR) };
         std::process::exit(1);
     }
 }

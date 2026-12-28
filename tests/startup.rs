@@ -12,11 +12,11 @@ fn start(name: &str, file: Option<&Path>) -> Vec<f64> {
     let folder = std::env::temp_dir().join(format!("mdeditor-start-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let report = folder.join("report.txt");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_markdown-editor"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_stryk"))
         .arg("--measure-startup")
         .arg(&report)
         .args(file)
-        .env("MARKDOWN_EDITOR_CONFIG", &folder)
+        .env("STRYK_CONFIG", &folder)
         .spawn()
         .unwrap();
     let started = Instant::now();
@@ -53,8 +53,8 @@ fn draws_a_document_that_uses_every_feature() {
 fn closes_when_an_update_asks_it_to() {
     let folder = std::env::temp_dir().join(format!("mdeditor-end-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_markdown-editor"))
-        .env("MARKDOWN_EDITOR_CONFIG", &folder)
+    let mut child = Command::new(env!("CARGO_BIN_EXE_stryk"))
+        .env("STRYK_CONFIG", &folder)
         .spawn()
         .unwrap();
     let started = Instant::now();
@@ -92,7 +92,7 @@ fn closes_when_an_update_asks_it_to() {
 fn window_of(process: u32) -> Option<HWND> {
     let mut window = None;
     loop {
-        window = Some(unsafe { FindWindowExW(None, window, w!("MarkdownEditor"), None) }.ok()?);
+        window = Some(unsafe { FindWindowExW(None, window, w!("Stryk"), None) }.ok()?);
         let mut owner = 0;
         unsafe { GetWindowThreadProcessId(window?, Some(&mut owner)) };
         if owner == process && unsafe { IsWindowVisible(window?) }.as_bool() {

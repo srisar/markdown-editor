@@ -8,21 +8,24 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{Error, HSTRING, PWSTR, Result, w};
 
-/// The files this program is offered for, as in `installer/markdown-editor.iss`.
+/// The files this program is offered for, as in `installer/stryk.iss`.
 pub const ENDINGS: [&str; 3] = [".md", ".markdown", ".txt"];
 
-const APP: &str = "Markdown Editor";
+const APP: &str = "Stryk";
+const EXE: &str = "stryk.exe";
+// From the program's old name. Windows keeps the user's choice under these, so another name would undo it.
 const MARKDOWN: &str = "MarkdownEditor.Document";
 const TEXT: &str = "MarkdownEditor.Text";
-const CAPABILITIES: &str = r"Software\MarkdownEditor\Capabilities";
+const CAPABILITIES: &str = r"Software\Stryk\Capabilities";
+const REGISTERED: &str = r"Software\RegisteredApplications";
 
 /// What the registry has to say for the program at `exe`: keys, names and values.
 fn entries(exe: &Path) -> Vec<(String, &'static str, String)> {
     let exe = exe.display();
     let mut entries = vec![
-        (r"Software\RegisteredApplications".to_string(), APP, CAPABILITIES.to_string()),
+        (REGISTERED.to_string(), APP, CAPABILITIES.to_string()),
         (CAPABILITIES.to_string(), "ApplicationName", APP.to_string()),
-        (CAPABILITIES.to_string(), "ApplicationDescription", "Writes and shows markdown".to_string()),
+        (CAPABILITIES.to_string(), "ApplicationDescription", "Edits markdown, text and source code".to_string()),
         (CAPABILITIES.to_string(), "ApplicationIcon", format!("{exe},0")),
     ];
     for (kind, name) in [(MARKDOWN, "Markdown document"), (TEXT, "Text document")] {
@@ -61,6 +64,14 @@ fn read(key: &str, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&units[..end]))
 }
 
+/// Takes away what offered the program under its old name.
+fn remove_old_name() {
+    unsafe {
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(REGISTERED), w!("Markdown Editor"));
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\MarkdownEditor"));
+    }
+}
+
 /// The program in a command such as `"C:\a.exe" "%1"`.
 fn program(command: &str) -> Option<PathBuf> {
     Some(PathBuf::from(command.strip_prefix('"')?.split_once('"')?.0))
@@ -68,19 +79,20 @@ fn program(command: &str) -> Option<PathBuf> {
 
 /// Tells Windows which files the program opens, and shows the page where the user can choose it for them.
 pub fn choose(owner: HWND) -> Result<()> {
-    // Another copy that is there already stays the one, such as an installed one.
+    // Another copy that is there already stays the one, such as an installed one. One with the old name doesn't.
     let command = read(&format!(r"Software\Classes\{MARKDOWN}\shell\open\command"), "");
-    let exe = match command.as_deref().and_then(program).filter(|exe| exe.is_file()) {
+    let exe = match command.as_deref().and_then(program).filter(|exe| exe.ends_with(EXE) && exe.is_file()) {
         Some(exe) => exe,
         None => std::env::current_exe().map_err(Error::from)?,
     };
     for (key, name, value) in entries(&exe) {
         write(&key, name, &value)?;
     }
+    remove_old_name();
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
         // Older versions of Windows show the page for all programs.
-        let page = w!("ms-settings:defaultapps?registeredAppUser=Markdown%20Editor");
+        let page = w!("ms-settings:defaultapps?registeredAppUser=Stryk");
         let result = ShellExecuteW(Some(owner), w!("open"), page, None, None, SW_SHOWNORMAL);
         // Anything up to 32 is an error.
         if result.0 as usize > 32 { Ok(()) } else { Err(Error::from_thread()) }
@@ -107,24 +119,24 @@ mod tests {
 
     #[test]
     fn every_ending_leads_to_the_program() {
-        let entries = entries(Path::new(r"C:\My apps\markdown-editor.exe"));
+        let entries = entries(Path::new(r"C:\My apps\stryk.exe"));
         let find = |key: &str, name: &str| {
             let found: Vec<_> = entries.iter().filter(|entry| entry.0 == key && entry.1 == name).collect();
             assert_eq!(found.len(), 1, "{key} {name}");
             found[0].2.clone()
         };
-        let capabilities = find(r"Software\RegisteredApplications", "Markdown Editor");
+        let capabilities = find(REGISTERED, APP);
         for ending in ENDINGS {
             let kind = find(&format!(r"{capabilities}\FileAssociations"), ending);
             assert_eq!(find(&format!(r"Software\Classes\{ending}\OpenWithProgids"), &kind), "");
             let command = find(&format!(r"Software\Classes\{kind}\shell\open\command"), "");
-            assert_eq!(command, r#""C:\My apps\markdown-editor.exe" "%1""#);
+            assert_eq!(command, r#""C:\My apps\stryk.exe" "%1""#);
         }
     }
 
     #[test]
     fn the_installer_writes_the_same() {
-        let script = include_str!("../installer/markdown-editor.iss");
+        let script = include_str!("../installer/stryk.iss");
         let quoted = |text: &str| text.replace('"', "\"\"");
         for (key, name, value) in entries(Path::new(r"{app}\{#AppExe}")) {
             let line = script.lines().find(|line| {
@@ -145,7 +157,7 @@ mod tests {
 
     #[test]
     fn what_is_written_can_be_read() {
-        let key = format!(r"Software\MarkdownEditor test {}", std::process::id());
+        let key = format!(r"Software\Stryk test {}", std::process::id());
         write(&key, "Name", "Größe").unwrap();
         assert_eq!((read(&key, "Name").as_deref(), read(&key, "Other")), (Some("Größe"), None));
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&key)) }.ok().unwrap();
@@ -154,7 +166,7 @@ mod tests {
 
     #[test]
     fn the_program_is_found_in_its_command() {
-        let exe = Path::new(r"C:\My apps\markdown-editor.exe");
+        let exe = Path::new(r"C:\My apps\stryk.exe");
         let entries = entries(exe);
         let command = entries.iter().find(|entry| entry.0.ends_with("command")).unwrap();
         assert_eq!(program(&command.2).as_deref(), Some(exe));

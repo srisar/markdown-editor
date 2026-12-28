@@ -2,13 +2,16 @@
 use windows::Win32::Foundation::E_NOINTERFACE;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::AddFontMemResourceEx;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::LoadIconWithScaleDown;
+use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows::core::{Interface, PCWSTR, Result, w};
 
 use crate::commands as cmd;
 
 /// Only what is named here is in it.
 static FONT: &[u8] = include_bytes!("../vendor/tabler/icons.ttf");
-pub const NAME: PCWSTR = w!("Markdown Editor Icons");
+pub const NAME: PCWSTR = w!("Stryk Icons");
 
 macro_rules! icons {
     ($($name:ident = $icon:literal;)*) => {
@@ -240,6 +243,15 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         _ => return None,
     };
     Some(if dark { on_dark } else { on_light })
+}
+
+/// The program's own icon, made smooth in sizes that its file doesn't have.
+pub fn program(size: i32) -> Result<HICON> {
+    unsafe {
+        let module = GetModuleHandleW(None)?;
+        // The number that `build.rs` gives it.
+        LoadIconWithScaleDown(Some(module.into()), PCWSTR(1 as *const u16), size, size)
+    }
 }
 
 /// Makes the font known to GDI in this program. Windows takes it out when the program ends.

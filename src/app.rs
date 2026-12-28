@@ -66,11 +66,11 @@ use crate::viewer::{
     self, Viewer, WM_VIEWER_BUTTON, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
 };
 
-const NAME: &str = "Markdown Editor";
+const NAME: &str = "Stryk";
 /// The argument that shows the guide.
 const GUIDE: &str = "--help";
 /// The window with the guide has a property of this name. A document could have the same title.
-const GUIDE_MARK: PCWSTR = w!("MarkdownEditorGuide");
+const GUIDE_MARK: PCWSTR = w!("StrykGuide");
 /// `lparam` is a `Box<Parsed>`.
 const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
@@ -209,12 +209,12 @@ pub fn run() -> Result<()> {
             lpfnWndProc: Some(window_procedure),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: w!("MarkdownEditor"),
+            lpszClassName: w!("Stryk"),
             ..Default::default()
         };
         RegisterClassExW(&class);
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0), w!("MarkdownEditor"), &HSTRING::from(NAME),
+            WINDOW_EX_STYLE(0), w!("Stryk"), &HSTRING::from(NAME),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1200, 800,
             None, None, Some(instance), None,
         )?;
@@ -223,7 +223,7 @@ pub fn run() -> Result<()> {
         let config = config_folder();
         let settings = config
             .as_ref()
-            .and_then(|folder| std::fs::read_to_string(folder.join("settings.txt")).ok())
+            .and_then(|folder| files::read_settings(folder))
             .map_or_else(Settings::default, |text| Settings::parse(&text));
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let mono = viewer::mono_font(&dwrite);
@@ -659,7 +659,7 @@ impl App {
         }
         unsafe {
             let mut last = None;
-            while let Ok(window) = FindWindowExW(None, last, w!("MarkdownEditor"), None) {
+            while let Ok(window) = FindWindowExW(None, last, w!("Stryk"), None) {
                 if !GetPropW(window, GUIDE_MARK).is_invalid() {
                     if IsIconic(window).as_bool() {
                         let _ = ShowWindow(window, SW_RESTORE);
@@ -1889,7 +1889,7 @@ impl App {
                 menu.item(cmd::HELP, "Help\tF1", true, false);
                 menu.separator();
                 menu.item(cmd::UPDATES, "Check for updates…", true, false);
-                menu.item(cmd::ABOUT, "About Markdown Editor", true, false);
+                menu.item(cmd::ABOUT, "About Stryk", true, false);
             }
             _ => {
                 let settings = self.settings.borrow().clone();
@@ -2463,7 +2463,7 @@ fn process_age_ms() -> f64 {
 }
 
 fn config_folder() -> Option<PathBuf> {
-    match std::env::var_os("MARKDOWN_EDITOR_CONFIG") {
+    match std::env::var_os("STRYK_CONFIG") {
         Some(folder) => Some(folder.into()),
         None => std::env::var_os("APPDATA").map(|folder| Path::new(&folder).join(NAME)),
     }
@@ -2473,7 +2473,7 @@ fn config_folder() -> Option<PathBuf> {
 fn save_text_on_crash() {
     std::panic::set_hook(Box::new(|info| {
         let Some(app) = app() else { return };
-        let mut message = format!("Markdown Editor has to close because of an error.\n\n{info}");
+        let mut message = format!("{NAME} has to close because of an error.\n\n{info}");
         if app.modified()
             && let Some(folder) = &app.config
         {
@@ -2491,15 +2491,9 @@ fn save_text_on_crash() {
 
 /// Shows the program's icon in the title bar and the taskbar, in the sizes for the screen the window is on.
 fn set_window_icons(hwnd: HWND, dpi: u32) {
-    // The number that `build.rs` gives it.
-    let name = PCWSTR(1 as *const u16);
     for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
         unsafe {
-            let Ok(module) = GetModuleHandleW(None) else { return };
-            let size = GetSystemMetricsForDpi(metric, dpi);
-            let Ok(icon) = LoadImageW(Some(module.into()), name, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) else {
-                continue;
-            };
+            let Ok(icon) = icons::program(GetSystemMetricsForDpi(metric, dpi)) else { continue };
             let old = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
             if old.0 != 0 {
                 let _ = DestroyIcon(HICON(old.0 as *mut _));

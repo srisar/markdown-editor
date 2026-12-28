@@ -243,7 +243,7 @@ impl App {
             code = viewer::CodeLook { numbers: settings.line_numbers, wrap: true, indent: settings.indent };
         }
         let base = self.path.borrow().as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        let title = if self.shows_guide() { "Markdown Editor Help".into() } else { self.name() };
+        let title = if self.shows_guide() { "Stryk Help".into() } else { self.name() };
         viewer::Print { doc, base, fonts, code, is_plain, title }
     }
 

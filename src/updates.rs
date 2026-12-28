@@ -144,7 +144,7 @@ fn ask<T>(get: impl Fn() -> Result<T>) -> Result<T> {
 fn get(host: PCWSTR, path: PCWSTR) -> Result<(u32, String)> {
     unsafe {
         // GitHub wants every program to have a name.
-        let name = w!("Markdown-Editor");
+        let name = w!("Stryk");
         let session = Handle::new(WinHttpOpen(name, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
         WinHttpSetTimeouts(session.0, PATIENCE, PATIENCE, PATIENCE, PATIENCE)?;
         let server = Handle::new(WinHttpConnect(session.0, host, INTERNET_DEFAULT_HTTPS_PORT, 0))?;

@@ -1,4 +1,4 @@
-# Markdown Editor help
+# Stryk help
 
 Write markdown on the left and see how it looks on the right, or type straight into the preview.
 This guide is part of the program, so it is also there without the internet.

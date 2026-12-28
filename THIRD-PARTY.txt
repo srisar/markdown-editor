@@ -1,4 +1,4 @@
-Markdown Editor contains the software below, each under its own licence.
+Stryk contains the software below, each under its own licence.
 Scintilla and Lexilla (https://www.scintilla.org) and Tabler Icons (https://tabler.io/icons) have theirs in files of their own.
 
 --------------------------------------------------------------------------------

@@ -1,6 +1,6 @@
-# Developing Markdown Editor
+# Developing Stryk
 
-Markdown Editor is written in Rust with plain Win32, through Microsoft's `windows` crate. The editor is
+Stryk is written in Rust with plain Win32, through Microsoft's `windows` crate. The editor is
 [Scintilla](https://www.scintilla.org), built from source; the preview is drawn directly with Direct2D and DirectWrite.
 There is no browser and no user interface framework in it.
 
@@ -10,7 +10,7 @@ Needs Rust and the Visual Studio C++ build tools.
 
 ```bash
 cargo build --release
-./target/release/markdown-editor.exe notes.md
+./target/release/stryk.exe notes.md
 ```
 
 The result is a single `.exe` that also runs without being installed.
@@ -30,8 +30,11 @@ The test about cancelling is for running on its own: `cargo test cancelling -- -
 
 - The guide behind F1 is `assets/help.md`. When a shortcut changes, change it there too.
 - **Help > Check for updates** asks GitHub for the last release of this repository.
-- `src/default_app.rs` and `installer/markdown-editor.iss` tell Windows the same about the files the program opens. A test
+- `src/default_app.rs` and `installer/stryk.iss` tell Windows the same about the files the program opens. A test
   compares them.
+- Up to version 0.5.0 the program was called Markdown Editor. The installer's `AppId` and the file types
+  `MarkdownEditor.Document` and `MarkdownEditor.Text` stay as they are, because Windows finds older copies and the
+  user's chosen program by them. `read_settings` in `src/files.rs` still finds the settings from back then.
 - `THIRD-PARTY.txt` has the licences of the crates that end up in the program. Update it when those change.
 - `build.rs` has Windows load the libraries for printing and for the internet only when they are used, because loading
   them at the start takes time.
@@ -48,7 +51,7 @@ git push origin v1.2.3
 ```
 
 The installer is then attached to a new GitHub release. It installs for the current user, without
-administrator rights. Its script is `installer/markdown-editor.iss`.
+administrator rights. Its script is `installer/stryk.iss`.
 
 ## Layout
 
@@ -78,9 +81,9 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
   `core/src/cells.rs` and `core/src/table.rs` those of tables, and `core/src/listing.rs` those of code.
   `src/viewer/editing.rs` has the caret and `src/viewer/bar.rs` the bar. The keys and commands are in
   `src/app/preview_editing.rs`, `src/app/table_editing.rs` and `src/app/code_editing.rs`.
-- `assets/`: the guide, and the program's icon. `icon.svg` is the drawing; `app.ico` has every size, with the small ones drawn
-  separately so that they are sharp. `build.rs` puts it into the program.
+- `assets/`: the guide, and the program's icon. `app.ico` has every size, and `build.rs` puts it into the program.
+  `logo.png` is the largest one, for the README.
 - `vendor/`: the source code of Scintilla and Lexilla, and the font with the icons.
 
-Settings are kept in `%APPDATA%\Markdown Editor\settings.txt`; set `MARKDOWN_EDITOR_CONFIG` to use another folder.
+Settings are kept in `%APPDATA%\Stryk\settings.txt`; set `STRYK_CONFIG` to use another folder.
 `--measure-startup <report> [file]` writes the milliseconds until the editor and the preview were drawn, then closes.

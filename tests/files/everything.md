@@ -2,7 +2,7 @@
 title: Sample
 ---
 
-# Markdown Editor
+# Stryk
 
 A **fast**, *native* editor with `inline code`, ~~strikes~~, ***both***, a [web link](https://example.com), a bare https://example.org/a_b, and a footnote[^1]. Unicode: naïve café 日本語 😀.
 

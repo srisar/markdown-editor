@@ -20,7 +20,7 @@ subsetter.subset(font)
 
 # Tabler's own name could be installed on the computer, with other icons in it.
 for record in font["name"].names:
-    record.string = {2: "Regular", 5: "Version 1.0"}.get(record.nameID, "Markdown Editor Icons")
+    record.string = {2: "Regular", 5: "Version 1.0"}.get(record.nameID, "Stryk Icons")
 # The outlines are drawn from their left edge, which the original doesn't store.
 for name, (width, _) in list(font["hmtx"].metrics.items()):
     glyph = font["glyf"][name]

@@ -11,13 +11,13 @@ authors = ["Gravitide"]
 repository = "https://github.com/srisar/markdown-editor"
 
 [package]
-name = "markdown-editor"
+name = "stryk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "A fast, native markdown editor for Windows"
+description = "A fast, native editor for markdown, text and source code on Windows"
 
 [dependencies]
 mdcore = { path = "core" }
