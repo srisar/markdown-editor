@@ -31,7 +31,9 @@ const PAD: i32 = 20;
 const BUTTON: i32 = 96;
 
 /// How long to wait for each step, in milliseconds.
-const PATIENCE: i32 = 30_000;
+const PATIENCE: i32 = 8_000;
+/// How often to try. A connection that hangs is better started again than waited for.
+const TRIES: usize = 3;
 /// Far more than an answer has.
 const MOST: usize = 1 << 20;
 
@@ -58,7 +60,7 @@ pub fn show(owner: HWND, look: Look) -> Result<()> {
     let window = dialog.window().0 as usize;
     std::thread::spawn(move || {
         // The window can be closed by now; then nobody listens any more.
-        if sender.send(get(HOST, LATEST)).is_ok() {
+        if sender.send(ask(|| get(HOST, LATEST))).is_ok() {
             let _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_COMMAND, WPARAM(ANSWERED as usize), LPARAM(0)) };
         }
     });
@@ -135,6 +137,11 @@ impl Drop for Handle {
     }
 }
 
+/// Tries until there is an answer, whatever that is.
+fn ask<T>(get: impl Fn() -> Result<T>) -> Result<T> {
+    (1..TRIES).find_map(|_| get().ok()).map_or_else(get, Ok)
+}
+
 /// Gets a page over HTTPS: the status and the text.
 fn get(host: PCWSTR, path: PCWSTR) -> Result<(u32, String)> {
     unsafe {
@@ -189,14 +196,27 @@ mod tests {
         assert_eq!(told(&Err(Error::from_hresult(E_FAIL))).1, Some(false));
     }
 
+    #[test]
+    fn a_connection_that_fails_is_tried_again() {
+        let after = |failures: usize| {
+            let tries = std::cell::Cell::new(0);
+            let answer = ask(|| {
+                tries.set(tries.get() + 1);
+                if tries.get() > failures { Ok(()) } else { Err(Error::from_hresult(E_FAIL)) }
+            });
+            (answer.is_ok(), tries.get())
+        };
+        assert_eq!([after(0), after(1), after(2), after(9)], [(true, 1), (true, 2), (true, 3), (false, 3)]);
+    }
+
     /// Needs the internet: `cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn github_answers() {
-        let (status, text) = get(HOST, w!("/repos/rust-lang/rust/releases/latest")).unwrap();
+        let (status, text) = ask(|| get(HOST, w!("/repos/rust-lang/rust/releases/latest"))).unwrap();
         assert_eq!(status, 200, "{text}");
         assert!(version_in(&text).is_some_and(|version| is_newer(version, "1.80.0")), "{text}");
-        assert_eq!(get(HOST, w!("/repos/rust-lang/there-is-nothing-here/releases/latest")).unwrap().0, 404);
+        assert_eq!(ask(|| get(HOST, w!("/repos/rust-lang/there-is-nothing-here/releases/latest"))).unwrap().0, 404);
         assert!(get(w!("there-is-nothing-here.invalid"), w!("/")).is_err());
     }
 }

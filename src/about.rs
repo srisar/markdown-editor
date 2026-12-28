@@ -2,19 +2,23 @@
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, Result};
+use windows::core::{PCWSTR, Result, w};
 
 use crate::dialog::{Content, Dialog, FIELD};
 use crate::menu::Look;
 use crate::updates::VERSION;
 
 const WIDTH: i32 = 420;
-const HEIGHT: i32 = 230;
+const HEIGHT: i32 = 250;
 const PAD: i32 = 24;
 const ICON: i32 = 64;
 const LEFT: i32 = PAD + ICON + 20;
 const BUTTON: i32 = 96;
+
+const WEBSITE: i32 = 10;
+const SOURCE: i32 = 11;
 
 struct About {
     icon: HICON,
@@ -36,15 +40,19 @@ pub fn show(owner: HWND, look: Look) -> Result<()> {
     let lines = [
         (58, format!("Version {VERSION}")),
         (90, "A fast markdown editor for Windows.".to_string()),
-        (122, "Made with Scintilla, by Neil Hodgson, and Tabler Icons,".to_string()),
-        (144, "by Paweł Kuna. Their licences are beside the program.".to_string()),
+        (122, "Built by Gravitide from Sri Lanka with love.".to_string()),
+        (154, "Uses Scintilla and Tabler Icons.".to_string()),
     ];
     // Until the dialog is gone, these still have to be there.
     let shown = lines.iter().try_for_each(|(top, text)| {
         dialog.label(text, LEFT, *top - 4, WIDTH - LEFT - 8).map(|_| ())
     });
-    let button = dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - BUTTON, HEIGHT - 18 - FIELD, BUTTON);
-    if let (Ok(()), Ok(button)) = (&shown, &button) {
+    let top = HEIGHT - 18 - FIELD;
+    let shown = shown
+        .and_then(|()| dialog.button(WEBSITE, "gravitide.dev", PAD, top, 120))
+        .and_then(|_| dialog.button(SOURCE, "Source code", PAD + 128, top, 110));
+    let button = dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - BUTTON, top, BUTTON);
+    if let (Ok(_), Ok(button)) = (&shown, &button) {
         dialog.run(&about, *button);
     }
     drop(dialog);
@@ -52,7 +60,7 @@ pub fn show(owner: HWND, look: Look) -> Result<()> {
         let _ = DestroyIcon(about.icon);
         let _ = DeleteObject(about.name.into());
     }
-    shown.and(button.map(|_| ()))
+    shown.and(button).map(|_| ())
 }
 
 impl Content for About {
@@ -70,8 +78,12 @@ impl Content for About {
     }
 
     fn command(&self, dialog: &Dialog, id: i32, _: u32) {
-        if id == IDCANCEL.0 {
-            dialog.close();
-        }
+        let page = match id {
+            WEBSITE => w!("https://gravitide.dev"),
+            SOURCE => w!("https://github.com/srisar/markdown-editor"),
+            _ if id == IDCANCEL.0 => return dialog.close(),
+            _ => return,
+        };
+        unsafe { ShellExecuteW(Some(dialog.window()), w!("open"), page, None, None, SW_SHOWNORMAL) };
     }
 }
