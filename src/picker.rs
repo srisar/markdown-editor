@@ -1,4 +1,4 @@
-//! A drop-down for choosing from a long list, such as the fonts: a search box above the names.
+//! A drop-down for choosing from a list. A long one, such as the fonts, has a search box above the names.
 use std::cell::{Cell, RefCell};
 
 use mdcore::minimap::Scroll;
@@ -57,6 +57,8 @@ pub struct List {
     pub words: Vec<String>,
     /// Whether something else can be typed.
     pub can_type: bool,
+    /// Whether there is a search box. Without one, the list is as wide as its field.
+    pub can_search: bool,
 }
 
 pub enum Picked {
@@ -124,7 +126,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
         RegisterClassExW(&class);
         let drawing = Drawing::new(look)?;
         let owner = GetAncestor(owner, GA_ROOT);
-        let area = place(field, look);
+        let area = place(field, look, names);
         let window = CreateWindowExW(
             WS_EX_TOOLWINDOW, w!("StrykPicker"), &HSTRING::from(names.title), WS_POPUP | WS_CLIPCHILDREN,
             area.left, area.top, area.right - area.left, area.bottom - area.top,
@@ -138,7 +140,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             )
         };
         let line = look.text_height();
-        let top = (header(look) - line) / 2;
+        let top = (header(look, names) - line) / 2;
         let inside = RECT {
             left: icon_left(look) + look.scale(24),
             top,
@@ -148,7 +150,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
         let list_style = LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT;
         let below = RECT {
             left: 1,
-            top: header(look) + edge(look),
+            top: header(look, names) + edge(look),
             right: area.right - area.left - 1,
             bottom: area.bottom - area.top - 1 - edge(look),
         };
@@ -179,8 +181,11 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
     }
 }
 
-/// The height of the part with the search box.
-fn header(look: &Look) -> i32 {
+/// The height of the part with the search box, or of the border if there is none.
+fn header(look: &Look, names: &List) -> i32 {
+    if !names.can_search {
+        return 1;
+    }
     look.scale(if look.glossy.get() { GLOSSY_SEARCH } else { SEARCH })
 }
 
@@ -200,14 +205,17 @@ fn surface(look: &Look) -> u32 {
 }
 
 /// Under the field, or above it where there is no room below.
-unsafe fn place(around: RECT, look: &Look) -> RECT {
+unsafe fn place(around: RECT, look: &Look, names: &List) -> RECT {
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         let _ = GetMonitorInfoW(MonitorFromRect(&around, MONITOR_DEFAULTTONEAREST), &mut monitor);
     }
     let (screen, gap) = (monitor.rcWork, look.scale(3));
-    let width = look.scale(WIDTH).max(around.right - around.left);
-    let height = header(look) + look.scale(ROWS * ROW) + 2 * edge(look) + 1;
+    let field = around.right - around.left;
+    let width = if names.can_search { look.scale(WIDTH).max(field) } else { field };
+    // What is searched stays as high, however many names match.
+    let rows = if names.can_search { ROWS } else { ROWS.min(names.names.len() as i32) };
+    let height = header(look, names) + rows * look.scale(ROW) + 2 * edge(look) + 1;
     let below = around.bottom + gap;
     let above = around.top - gap - height;
     let top = if below + height > screen.bottom && above >= screen.top { above } else { below };
@@ -227,7 +235,12 @@ impl Picker<'_> {
             let _ = SetWindowSubclass(self.list, Some(list_procedure), 1, this);
             self.fill();
             let _ = ShowWindow(self.window, SW_SHOW);
-            let _ = SetFocus(Some(self.edit));
+            if self.names.can_search {
+                let _ = SetFocus(Some(self.edit));
+            } else {
+                let _ = ShowWindow(self.edit, SW_HIDE);
+                let _ = SetFocus(Some(self.list));
+            }
 
             let mut message = MSG::default();
             while !self.done.get() {
@@ -349,7 +362,7 @@ impl Picker<'_> {
         let (client, look) = (self.client(), self.look);
         RECT {
             left: client.right - 1 - look.scale(BAR),
-            top: header(look) + edge(look),
+            top: header(look, self.names) + edge(look),
             right: client.right - 1,
             bottom: client.bottom - 1 - edge(look),
         }
@@ -456,14 +469,15 @@ impl Picker<'_> {
         self.redraw_bar();
     }
 
-    /// Handles a key in the search box. Returns true if it did.
+    /// Handles a key, in the search box or in a list without one. Returns true if it did.
     fn key(&self, key: VIRTUAL_KEY) -> bool {
         match key {
             VK_DOWN => self.move_by(1),
             VK_UP => self.move_by(-1),
             VK_NEXT => self.move_by(ROWS as isize - 1),
             VK_PRIOR => self.move_by(1 - ROWS as isize),
-            VK_RETURN => self.pick_current(),
+            // F4 also opens the lists of a dialog.
+            VK_RETURN | VK_F4 => self.pick_current(),
             VK_ESCAPE | VK_TAB => self.close(None),
             _ => return false,
         }
@@ -473,11 +487,18 @@ impl Picker<'_> {
     /// Everything but the names and the text.
     fn draw_behind(&self, client: RECT) -> Canvas {
         let (look, theme) = (self.look, self.look.theme());
-        let (header, pixel) = (header(look), look.scale(1).max(1));
+        let (header, pixel) = (header(look, self.names), look.scale(1).max(1));
         let top = RECT { bottom: header, ..client };
         let mut canvas = Canvas::new(client.right, client.bottom);
         canvas.fill(client, &[surface(look)]);
         let border = if look.glossy.get() {
+            look.gloss().border
+        } else {
+            theme.border
+        };
+        if !self.names.can_search {
+            // The names start at the border.
+        } else if look.glossy.get() {
             let gloss = look.gloss();
             canvas.fill(top, &[gloss.shades[0], surface(look)]);
             canvas.fill(RECT { top: header - 2 * pixel, bottom: header - pixel, ..client }, &gloss.line[..1]);
@@ -488,12 +509,10 @@ impl Picker<'_> {
             let below = RECT { top: area.top + pixel, bottom: area.bottom + pixel, ..area };
             canvas.shape(below, round, &[gloss.shine], 256);
             canvas.framed(area, round, pixel, gloss.accent, &[theme.editor]);
-            gloss.border
         } else {
             canvas.fill(top, &[theme.editor]);
             canvas.fill(RECT { top: header - 1, ..top }, &[theme.border]);
-            theme.border
-        };
+        }
         for edge in [
             RECT { bottom: 1, ..client },
             RECT { top: client.bottom - 1, ..client },
@@ -518,8 +537,12 @@ impl Picker<'_> {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.window, &mut paint);
             let client = self.client();
-            let under = header(look) - 1;
+            let under = header(look, self.names) - 1;
             self.draw_behind(client).show(dc);
+            if !self.names.can_search {
+                let _ = EndPaint(self.window, &paint);
+                return;
+            }
 
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(bgr(theme.muted) as u32));
@@ -548,8 +571,37 @@ impl Picker<'_> {
             glass: (selected && glossy).then(|| self.look.gloss()),
             text: if selected && glossy { self.look.gloss().on_glass } else { theme.text },
         };
+        if self.names.fonts.is_empty() {
+            return self.draw_plain_row(item, &self.name(index), row);
+        }
         // Nothing useful can be done if a row can't be drawn; the others still can.
         let _ = self.drawing.row(item, &self.name(index), self.names.fonts.get(index), self.names.sample, row);
+    }
+}
+
+impl Picker<'_> {
+    /// Writes a name as in the menus. Unlike DirectWrite, that also finds the letters of other languages where
+    /// the font of Windows was replaced by one without them.
+    fn draw_plain_row(&self, item: &DRAWITEMSTRUCT, name: &str, row: Row) {
+        let (dc, area) = (item.hDC, item.rcItem);
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        let whole = RECT { left: 0, top: 0, right: width, bottom: height };
+        let mut canvas = Canvas::new(width, height);
+        canvas.fill(whole, &[row.fill]);
+        if let Some(gloss) = &row.glass {
+            gloss.draw_behind(&mut canvas, whole, Behind::Chosen, self.look.dpi);
+        }
+        canvas.show_at(dc, area.left, area.top);
+        let pad = self.look.scale(PAD);
+        let mut words = RECT { left: area.left + pad, right: area.right - pad, ..area };
+        let mut units: Vec<u16> = name.encode_utf16().collect();
+        unsafe {
+            let before = SelectObject(dc, self.look.text.into());
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(bgr(row.text) as u32));
+            DrawTextW(dc, &mut units, &mut words, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            SelectObject(dc, before);
+        }
     }
 }
 
@@ -697,6 +749,8 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
         match message {
             WM_PAINT => picker.paint(),
             WM_ERASEBKGND => return LRESULT(1),
+            // Alt+F4 must not destroy the window while `run` still waits for it.
+            WM_CLOSE => picker.close(None),
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => picker.close(None),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => picker.press_bar(point().0, point().1),
             WM_MOUSEMOVE => picker.mouse_moved(point().0, point().1),
@@ -741,7 +795,7 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
     }
 }
 
-/// Lets the search box, which always has the focus, also move through the list.
+/// Lets the search box, which has the focus if there is one, also move through the list.
 extern "system" fn edit_procedure(
     edit: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, picker: usize,
 ) -> LRESULT {
@@ -769,7 +823,8 @@ extern "system" fn edit_procedure(
     }
 }
 
-/// Selects what the mouse is over and picks it when clicked, without taking the focus.
+/// Selects what the mouse is over and picks it when clicked, without taking the focus. Without a search box, the
+/// list has the focus.
 extern "system" fn list_procedure(
     list: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, picker: usize,
 ) -> LRESULT {
@@ -779,7 +834,19 @@ extern "system" fn list_procedure(
             let found = picker.ask(list, LB_ITEMFROMPOINT, 0, lparam.0);
             (found >> 16 == 0).then_some((found & 0xFFFF) as usize)
         };
+        let key = VIRTUAL_KEY(wparam.0 as u16);
         match message {
+            WM_KEYDOWN if picker.key(key) => LRESULT(0),
+            WM_SYSKEYDOWN if matches!(key, VK_UP | VK_DOWN) => {
+                picker.pick_current();
+                LRESULT(0)
+            }
+            // Windows goes to the first and last name, and to the next one with a typed letter.
+            WM_KEYDOWN | WM_CHAR => {
+                let result = DefSubclassProc(list, message, wparam, lparam);
+                picker.redraw_bar();
+                result
+            }
             WM_MOUSEMOVE => {
                 if picker.mouse.replace(lparam) != lparam
                     && let Some(row) = under_mouse()

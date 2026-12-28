@@ -97,7 +97,8 @@ impl App {
         let button = cmd::MODE_MENU;
         let place = if in_toolbar { Some(self.toolbar_place(button)) } else { self.status_place(button) };
         let Some(area) = place else { return };
-        let list = List { title: "languages", names, fonts: Vec::new(), sample: "", words, can_type: false };
+        let fonts = Vec::new();
+        let list = List { title: "languages", names, fonts, sample: "", words, can_type: false, can_search: true };
         if !in_toolbar {
             self.set_status_hot(Some(cmd::MODE_MENU));
         }

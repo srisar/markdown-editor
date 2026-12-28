@@ -305,6 +305,7 @@ pub fn show(
             sample: "",
             words: Vec::new(),
             can_type: false,
+            can_search: true,
         }
     });
     for (index, (name, font)) in FONTS.iter().enumerate() {
@@ -404,6 +405,9 @@ pub fn show(
     let help = "Windows lets only you change this. Pick Stryk there for each kind of file.";
     files.section(&dialog, icons::SETTINGS, "Open them with Stryk", help)?;
     files.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, files.top, 220)?);
+    for id in [SCRIPT, LANGUAGE] {
+        dialog.add_search(id, "languages");
+    }
     dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, HEIGHT - 12 - FIELD, 96)?;
 
     let window = SettingsWindow {
@@ -507,8 +511,15 @@ impl SettingsWindow<'_> {
         let names: Vec<String> = std::iter::once(AUTOMATIC.to_string()).chain(families).collect();
         let mut fonts = names.clone();
         fonts[0].clear();
-        let choices =
-            List { title: "fonts", names, fonts, sample: script.sample, words: Vec::new(), can_type: false };
+        let choices = List {
+            title: "fonts",
+            names,
+            fonts,
+            sample: script.sample,
+            words: Vec::new(),
+            can_type: false,
+            can_search: true,
+        };
         let chosen = match self.script_font() {
             None => Some(0),
             Some(font) => choices.names.iter().position(|name| name.eq_ignore_ascii_case(&font)),
