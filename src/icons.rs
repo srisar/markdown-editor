@@ -127,6 +127,7 @@ icons! {
     UNFOLD_ALL = "\u{EA28}";
     MINIMAP = "\u{EAD9}";
     PLUS = "\u{EB0B}";
+    NEW_WINDOW = "\u{EFD7}";
     FOLDER = "\u{F918}";
 }
 
@@ -134,6 +135,7 @@ icons! {
 pub fn of(command: u16) -> Option<&'static str> {
     Some(match command {
         cmd::NEW => NEW,
+        cmd::NEW_WINDOW => NEW_WINDOW,
         cmd::OPEN => OPEN,
         cmd::SAVE => SAVE,
         cmd::SAVE_AS => SAVE_AS,

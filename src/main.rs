@@ -14,6 +14,7 @@ mod gloss;
 mod go_to;
 mod icons;
 mod images;
+mod instance;
 mod link_box;
 mod menu;
 mod menu_bar;

@@ -1,5 +1,6 @@
 //! The main window: toolbar, editor, preview and status bar.
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,7 +26,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Ole::{OleInitialize, RevokeDragDrop};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreciseAsFileTime};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, GetProcessTimes};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::{
     DRAWITEMSTRUCT, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, SetWindowTheme, WM_MOUSELEAVE,
@@ -54,6 +55,7 @@ use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown};
 use crate::icons;
+use crate::instance::{self, Family};
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
@@ -71,11 +73,17 @@ use crate::viewer::{
 const NAME: &str = "Stryk";
 /// The argument that shows the guide.
 const GUIDE: &str = "--help";
+/// The argument for an empty window.
+const NEW_WINDOW: &str = "--new";
 /// The window with the guide has a property of this name. A document could have the same title.
 const GUIDE_MARK: PCWSTR = w!("StrykGuide");
 /// `lparam` is a `Box<Parsed>`.
 const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
+/// There may be files that other programs handed over.
+const WM_OPEN_FILES: u32 = WM_APP + 3;
+/// How long to wait for others that start at the same time, in milliseconds.
+const WAIT_FOR_OTHERS: u32 = 5000;
 
 const STATUS: i32 = 26;
 /// Between the toolbar and the text of the editor.
@@ -124,6 +132,9 @@ pub struct App {
     map: minimap::Minimap,
     settings: RefCell<Settings>,
     config: Option<PathBuf>,
+    family: Family,
+    /// Files that other programs handed over, and that aren't open yet.
+    waiting: RefCell<Vec<PathBuf>>,
     /// All documents, in the order of their tabs, and which of them is in use.
     tabs: RefCell<Vec<tabs::Tab>>,
     tab: Cell<usize>,
@@ -210,11 +221,22 @@ pub fn run() -> Result<()> {
         arguments.next();
         measure = arguments.next().map(PathBuf::from);
     }
-    let is_guide = arguments.peek().is_some_and(|argument| argument == GUIDE);
-    if is_guide {
-        arguments.next();
+    let is_guide = arguments.next_if(|argument| argument == GUIDE).is_some();
+    let is_new = arguments.next_if(|argument| argument == NEW_WINDOW).is_some();
+    let files: Vec<_> = arguments.map(|path| std::path::absolute(&path).unwrap_or(path.into())).collect();
+
+    let config = config_folder();
+    let family = Family::new(config.as_deref());
+    // Neither of these takes files that are opened in Windows.
+    let is_apart = is_guide || measure.is_some();
+    let mut lock = None;
+    if !is_apart {
+        // Several files can be opened at once, each with a program of its own. The first of them opens the window.
+        lock = family.lock(if files.is_empty() { 0 } else { WAIT_FOR_OTHERS });
+        if !files.is_empty() && !is_new && family.hand_over(&files) {
+            return Ok(());
+        }
     }
-    let file = arguments.next().map(|path| std::path::absolute(&path).unwrap_or(path.into()));
 
     unsafe {
         OleInitialize(None)?;
@@ -236,7 +258,6 @@ pub fn run() -> Result<()> {
         )?;
         set_window_icons(hwnd, GetDpiForWindow(hwnd));
 
-        let config = config_folder();
         let settings = config
             .as_ref()
             .and_then(|folder| files::read_settings(folder))
@@ -268,6 +289,8 @@ pub fn run() -> Result<()> {
             viewer: Viewer::new(hwnd, instance, dwrite, viewer_fonts(&settings, mono), code_look(&settings))?,
             map: minimap::Minimap::new(hwnd, instance)?,
             config,
+            family,
+            waiting: RefCell::default(),
             tabs: RefCell::default(),
             tab: Cell::new(0),
             tab_bar: tab_bar::TabBar::new(hwnd, instance)?,
@@ -307,7 +330,11 @@ pub fn run() -> Result<()> {
             app.guide.set(Some(app.view()));
             SetPropW(hwnd, GUIDE_MARK, Some(HANDLE(1 as _)))?;
         }
-        app.start(file)?;
+        app.start(&files, is_new)?;
+        if !is_apart {
+            family.join(hwnd);
+        }
+        drop(lock);
 
         let (accelerators, searching) = (cmd::accelerators(true)?, cmd::accelerators(false)?);
         let mut message = MSG::default();
@@ -330,12 +357,17 @@ pub fn run() -> Result<()> {
         }
     }
     // Release the drawing surfaces now: Direct2D crashes if that is left until the process ends.
-    APP.take();
+    let app = APP.take();
+    // Files that arrived during the last question, to which the answer was to close.
+    let files = app.map(|app| app.waiting.take()).unwrap_or_default();
+    if !files.is_empty() {
+        start_another(files)?;
+    }
     Ok(())
 }
 
 impl App {
-    fn start(&self, file: Option<PathBuf>) -> Result<()> {
+    fn start(&self, files: &[PathBuf], is_new: bool) -> Result<()> {
         unsafe {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
@@ -354,8 +386,10 @@ impl App {
             self.guide.set(Some(view));
             self.settings.borrow_mut().view = View::Preview;
             self.update_status();
-        } else if let Some(file) = file {
-            self.open_file(&file);
+        } else {
+            for file in files {
+                self.open_file(file);
+            }
         }
         self.update_title();
 
@@ -363,8 +397,8 @@ impl App {
             let settings = self.settings.borrow();
             (settings.window, settings.maximized && !self.shows_guide())
         };
-        // The guide is beside the document, and not exactly on top of it.
-        let aside = if self.shows_guide() { self.scale(40) } else { 0 };
+        // These are beside the window that is there, and not exactly on top of it.
+        let aside = if self.shows_guide() || is_new { self.scale(40) } else { 0 };
         unsafe {
             if let Some([x, y, width, height]) = window {
                 let (x, y) = (x + aside, y + aside);
@@ -707,8 +741,7 @@ impl App {
                 last = Some(window);
             }
         }
-        let opened = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(GUIDE).spawn());
-        if let Err(error) = opened {
+        if let Err(error) = start_another([GUIDE]) {
             self.notify(&format!("Can't open the guide: {error}"));
         }
     }
@@ -966,6 +999,7 @@ impl App {
             self.sci.send(SCI_SETREADONLY, 0, 0);
             self.set_view(view);
             let _ = unsafe { RemovePropW(self.hwnd, GUIDE_MARK) };
+            self.family.join(self.hwnd);
         }
         self.leave_preview();
         // A new document is of the kind that was there before, and a file that is only read again stays as it is.
@@ -1873,6 +1907,7 @@ impl App {
         match which {
             cmd::FILE_MENU => {
                 menu.item(cmd::NEW, "New\tCtrl+N", true, false);
+                menu.item(cmd::NEW_WINDOW, "New window", true, false);
                 menu.item(cmd::OPEN, "Open…\tCtrl+O", true, false);
                 let mut recent = Menu::new()?;
                 let paths = self.settings.borrow().recent.clone();
@@ -2045,6 +2080,11 @@ impl App {
         match command {
             cmd::FILE_MENU..=cmd::HELP_MENU => {
                 let _ = self.show_menu(command);
+            }
+            cmd::NEW_WINDOW => {
+                if let Err(error) = start_another([NEW_WINDOW]) {
+                    self.notify(&format!("Can't open a window: {error}"));
+                }
             }
             cmd::NEW => {
                 self.add_tab();
@@ -2309,6 +2349,7 @@ impl App {
                 return None;
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF != 0 => unsafe {
+                instance::was_used(self.hwnd);
                 // Asking a question from here would interfere with activation.
                 let _ = PostMessageW(Some(self.hwnd), WM_CHECK_FILE, WPARAM(0), LPARAM(0));
                 return None;
@@ -2323,6 +2364,21 @@ impl App {
                 if !self.show_context_menu(HWND(wparam.0 as _), lparam).unwrap_or(false) {
                     return None;
                 }
+            }
+            WM_COPYDATA => match instance::received(lparam) {
+                Some(files) => {
+                    self.waiting.borrow_mut().extend(files);
+                    self.open_waiting_later();
+                    // Anything but 0 says that they arrived.
+                    return Some(LRESULT(1));
+                }
+                None => return None,
+            },
+            WM_OPEN_FILES => self.open_waiting(),
+            // A dialog or a menu was closed.
+            WM_ENABLE | WM_EXITMENULOOP => {
+                self.open_waiting_later();
+                return None;
             }
             // Not during another question. When that is closed, this window becomes active, and this comes again.
             WM_CHECK_FILE if !unsafe { IsWindowEnabled(self.hwnd) }.as_bool() => {}
@@ -2421,6 +2477,7 @@ impl App {
             // Windows is shutting down, or an installer wants to update this program. The question
             // about unsaved changes was already asked by the message above.
             WM_ENDSESSION if wparam.0 != 0 => {
+                self.waiting.take();
                 if !self.shows_guide() {
                     self.save_settings();
                 }
@@ -2535,6 +2592,11 @@ fn process_age_ms() -> f64 {
         let _ = GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user);
         ticks(GetSystemTimePreciseAsFileTime()).saturating_sub(ticks(*created)) as f64 / 10_000.0
     }
+}
+
+/// Starts this program once more.
+fn start_another(arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> io::Result<()> {
+    std::process::Command::new(std::env::current_exe()?).args(arguments).spawn().map(drop)
 }
 
 fn config_folder() -> Option<PathBuf> {

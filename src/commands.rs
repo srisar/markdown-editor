@@ -53,6 +53,7 @@ pub const TAB_CLOSE_OTHERS: u16 = 91;
 pub const TAB_CLOSE_ALL: u16 = 92;
 pub const TAB_COPY_PATH: u16 = 93;
 pub const TAB_FOLDER: u16 = 94;
+pub const NEW_WINDOW: u16 = 95;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;

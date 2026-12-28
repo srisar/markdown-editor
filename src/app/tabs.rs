@@ -60,6 +60,28 @@ impl App {
         }
     }
 
+    pub(super) fn open_waiting_later(&self) {
+        if !self.waiting.borrow().is_empty() {
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_OPEN_FILES, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    /// Opens the files that other programs handed over, but not while a dialog or a menu is about the document in use.
+    pub(super) fn open_waiting(&self) {
+        let mut state = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let is_busy = unsafe {
+            let _ = GetGUIThreadInfo(GetCurrentThreadId(), &mut state);
+            !IsWindowEnabled(self.hwnd).as_bool() || state.flags.contains(GUI_INMENUMODE)
+        };
+        if !is_busy {
+            for file in self.waiting.take() {
+                self.open_file(&file);
+            }
+        }
+    }
+
     /// Whether the document can give way to another. The guide does, too.
     fn is_untouched(&self) -> bool {
         let is_empty = self.path.borrow().is_none() && !self.modified() && self.sci.len() == 0;

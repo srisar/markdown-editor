@@ -39,6 +39,7 @@ features = [
     "Win32_Globalization",
     "Win32_Graphics_Imaging",
     "Win32_Networking_WinHttp",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps_Printing",
     "Win32_System_Com",
