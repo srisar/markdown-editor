@@ -35,7 +35,7 @@ struct Sizes {
 
 const GROUPS: Sizes = Sizes {
     rows: [38, 52], top: 7, button: 24, icon: 32,
-    gap: 1, between: 10, margin: 9, around: 3, names: [false, true], round: 5,
+    gap: 3, between: 10, margin: 9, around: 3, names: [false, true], round: 5,
 };
 const GLOSSY: Sizes = Sizes {
     rows: [39, 39], top: 6, button: 26, icon: 34,
@@ -74,7 +74,7 @@ const GROUPS_DARK: Skin = Skin {
     divider: 0x30343A,
     name: [0x24272B, 0xAEB7C2],
     hover: (0x444A53, 256, Some(0x666F7A)),
-    active: ([0x2B4263; 2], Some(0x6CAEFF), 0xDDE1E6),
+    active: ([0x333F50; 2], Some(0x5A82B4), 0xDDE1E6),
     disabled: 0x737C87,
 };
 const GROUPS_LIGHT: Skin = Skin {
@@ -86,7 +86,7 @@ const GROUPS_LIGHT: Skin = Skin {
     divider: 0xF4F7FB,
     name: [0xD9E3F0, 0x3E5371],
     hover: (0xD0E1F8, 256, Some(0x8FB0DC)),
-    active: ([0xDCE6F5; 2], Some(0x0A60CC), 0x1F2328),
+    active: ([0xE3EBF6; 2], Some(0x5C8FD0), 0x1F2328),
     disabled: 0x9AA2AC,
 };
 const GLOSSY_DARK: Skin = Skin {
