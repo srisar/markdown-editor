@@ -121,4 +121,9 @@ fn what_another_window_saved_stays() {
     let off = Settings { reopen: false, ..theirs.clone() };
     assert!(!off.merged(&theirs, &theirs).reopen);
     assert_eq!(own.merged(&before, &before), own);
+    // Both opened a file.
+    let theirs = Settings { recent: vec!["d".into(), "a".into()], ..before.clone() };
+    assert_eq!(own.merged(&before, &theirs).recent, ["c", "d", "a"]);
+    let cleared = Settings { recent: Vec::new(), ..before.clone() };
+    assert!(cleared.merged(&before, &theirs).recent.is_empty());
 }

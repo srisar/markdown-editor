@@ -379,6 +379,18 @@ impl Settings {
     /// What to save if other windows have saved their settings meanwhile, which are in `saved`. Only what is different
     /// from `before`, when this window read or saved its own, counts more than theirs.
     pub fn merged(&self, before: &Settings, saved: &Settings) -> Settings {
+        let mut all = self.merged_by_key(before, saved);
+        if self.recent != before.recent && saved.recent != before.recent && !self.recent.is_empty() {
+            // Both opened files.
+            all.recent = saved.recent.clone();
+            for path in self.recent.iter().filter(|path| !before.recent.contains(path)).rev() {
+                all.add_recent(path);
+            }
+        }
+        all
+    }
+
+    fn merged_by_key(&self, before: &Settings, saved: &Settings) -> Settings {
         let [own, before, saved] = [self, before, saved].map(|settings| by_key(&settings.serialize()));
         let mut text = String::new();
         for key in own.keys().chain(saved.keys().filter(|key| !own.contains_key(*key))) {

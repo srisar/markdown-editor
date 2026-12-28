@@ -52,11 +52,12 @@ impl Family {
 
     /// Lets nobody else of the family look for a window or open one. Waits this long for others.
     pub fn lock(self, patience: u32) -> Option<Lock> {
-        unsafe {
-            let mutex = CreateMutexW(None, false, &HSTRING::from(format!("Local\\Stryk-{:x}", self.0))).ok()?;
-            let is_mine = matches!(WaitForSingleObject(mutex, patience), WAIT_OBJECT_0 | WAIT_ABANDONED);
-            Some(Lock { mutex, is_mine }).filter(|lock| lock.is_mine)
-        }
+        Lock::new(&format!("Local\\Stryk-{:x}", self.0), patience)
+    }
+
+    /// Lets nobody else read or write the settings, whether run as administrator or not.
+    pub fn lock_settings(self) -> Option<Lock> {
+        Lock::new(&format!("Local\\Stryk-settings-{:x}", self.0 & !ADMIN), PATIENCE)
     }
 
     /// Gives files to the window that was last used, and shows it. Returns false if there is none that takes them.
@@ -112,6 +113,16 @@ fn windows() -> Vec<(HWND, usize)> {
 pub struct Lock {
     mutex: HANDLE,
     is_mine: bool,
+}
+
+impl Lock {
+    fn new(name: &str, patience: u32) -> Option<Lock> {
+        unsafe {
+            let mutex = CreateMutexW(None, false, &HSTRING::from(name)).ok()?;
+            let is_mine = matches!(WaitForSingleObject(mutex, patience), WAIT_OBJECT_0 | WAIT_ABANDONED);
+            Some(Lock { mutex, is_mine }).filter(|lock| lock.is_mine)
+        }
+    }
 }
 
 impl Drop for Lock {

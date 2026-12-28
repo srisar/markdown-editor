@@ -125,6 +125,14 @@ impl TabBar {
         }
     }
 
+    pub fn scroll(&self) -> i32 {
+        self.scroll.get()
+    }
+
+    pub fn scroll_to(&self, scroll: i32) {
+        self.scroll.set(scroll);
+    }
+
     /// The mouse doesn't take the tab along any more.
     pub fn end_drag(&self) {
         self.drag.set(None);
@@ -352,7 +360,7 @@ impl App {
         let (row, tab) = (self.tab_row(None), self.tab.get());
         let widths: Vec<_> = row.tabs.iter().map(|tab| tab.end - tab.start).collect();
         // Just far enough beyond the ends of the row to pass the next one there, which then comes into sight.
-        let (first, last) = (row.room.start - widths[tab] - 1, row.room.end + 1);
+        let (first, last) = (row.room.start - widths[tab] - 1, row.room.end + 2);
         let middle = (x - drag.grip).clamp(first, last) + widths[tab] / 2;
         let to = tabs::dropped_at(&widths, tab, middle - row.tabs[0].start);
         if to != tab {

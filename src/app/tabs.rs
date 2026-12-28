@@ -160,8 +160,14 @@ impl App {
     // ---- From one to another
 
     pub(super) fn go_to_neighbour(&self, forward: bool) {
-        let count = self.tabs.borrow().len();
-        self.go_to_tab(tabs::neighbour(self.tab.get(), count, forward));
+        let (mut tab, count) = (self.tab.get(), self.tabs.borrow().len());
+        for _ in 0..count {
+            tab = tabs::neighbour(tab, count, forward);
+            // One that can't be shown now isn't in the way of those behind it.
+            if self.go_to_tab(tab) || self.tabs.borrow().len() < count {
+                return;
+            }
+        }
     }
 
     /// Returns false if that isn't possible: a file from last time may be gone.
@@ -310,9 +316,12 @@ impl App {
     }
 
     fn remove_tab(&self, tab: usize) {
+        let scroll = self.tab_bar.scroll();
         if tab != self.tab.get() {
             self.drop_tab(tab);
         } else if let Some(tab) = self.leave_tab() {
+            // The one that follows takes its place, and so the row needn't move for it.
+            self.tab_bar.scroll_to(scroll);
             self.drop_tab(tab);
             self.show_tab();
         } else {
@@ -328,14 +337,22 @@ impl App {
             let (own, count) = (self.tab.get(), self.tabs.borrow().len());
             let next = tabs::after_closing(own, own, count)?;
             // That was counted without the closed one.
-            if self.go_to_tab(if next >= own { next + 1 } else { next }) {
+            let next = if next >= own { next + 1 } else { next };
+            if self.go_to_tab(next) {
                 return Some(own);
             }
             if self.tabs.borrow().len() == count {
                 // It isn't gone, but can't be read now. One that was read before can always be shown.
                 let is_read = |tab: &usize| matches!(self.tabs.borrow()[*tab].state, State::Away(_));
                 let near = (0..count).filter(is_read).min_by_key(|tab| tab.abs_diff(own));
-                return near.filter(|tab| self.go_to_tab(*tab)).map(|_| own);
+                if near.is_some_and(|tab| self.go_to_tab(tab)) {
+                    return Some(own);
+                }
+                // From the end, because those that are gone are taken away.
+                return (0..count).rev().filter(|tab| *tab != next).find_map(|tab| {
+                    let own = self.tab.get();
+                    (tab != own && self.go_to_tab(tab)).then_some(own)
+                });
             }
         }
     }

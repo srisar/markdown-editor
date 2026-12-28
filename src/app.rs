@@ -1266,10 +1266,12 @@ impl App {
         let mut settings = self.settings.borrow_mut();
         let guide = self.guide.get();
         let is_known = unsafe { GetWindowPlacement(self.hwnd, &mut placement) }.is_ok();
-        // Where the program put it beside another one is no place to keep.
-        if guide.is_none() && is_known && self.aside.get() != Some(placement.rcNormalPosition) {
+        if guide.is_none() && is_known {
             let RECT { left, top, right, bottom } = placement.rcNormalPosition;
-            settings.window = Some([left, top, right - left, bottom - top]);
+            // Where the program put it beside another one is no place to keep.
+            if self.aside.get() != Some(placement.rcNormalPosition) {
+                settings.window = Some([left, top, right - left, bottom - top]);
+            }
             settings.maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32;
         }
         if guide.is_none() {
@@ -1280,12 +1282,15 @@ impl App {
             let _ = std::fs::create_dir_all(folder);
             let view = guide.unwrap_or(settings.view);
             let own = Settings { view, ..settings.clone() };
-            let saved = files::read_settings(folder).map(|text| Settings::parse(&text));
+            // Several windows can be closed at once.
+            let _lock = self.family.lock_settings();
+            let saved = files::read_settings(folder).filter(|text| !text.trim().is_empty());
+            let saved = saved.map(|text| Settings::parse(&text));
             let mut all = saved.map_or(own.clone(), |saved| own.merged(&self.saved.borrow(), &saved));
             if guide.is_none() {
                 (all.open, all.front) = (own.open.clone(), own.front);
             }
-            let _ = std::fs::write(folder.join("settings.txt"), all.serialize());
+            let _ = files::save(&folder.join("settings.txt"), all.serialize().as_bytes());
             self.saved.replace(own);
         }
     }
