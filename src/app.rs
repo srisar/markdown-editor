@@ -73,6 +73,8 @@ const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
 
 const STATUS: i32 = 26;
+/// Which of the kinds of files in a file dialog is all of them, counted from 1. It always comes last.
+const ALL_FILES: u32 = 3;
 const SPLITTER: i32 = 6;
 /// The folder next to a document that receives its pictures.
 const PICTURES: &str = "images";
@@ -1004,8 +1006,21 @@ impl App {
             (true, Kind::Plain) => vec![text, markdown, all],
             (true, Kind::Code(language)) => vec![(language.name, patterns(language)), text, all],
         };
+        debug_assert_eq!(filters.len(), ALL_FILES as usize);
         let filters: String = filters.iter().map(|(name, patterns)| format!("{name}\0{patterns}\0")).collect();
         self.file_dialog(PCWSTR(HSTRING::from(filters).as_ptr()), save, &mut buffer)
+    }
+
+    /// What is added to the name of a file that is saved without an ending. Some do without one, such as a Makefile.
+    fn ending(&self) -> Option<&'static str> {
+        if self.path.borrow().as_ref().is_some_and(|path| path.extension().is_none()) {
+            return None;
+        }
+        match self.kind() {
+            Kind::Markdown => Some("md"),
+            Kind::Plain => Some("txt"),
+            Kind::Code(language) => (!has_own_name(language)).then_some(language.ends[0]),
+        }
     }
 
     fn choose_open(&self, filter: PCWSTR) -> Option<PathBuf> {
@@ -1018,22 +1033,17 @@ impl App {
         } else {
             OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
         };
-        // Added to a name without one, unless the file does without it, such as a Makefile.
-        let is_bare = self.path.borrow().as_ref().is_some_and(|path| path.extension().is_none());
-        let ending = HSTRING::from(match self.kind() {
-            _ if is_bare => "",
-            Kind::Markdown => "md",
-            Kind::Plain => "txt",
-            Kind::Code(language) if has_own_name(language) => "",
-            Kind::Code(language) => language.ends[0],
-        });
+        let ending = self.ending();
+        // Windows adds the ending of the chosen kind of files by itself, so that has to be "All files" for no ending.
+        let default = HSTRING::from(ending.unwrap_or_default());
         let mut request = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: self.hwnd,
             lpstrFilter: filter,
+            nFilterIndex: if save && ending.is_none() { ALL_FILES } else { 1 },
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
-            lpstrDefExt: PCWSTR(if save { ending.as_ptr() } else { std::ptr::null() }),
+            lpstrDefExt: if save && ending.is_some() { PCWSTR(default.as_ptr()) } else { PCWSTR::null() },
             Flags: flags | OFN_NOCHANGEDIR | OFN_HIDEREADONLY,
             ..Default::default()
         };

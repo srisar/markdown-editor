@@ -1,5 +1,5 @@
 Markdown Editor contains the software below, each under its own licence.
-Scintilla (https://www.scintilla.org) and Tabler Icons (https://tabler.io/icons) have theirs in files of their own.
+Scintilla and Lexilla (https://www.scintilla.org) and Tabler Icons (https://tabler.io/icons) have theirs in files of their own.
 
 --------------------------------------------------------------------------------
 pulldown-cmark 0.13.6

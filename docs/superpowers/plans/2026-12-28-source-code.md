@@ -26,33 +26,33 @@
 
 `core/src/languages.rs`, `core/tests/languages.rs`.
 
-- [ ] `pub struct Language { name, lexer, ends, names, programs, words, options, tabs }`, all `&'static`
-- [ ] `pub static LANGUAGES: &[Language]`, sorted by name; `named(&str) -> Option<&'static Language>`
-- [ ] `pub enum Kind { Markdown, Plain, Code(&'static Language) }` and `kind_of(path: &Path, text: &str) -> Kind`
-- [ ] `pub enum Look { Text, Keyword, Type, Name, Str, Number, Comment, Special, Bad }` and `look(lexer, style: u8) -> Look`
-- [ ] Tests: endings in any case, whole names, first lines (`#!/usr/bin/env python3`, `<?xml`, `<!DOCTYPE html>`), `.txt`
+- [x] `pub struct Language { name, lexer, ends, names, programs, words, options, tabs }`, all `&'static`
+- [x] `pub static LANGUAGES: &[Language]`, sorted by name; `named(&str) -> Option<&'static Language>`
+- [x] `pub enum Kind { Markdown, Plain, Code(&'static Language) }` and `kind_of(path: &Path, text: &str) -> Kind`
+- [x] `pub enum Look { Text, Keyword, Type, Name, Str, Number, Comment, Special, Bad }` and `look(lexer, style: u8) -> Look`
+- [x] Tests: endings in any case, whole names, first lines (`#!/usr/bin/env python3`, `<?xml`, `<!DOCTYPE html>`), `.txt`
   with `#!` is plain, no ending is claimed twice, search words
 
 ### 2. Lexilla in the program
 
 `vendor/lexilla/`, `vendor/README.md`, `build.rs`, `src/lexers.cxx`, `src/sci.rs`, `src/theme.rs`.
 
-- [ ] Copy only the modules that are used, `lexlib`, `include`, the licence and the version
-- [ ] `Sci::set_language(Option<&'static Language>)`; colours for `Look` in `set_look`
-- [ ] Tests with a real Scintilla window: a sample of each language, the 13 hard samples, back to markdown, every lexer in
+- [x] Copy only the modules that are used, `lexlib`, `include`, the licence and the version
+- [x] `Sci::set_language(Option<&'static Language>)`; colours for `Look` in `set_look`
+- [x] Tests with a real Scintilla window: a sample of each language, the 13 hard samples, back to markdown, every lexer in
   the table exists; contrast of every colour at least 4.5 in both themes
 
 ### 3. Documents that are code
 
 `src/app.rs`, `src/app/plain_text.rs`, `src/commands.rs`.
 
-- [ ] `set_plain(bool)` becomes `set_kind(Kind)`; opening, reading again and saving under a new name use `kind_of`
-- [ ] The list of languages for the status bar and View > Language, with `picker::pick`
-- [ ] File dialogs: source code in the filters, endings for new files
-- [ ] Files over 50 MB open as plain text
-- [ ] Window tests: open, change, theme, save as, read again, status bar
+- [x] `set_plain(bool)` becomes `set_kind(Kind)`; opening, reading again and saving under a new name use `kind_of`
+- [x] The list of languages for the status bar and View > Language, with `picker::pick`
+- [x] File dialogs: source code in the filters, endings for new files
+- [x] Files over 50 MB open as plain text
+- [x] Window tests: open, change, theme, save as, read again, status bar
 
 ### 4. Finish
 
-- [ ] Help, README, `docs/development.md`
-- [ ] Measure start-up, size, and a 10 MB file: opening, going to the end, typing in the middle
+- [x] Help, README, `docs/development.md`
+- [x] Measure start-up, size, and a 10 MB file: opening, going to the end, typing in the middle

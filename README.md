@@ -29,7 +29,8 @@ browser inside, so it opens quickly and stays light. It works offline, and your 
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked.
-- **A plain text editor too:** `.txt` and other files open as they are, without markdown. Sort lines, change the case, go to a line, see spaces, and change the encoding or the line endings.
+- **Source code too:** about 50 languages with colours, from Python and JavaScript to C++ and SQL, also in files of many megabytes.
+- **A plain text editor as well:** `.txt` and other files open as they are, without markdown. Sort lines, change the case, go to a line, see spaces, and change the encoding or the line endings.
 - **A font for each language:** choose one font for Tamil, another for Hindi or Japanese, and keep your favourite for English, all in the same document.
 - **Print** a document as the preview shows it, on paper or as a PDF file.
 - **Pictures by pasting or dropping:** they are kept next to your document, so both can move together.
@@ -96,7 +97,7 @@ Found a bug or missing something? [Open an issue](https://github.com/srisar/mark
 
 ## Credits
 
-- **Editor:** [Scintilla](https://www.scintilla.org) by Neil Hodgson, under [its own licence](vendor/scintilla/License.txt).
+- **Editor:** [Scintilla](https://www.scintilla.org) and, for the colours of source code, [Lexilla](https://www.scintilla.org/Lexilla.html), both by Neil Hodgson, under [their own licence](vendor/lexilla/License.txt).
 - **Icons:** [Tabler Icons](https://tabler.io/icons) by Paweł Kuna (MIT).
 - **Reading markdown:** [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) (MIT). This and the other crates are listed in [THIRD-PARTY.txt](THIRD-PARTY.txt).
 

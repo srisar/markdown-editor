@@ -280,6 +280,15 @@ mod tests {
     }
 
     #[test]
+    fn the_kind_of_a_page_is_no_mistake() {
+        for name in ["HTML", "XML", "PHP", "Vue", "Svelte"] {
+            check(name, "<!DOCTYPE html>\n<b>", &[("DOCTYPE html", Special), ("<b>", Name)]);
+        }
+        check("HTML", "<!doctype html>\n<b>", &[("doctype html", Special), ("<b>", Name)]);
+        check("XML", "<!DOCTYPE a [ <!ELEMENT b (#PCDATA)> ]>\n<b>", &[("ELEMENT", Special), ("<b>", Name)]);
+    }
+
+    #[test]
     fn going_on_in_the_middle_gives_the_same_as_from_the_start() {
         with_editor(|sci| {
             let rust = named("Rust").unwrap();

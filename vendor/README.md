@@ -13,6 +13,12 @@ of text that is measured or drawn. `src/script_fonts.rs` uses it for the fonts o
 
 Make the same changes after updating Scintilla.
 
+`lexilla/` is Lexilla 5.6.0, unchanged, from https://www.scintilla.org/lexilla560.zip
+(SHA-256 `141f6b226e537205ae42ebbc847d912884aff7b6dc3a0b2b63a1225348ac2fb9`). Its files are the same as those of
+`rel-5-6-0` on https://github.com/ScintillaOrg/lexilla. Only `lexlib`, the licence, the version file, `SciLexer.h` and the
+modules in `lexers` that are used are kept. To use another one, copy it from there, name it in `src/lexers.cxx`, and add
+the language to `core/src/languages.rs`.
+
 `tabler/icons.ttf` has the icons that `src/icons.rs` names, from Tabler Icons 3.62.0 (MIT):
 https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.62.0/dist/fonts/tabler-icons.ttf
 (SHA-256 `fce0479dfd9a0cba939c2a537d1064b97d4a5d73283d9c29de0c3790f6600f3b`).

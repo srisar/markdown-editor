@@ -26,10 +26,16 @@ them more room.
 
 To open files with a double click, go to **File > Settings > Files** and press the button there.
 
-## Plain text
+## Plain text and source code
 
 Files that aren't markdown, such as `.txt` files, open as plain text: without a preview, without colours, and exactly as
-they are. Click **Plain text** or **Markdown** in the status bar to look at a document the other way.
+they are.
+
+Source code gets colours, in about 50 languages, such as Python, JavaScript, HTML, C++ and SQL. The name of the file tells
+which one it is, or its first line, such as `#!/bin/bash`. Files over 50 MB open without colours.
+
+The status bar says what the document is. Click there to choose something else from the list, and type a few letters to
+find it. **View > Language** opens the same list.
 
 ## Text
 

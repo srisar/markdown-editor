@@ -46,6 +46,7 @@ Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "Licence.txt"; Flags: ignoreversion
 Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"; DestName: "Other licences.txt"; Flags: ignoreversion
 Source: "..\vendor\scintilla\License.txt"; DestDir: "{app}"; DestName: "Scintilla licence.txt"; Flags: ignoreversion
+Source: "..\vendor\lexilla\License.txt"; DestDir: "{app}"; DestName: "Lexilla licence.txt"; Flags: ignoreversion
 Source: "..\vendor\tabler\LICENSE"; DestDir: "{app}"; DestName: "Tabler Icons licence.txt"; Flags: ignoreversion
 
 [Icons]

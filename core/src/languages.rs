@@ -205,6 +205,9 @@ fn looks(lexer: &str) -> &'static [(Look, &'static [u8])] {
     }
 }
 
+/// What can come after `<!`. Anything else would look like a mistake.
+const SGML: (usize, &str) = (5, "ATTLIST DOCTYPE ELEMENT ENTITY NOTATION PUBLIC SYSTEM doctype");
+
 /// Otherwise the parts of code that `#if` leaves out look different, which takes time to find out.
 const PREPROCESSOR: (&str, &str) = ("lexer.cpp.track.preprocessor", "0");
 const TRIPLE_QUOTES: (&str, &str) = ("lexer.cpp.triplequoted.strings", "1");
@@ -437,6 +440,7 @@ pub static LANGUAGES: &[Language] = &[
                 instanceof insteadof int interface isset list match mixed namespace never new null or parent print \
                 private protected public readonly require require_once return self static string switch throw trait \
                 true try unset use var void while xor yield"),
+            SGML,
         ],
         ..NONE
     },
@@ -644,6 +648,7 @@ pub static LANGUAGES: &[Language] = &[
                 instanceof insteadof int interface isset list match mixed namespace never new null or parent print \
                 private protected public readonly require require_once return self static string switch throw trait \
                 true try unset use var void while xor yield"),
+            SGML,
         ],
         ..NONE
     },
@@ -825,6 +830,7 @@ pub static LANGUAGES: &[Language] = &[
                 export extends false finally for from function get if implements import in instanceof interface \
                 keyof let new null of package private protected public readonly return satisfies set static super \
                 switch this throw true try type typeof undefined var void while with yield"),
+            SGML,
         ],
         ..NONE
     },
@@ -903,6 +909,7 @@ pub static LANGUAGES: &[Language] = &[
                 export extends false finally for from function get if implements import in instanceof interface \
                 keyof let new null of package private protected public readonly return satisfies set static super \
                 switch this throw true try type typeof undefined var void while with yield"),
+            SGML,
         ],
         ..NONE
     },
@@ -914,6 +921,7 @@ pub static LANGUAGES: &[Language] = &[
             "targets", "plist", "resx", "config", "nuspec", "rss", "atom", "kml", "gpx", "storyboard", "xib", "wsdl",
             "manifest",
         ],
+        words: &[SGML],
         ..NONE
     },
     Language {

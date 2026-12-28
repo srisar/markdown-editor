@@ -41,7 +41,7 @@ pub fn show(owner: HWND, look: Look) -> Result<()> {
         (58, format!("Version {VERSION}")),
         (90, "A fast markdown editor for Windows.".to_string()),
         (122, "Built by Gravitide from Sri Lanka with love.".to_string()),
-        (154, "Uses Scintilla and Tabler Icons.".to_string()),
+        (154, "Uses Scintilla, Lexilla and Tabler Icons.".to_string()),
     ];
     // Until the dialog is gone, these still have to be there.
     let shown = lines.iter().try_for_each(|(top, text)| {
