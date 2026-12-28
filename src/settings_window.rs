@@ -6,27 +6,50 @@ use mdcore::code::LANGUAGES;
 use mdcore::scripts::{self, SCRIPTS};
 use mdcore::settings::{Font, Settings, ToolbarStyle};
 use mdcore::text::Eol;
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Gdi::{HDC, InvalidateRect};
+use windows::Win32::Foundation::{HWND, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
-use crate::dialog::{Content, Dialog, FIELD, Role};
+use crate::dialog::{Content, Dialog, FIELD, REMOVE, REMOVE_WIDTH, Role};
 use crate::menu::Look;
 use crate::default_app;
 use crate::gloss::Gloss;
-use crate::picker::{self, List, Picked};
+use crate::icons;
+use crate::picker::{self, Drawing, List, Picked};
 use crate::viewer;
 
-const WIDTH: i32 = 610;
-const HEIGHT: i32 = 360;
-const SIDE: i32 = 140;
+const WIDTH: i32 = 640;
+const HEIGHT: i32 = 480;
+const SIDE: i32 = 156;
 const PAD: i32 = 20;
 const ROW: i32 = 40;
 const LEFT: i32 = SIDE + PAD;
-const NAME: i32 = 130;
+const NAME: i32 = 140;
+/// The room for what is on a page.
+const INNER: i32 = WIDTH - PAD - LEFT;
+/// Height of a section's title, and from there to what is in it.
+const TITLE: i32 = 26;
+const BELOW_TITLE: i32 = 36;
+/// Between sections.
+const APART: i32 = 10;
+const CHECK_ROW: i32 = 32;
 
-const PAGES: [&str; 6] = ["Fonts", "Editor", "Markdown", "Code blocks", "Toolbar", "Files"];
+/// The table of languages: its header, a row, how many rows fit, and where the font and the sample start.
+const HEADER: i32 = 28;
+const TABLE_ROW: i32 = 30;
+const TABLE_ROWS: i32 = 4;
+const COLUMNS: [i32; 3] = [12, 176, 314];
+
+const PAGES: [(&str, &str); 6] = [
+    ("Fonts", icons::TEXT_STYLE),
+    ("Editor", icons::EDITOR),
+    ("Markdown", icons::MARKDOWN),
+    ("Code blocks", icons::CODE_BLOCK),
+    ("Toolbar", icons::TOOLBAR),
+    ("Files", icons::FILES),
+];
 /// Control numbers. `PAGE + index` for pages; `FONT + 2 * index` for fonts, plus 1 for their sizes.
 const PAGE: i32 = 20;
 const FONT: i32 = 30;
@@ -40,6 +63,8 @@ const STYLE: i32 = 46;
 const DEFAULT_APP: i32 = 47;
 const SCRIPT: i32 = 48;
 const SCRIPT_FONT: i32 = 49;
+/// Not next to the others, which are followed by `CHECKS`.
+const SCRIPT_TABLE: i32 = 29;
 /// `CHECK + index` into `CHECKS`.
 const CHECK: i32 = 50;
 
@@ -73,16 +98,17 @@ const CHECKS: [(&str, Get<bool>); 15] = [
     ("Highlight, such as ==important==", |settings| &mut settings.syntax.highlight),
     ("Alerts, such as > [!NOTE]", |settings| &mut settings.syntax.alerts),
     ("Show straight quotes and -- as “ ” and –", |settings| &mut settings.syntax.smart),
-    ("Number the lines in the preview", |settings| &mut settings.code_numbers),
-    ("Wrap long lines in the preview", |settings| &mut settings.code_wrap),
+    ("Number the lines", |settings| &mut settings.code_numbers),
+    ("Wrap long lines", |settings| &mut settings.code_wrap),
     ("Coloured icons", |settings| &mut settings.coloured_icons),
     ("Show the row for formatting", |settings| &mut settings.toolbar),
 ];
-/// Which of them are on the pages for the editor, markdown, code and the toolbar.
+/// Which of them are on the pages for the editor, markdown and code. The last two are for the toolbar.
 const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
-const TOOLBAR: std::ops::Range<usize> = 13..15;
+const COLOURED: usize = 13;
+const FORMATTING: usize = 14;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -92,14 +118,66 @@ struct SettingsWindow<'a> {
     sizes: [Vec<i32>; 3],
     /// The language whose font is shown, as a place in `SCRIPTS`.
     script: Cell<usize>,
-    /// Says which fonts are chosen for other languages.
-    chosen_scripts: HWND,
+    /// For samples of the languages. The older text of Windows puts some letters in the wrong place.
+    drawing: Option<Drawing>,
+    /// Where the table of languages starts.
+    table_top: i32,
     page: Cell<usize>,
     /// What is written for each choice of a language.
     languages: Vec<String>,
     /// Shows which program opens each kind of file.
     openers: Vec<HWND>,
-    controls: [Vec<HWND>; PAGES.len()],
+    pages: [Page; PAGES.len()],
+}
+
+/// What is on a page, and where the next thing goes.
+struct Page {
+    top: i32,
+    controls: Vec<HWND>,
+    /// The icons of the sections, and their tops.
+    sections: Vec<(&'static str, i32)>,
+}
+
+impl Page {
+    fn new() -> Page {
+        Page { top: PAD - 4, controls: Vec::new(), sections: Vec::new() }
+    }
+
+    fn section(&mut self, dialog: &Dialog, icon: &'static str, title: &str) -> Result<()> {
+        if !self.sections.is_empty() {
+            self.top += APART;
+        }
+        self.sections.push((icon, self.top));
+        self.controls.push(dialog.heading(title, LEFT + 28, self.top, INNER - 28, TITLE)?);
+        self.top += BELOW_TITLE;
+        Ok(())
+    }
+
+    /// Starts a row with its name. Returns its top.
+    fn row(&mut self, dialog: &Dialog, name: &str) -> Result<i32> {
+        let top = self.top;
+        self.controls.push(dialog.label(name, LEFT, top, NAME)?);
+        self.top += ROW;
+        Ok(top)
+    }
+
+    fn list<T: AsRef<str>>(
+        &mut self, dialog: &Dialog, id: i32, name: &str, choices: &[T], chosen: usize,
+    ) -> Result<()> {
+        let top = self.row(dialog, name)?;
+        self.controls.push(dialog.list(id, choices, chosen, LEFT + NAME, top, 220)?);
+        Ok(())
+    }
+
+    fn checks(&mut self, dialog: &Dialog, range: std::ops::Range<usize>, settings: &mut Settings) -> Result<()> {
+        for index in range {
+            let (name, value) = CHECKS[index];
+            let id = CHECK + index as i32;
+            self.controls.push(dialog.check_box(id, name, *value(settings), LEFT - 6, self.top, INNER + 6)?);
+            self.top += CHECK_ROW;
+        }
+        Ok(())
+    }
 }
 
 /// Shows the settings until the window is closed. `families` are the installed fonts, and
@@ -112,14 +190,15 @@ pub fn show(
     let dialog = Dialog::new(owner, look, "Settings", WIDTH, HEIGHT)?;
     let mut settings = settings.clone();
     let mut first = HWND::default();
-    for (index, name) in PAGES.iter().enumerate() {
-        let button = dialog.button(PAGE + index as i32, name, 10, PAD - 6 + index as i32 * 34, SIDE - 20)?;
+    for (index, (name, _)) in PAGES.iter().enumerate() {
+        let button = dialog.button(PAGE + index as i32, name, 10, PAD - 6 + index as i32 * 36, SIDE - 20)?;
         if index == 0 {
             first = button;
         }
     }
 
-    let mut fonts = Vec::new();
+    let mut fonts = Page::new();
+    fonts.section(&dialog, icons::TEXT_TOOLS, "Text")?;
     let mut sizes = [const { Vec::new() }; 3];
     let choices = defaults.map(|default| {
         let with = |first: String| std::iter::once(first).chain(families.iter().cloned()).collect();
@@ -134,7 +213,6 @@ pub fn show(
     });
     for (index, (name, font)) in FONTS.iter().enumerate() {
         let font = font(&mut settings);
-        let top = PAD + index as i32 * ROW;
         let id = FONT + 2 * index as i32;
         // This also shows a font that isn't installed here.
         let family = if font.name.is_empty() { &choices[index].names[0] } else { &font.name };
@@ -144,45 +222,46 @@ pub fn show(
         }
         let size = sizes[index].iter().position(|size| *size == font.size).unwrap_or(0);
         let points: Vec<_> = sizes[index].iter().map(i32::to_string).collect();
-        fonts.push(dialog.label(name, LEFT, top, NAME)?);
         let size_left = WIDTH - PAD - 66;
-        fonts.push(dialog.button(id, family, LEFT + NAME, top, size_left - 8 - LEFT - NAME)?);
-        fonts.push(dialog.list(id + 1, &points, size, size_left, top, 66)?);
+        let top = fonts.row(&dialog, name)?;
+        fonts.controls.push(dialog.button(id, family, LEFT + NAME, top, size_left - 8 - LEFT - NAME)?);
+        fonts.controls.push(dialog.list(id + 1, &points, size, size_left, top, 66)?);
     }
 
     let first_chosen = || settings.script_fonts.first().and_then(|(key, _)| scripts::find(key));
     let script = script.or_else(first_chosen).unwrap_or(0);
     let names = SCRIPTS.each_ref().map(|script| format!("{}   {}", script.name, script.sample));
-    let (top, width) = (PAD + 3 * ROW + 8, 208);
-    fonts.push(dialog.label("Fonts for other languages", LEFT, top, WIDTH - PAD - LEFT)?);
-    fonts.push(dialog.list(SCRIPT, &names, script, LEFT, top + 32, width)?);
-    let left = LEFT + width + 8;
-    fonts.push(dialog.button(SCRIPT_FONT, "", left, top + 32, WIDTH - PAD - left)?);
-    let chosen_scripts = dialog.note("", LEFT, top + 72, WIDTH - PAD - LEFT, 56)?;
-    fonts.push(chosen_scripts);
+    fonts.section(&dialog, icons::LANGUAGE, "Other languages")?;
+    let (top, half) = (fonts.top, (INNER - 8) / 2);
+    fonts.controls.push(dialog.list(SCRIPT, &names, script, LEFT, top, half)?);
+    fonts.controls.push(dialog.button(SCRIPT_FONT, "", LEFT + half + 8, top, half)?);
+    let table_top = top + ROW;
+    let area = [LEFT + 2, table_top + HEADER, INNER - 4, TABLE_ROWS * TABLE_ROW];
+    let empty = "No fonts chosen: Windows finds one for each language.";
+    fonts.controls.push(dialog.table(SCRIPT_TABLE, empty, area, TABLE_ROW)?);
 
-    let mut editor = Vec::new();
+    let mut editor = Page::new();
     let widths = INDENTS.map(|width| format!("{width} space{}", if width == 1 { "" } else { "s" }));
     let mut widths: Vec<_> = widths.collect();
     let chosen = (settings.indent - INDENTS.start()) as usize;
-    editor.push(dialog.label("Indent", LEFT, PAD, NAME)?);
-    editor.push(dialog.list(INDENT, &widths, chosen, LEFT + NAME, PAD, 220)?);
+    editor.section(&dialog, icons::INDENT, "Lines")?;
+    editor.list(&dialog, INDENT, "Indent", &widths, chosen)?;
     let endings = ["Windows (CRLF)", "Linux and macOS (LF)"];
-    let chosen = (settings.new_eol == Eol::Lf) as usize;
-    editor.push(dialog.label("New file line endings", LEFT, PAD + ROW, NAME)?);
-    editor.push(dialog.list(NEW_EOL, &endings, chosen, LEFT + NAME, PAD + ROW, 220)?);
-    let (mut markdown, mut code) = (Vec::new(), Vec::new());
+    editor.list(&dialog, NEW_EOL, "New file line endings", &endings, (settings.new_eol == Eol::Lf) as usize)?;
+    editor.section(&dialog, icons::KEYBOARD, "While writing")?;
+    editor.checks(&dialog, EDITOR, &mut settings)?;
+
+    let mut markdown = Page::new();
     let ListStyle { bullet, number } = settings.lists;
     let place = |choices: &[(&str, char)], mark| choices.iter().position(|choice| choice.1 == mark).unwrap_or(0);
-    markdown.push(dialog.label("New bulleted lists", LEFT, PAD, NAME)?);
-    markdown.push(dialog.list(BULLET, &BULLETS.map(|choice| choice.0), place(&BULLETS, bullet), LEFT + NAME, PAD, 220)?);
-    markdown.push(dialog.label("New numbered lists", LEFT, PAD + ROW, NAME)?);
-    let chosen = place(&NUMBERS, number);
-    markdown.push(dialog.list(NUMBER, &NUMBERS.map(|choice| choice.0), chosen, LEFT + NAME, PAD + ROW, 220)?);
+    markdown.section(&dialog, icons::BULLETS, "New lists")?;
+    markdown.list(&dialog, BULLET, "Bulleted", &BULLETS.map(|choice| choice.0), place(&BULLETS, bullet))?;
+    markdown.list(&dialog, NUMBER, "Numbered", &NUMBERS.map(|choice| choice.0), place(&NUMBERS, number))?;
+    markdown.section(&dialog, icons::GLOSSY, "Extras")?;
+    markdown.checks(&dialog, MARKDOWN, &mut settings)?;
 
+    let mut code = Page::new();
     widths.insert(0, "Same as the editor".into());
-    code.push(dialog.label("Indent", LEFT, PAD, NAME)?);
-    code.push(dialog.list(CODE_INDENT, &widths, settings.code_indent as usize, LEFT + NAME, PAD, 220)?);
     let mut names = vec!["None"];
     let mut languages = vec![String::new()];
     for (name, tag) in LANGUAGES {
@@ -196,46 +275,39 @@ pub fn show(
         languages.push(language.clone());
         languages.len() - 1
     });
-    code.push(dialog.label("New code blocks", LEFT, PAD + ROW, NAME)?);
-    code.push(dialog.list(LANGUAGE, &names, chosen, LEFT + NAME, PAD + ROW, 220)?);
+    code.section(&dialog, icons::EDITOR, "Writing code")?;
+    code.list(&dialog, CODE_INDENT, "Indent", &widths, settings.code_indent as usize)?;
+    code.list(&dialog, LANGUAGE, "New code blocks", &names, chosen)?;
+    code.section(&dialog, icons::PREVIEW, "In the preview")?;
+    code.checks(&dialog, CODE, &mut settings)?;
 
+    let mut toolbar = Page::new();
     let chosen = STYLES.iter().position(|style| style.1 == settings.toolbar_style).unwrap_or(0);
-    let mut toolbar = vec![
-        dialog.label("Style", LEFT, PAD, NAME)?,
-        dialog.list(STYLE, &STYLES.map(|style| style.0), chosen, LEFT + NAME, PAD, 220)?,
-    ];
+    toolbar.section(&dialog, icons::COLOURS, "Look")?;
+    toolbar.list(&dialog, STYLE, "Style", &STYLES.map(|style| style.0), chosen)?;
+    toolbar.checks(&dialog, COLOURED..COLOURED + 1, &mut settings)?;
+    toolbar.section(&dialog, icons::BOLD, "Formatting")?;
+    toolbar.checks(&dialog, FORMATTING..FORMATTING + 1, &mut settings)?;
 
-    let mut add_checks = |range: std::ops::Range<usize>, top: i32, page: &mut Vec<HWND>| -> Result<()> {
-        for (row, index) in range.enumerate() {
-            let (name, value) = CHECKS[index];
-            let (id, top) = (CHECK + index as i32, top + row as i32 * 32);
-            page.push(dialog.check_box(id, name, *value(&mut settings), LEFT - 6, top, WIDTH - PAD - LEFT)?);
-        }
-        Ok(())
-    };
-    let below_lists = PAD + 2 * ROW + 4;
-    add_checks(EDITOR, below_lists, &mut editor)?;
-    add_checks(MARKDOWN, below_lists, &mut markdown)?;
-    add_checks(CODE, below_lists, &mut code)?;
-    add_checks(TOOLBAR, PAD + ROW + 4, &mut toolbar)?;
-
-    let (mut files, mut openers) = (Vec::new(), Vec::new());
-    for (row, ending) in default_app::ENDINGS.iter().enumerate() {
-        let top = PAD + row as i32 * 32;
-        files.push(dialog.label(&format!("{ending} files"), LEFT, top, NAME)?);
-        openers.push(dialog.label("", LEFT + NAME, top, WIDTH - PAD - LEFT - NAME)?);
+    let (mut files, mut openers) = (Page::new(), Vec::new());
+    files.section(&dialog, icons::WINDOW, "Programs that open your files")?;
+    for ending in default_app::ENDINGS {
+        let top = files.row(&dialog, &format!("{ending} files"))?;
+        openers.push(dialog.label("", LEFT + NAME, top, INNER - NAME)?);
+        files.top = top + CHECK_ROW;
     }
-    files.extend(&openers);
-    let below = PAD + 3 * 32 + 12;
+    files.controls.extend(&openers);
+    files.section(&dialog, icons::SETTINGS, "Open them with Markdown Editor")?;
     let lines = [
         "Only you can change this, in the settings of Windows.",
         "Pick Markdown Editor there for each kind of file.",
     ];
-    for (row, line) in lines.iter().enumerate() {
-        files.push(dialog.label(line, LEFT, below + row as i32 * 24, WIDTH - PAD - LEFT)?);
+    for line in lines {
+        files.controls.push(dialog.label(line, LEFT, files.top - 4, INNER)?);
+        files.top += 24;
     }
-    files.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, below + 64, 220)?);
-    dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, HEIGHT - 14 - FIELD, 96)?;
+    files.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, files.top + 8, 220)?);
+    dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, HEIGHT - 12 - FIELD, 96)?;
 
     let window = SettingsWindow {
         settings: RefCell::new(settings),
@@ -243,13 +315,14 @@ pub fn show(
         choices,
         sizes,
         script: Cell::new(script),
-        chosen_scripts,
+        drawing: Drawing::new(&dialog.look).ok(),
+        table_top,
         page: Cell::new(0),
         languages,
         openers,
-        controls: [fonts, editor, markdown, code, toolbar, files],
+        pages: [fonts, editor, markdown, code, toolbar, files],
     };
-    window.show_page(0);
+    window.show_page(&dialog, 0);
     window.show_openers();
     window.show_script(&dialog);
     dialog.run(&window, first);
@@ -257,15 +330,16 @@ pub fn show(
 }
 
 impl SettingsWindow<'_> {
-    fn show_page(&self, page: usize) {
+    fn show_page(&self, dialog: &Dialog, page: usize) {
         self.page.set(page);
-        for (index, controls) in self.controls.iter().enumerate() {
+        for (index, Page { controls, .. }) in self.pages.iter().enumerate() {
             for control in controls {
                 unsafe {
                     let _ = ShowWindow(*control, if index == page { SW_SHOW } else { SW_HIDE });
                 }
             }
         }
+        dialog.redraw();
     }
 
     fn show_openers(&self) {
@@ -284,20 +358,34 @@ impl SettingsWindow<'_> {
     }
 
     fn show_script(&self, dialog: &Dialog) {
-        let chosen: Vec<String> = {
+        let rows: Vec<String> = {
             let settings = self.settings.borrow();
             let name = |key: &str| scripts::find(key).map_or("", |script| SCRIPTS[script].name);
             settings.script_fonts.iter().map(|(key, font)| format!("{}: {font}", name(key))).collect()
         };
-        let chosen = match chosen.len() {
-            0 => "If a font lacks the letters of a language, Windows chooses another one for them.".to_string(),
-            _ => chosen.join("  ·  "),
-        };
+        let key = SCRIPTS[self.script.get()].key;
+        let chosen = self.settings.borrow().script_fonts.iter().position(|(other, _)| other == key);
+        dialog.set_rows(SCRIPT_TABLE, &rows, chosen);
+        self.show_script_font(dialog);
+    }
+
+    fn show_script_font(&self, dialog: &Dialog) {
         let field = dialog.control(SCRIPT_FONT);
         unsafe {
             let _ = SetWindowTextW(field, &HSTRING::from(self.script_font().as_deref().unwrap_or(AUTOMATIC)));
             let _ = InvalidateRect(Some(field), None, false);
-            let _ = SetWindowTextW(self.chosen_scripts, &HSTRING::from(chosen));
+        }
+    }
+
+    /// Shows the language of the chosen row above the table, where its font can be changed.
+    fn show_row(&self, dialog: &Dialog) {
+        let key = dialog.chosen_row(SCRIPT_TABLE).and_then(|row| {
+            self.settings.borrow().script_fonts.get(row).map(|(key, _)| key.clone())
+        });
+        if let Some(script) = key.and_then(|key| scripts::find(&key)) {
+            self.script.set(script);
+            unsafe { SendMessageW(dialog.control(SCRIPT), CB_SETCURSEL, Some(WPARAM(script)), None) };
+            self.show_script_font(dialog);
         }
     }
 
@@ -367,6 +455,24 @@ fn pick(dialog: &Dialog, id: i32, choices: &List, chosen: Option<usize>) -> Opti
     }
 }
 
+impl SettingsWindow<'_> {
+    /// The frame of the table of languages, and what its columns are called.
+    fn paint_table(&self, dialog: &Dialog, dc: HDC) {
+        let (theme, scale) = (dialog.look.theme, |size| dialog.look.scale(size));
+        let (top, line) = (self.table_top, scale(1).max(1));
+        let bottom = top + HEADER + TABLE_ROWS * TABLE_ROW + 2;
+        let frame = RECT { left: scale(LEFT), top: scale(top), right: scale(LEFT + INNER), bottom: scale(bottom) };
+        dialog.look.frame(dc, frame, theme.editor, theme.border);
+        let header = RECT { bottom: scale(top + HEADER), ..frame };
+        let (left, right) = (frame.left + line, frame.right - line);
+        dialog.fill(dc, RECT { left, top: header.bottom - line, right, ..header }, theme.border);
+        for (name, left) in ["Language", "Font", "Sample"].iter().zip(COLUMNS) {
+            let area = RECT { left: scale(LEFT + 2 + left), ..header };
+            dialog.write(dc, name, area, dialog.look.text, theme.muted, DT_LEFT);
+        }
+    }
+}
+
 impl Content for SettingsWindow<'_> {
     fn paint(&self, dialog: &Dialog, dc: HDC) {
         let (side, height) = (dialog.look.scale(SIDE), dialog.look.scale(HEIGHT));
@@ -378,11 +484,51 @@ impl Content for SettingsWindow<'_> {
         }
         let edge = RECT { left: side - line, top: 0, right: side, bottom: height };
         dialog.fill(dc, edge, dialog.look.theme.border);
+        let scale = |size| dialog.look.scale(size);
+        for (icon, top) in &self.pages[self.page.get()].sections {
+            let left = scale(LEFT);
+            let (top, bottom) = (scale(*top), scale(top + TITLE));
+            dialog.icon(dc, icon, RECT { left, top, right: scale(LEFT + 20), bottom });
+            let rule = RECT { left, top: bottom + line, right: scale(LEFT + INNER), bottom: bottom + 2 * line };
+            dialog.fill(dc, rule, dialog.look.theme.border);
+        }
+        if self.page.get() == 0 {
+            self.paint_table(dialog, dc);
+        }
+    }
+
+    fn draw_row(&self, dialog: &Dialog, item: &DRAWITEMSTRUCT) {
+        let settings = self.settings.borrow();
+        let Some((key, font)) = settings.script_fonts.get(item.itemID as usize) else { return };
+        let Some(script) = scripts::find(key).map(|script| &SCRIPTS[script]) else { return };
+        let (theme, scale) = (dialog.look.theme, |size| dialog.look.scale(size));
+        let (dc, row) = (item.hDC, item.rcItem);
+        let has = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
+        let fill = if has(ODS_SELECTED) { theme.pressed } else { theme.editor };
+        dialog.fill(dc, row, fill);
+        let line = scale(1).max(1);
+        dialog.fill(dc, RECT { top: row.bottom - line, ..row }, theme.border);
+        if has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT) {
+            let inside = RECT { bottom: row.bottom - line, ..row };
+            dialog.look.frame(dc, inside, theme.pressed, theme.accent);
+        }
+        let remove = RECT { left: row.right - scale(REMOVE_WIDTH), ..row };
+        let [language, family, sample] = COLUMNS.map(|left| row.left + scale(left));
+        let words = |left, right| RECT { left, right: right - scale(8), ..row };
+        dialog.write(dc, script.name, words(language, family), dialog.look.text, theme.text, DT_LEFT);
+        dialog.write(dc, font, words(family, sample), dialog.look.text, theme.text, DT_LEFT);
+        dialog.write(dc, icons::CLOSE, remove, dialog.look.small_icons, theme.muted, DT_CENTER);
+        // If the font isn't there, Windows takes another one, as in the editor.
+        if let Some(drawing) = &self.drawing {
+            let area = RECT { top: row.top + line, bottom: row.bottom - 2 * line, ..words(sample, remove.left) };
+            // Without a sample, the row still says which font it is.
+            let _ = drawing.sample(dc, area, script.sample, font, [fill, theme.text]);
+        }
     }
 
     fn role(&self, id: i32) -> Role {
         match usize::try_from(id - PAGE) {
-            Ok(page) if page < PAGES.len() => Role::Page(page == self.page.get()),
+            Ok(page) if page < PAGES.len() => Role::Page { shown: page == self.page.get(), icon: PAGES[page].1 },
             _ if id == SCRIPT_FONT => Role::Field,
             _ if (0..FONTS.len() as i32).any(|index| id == FONT + 2 * index) => Role::Field,
             _ => Role::Normal,
@@ -404,11 +550,19 @@ impl Content for SettingsWindow<'_> {
         if id == IDCANCEL.0 {
             dialog.close();
         } else if (PAGE..PAGE + PAGES.len() as i32).contains(&id) {
-            self.show_page((id - PAGE) as usize);
-            for page in 0..PAGES.len() as i32 {
-                unsafe {
-                    let _ = InvalidateRect(Some(dialog.control(PAGE + page)), None, false);
+            self.show_page(dialog, (id - PAGE) as usize);
+        } else if id == SCRIPT_TABLE {
+            match code {
+                REMOVE => {
+                    if let Some(row) = dialog.chosen_row(id) {
+                        self.show_row(dialog);
+                        self.change(|settings| drop(settings.script_fonts.remove(row)));
+                        self.show_script(dialog);
+                    }
                 }
+                LBN_SELCHANGE => self.show_row(dialog),
+                LBN_DBLCLK => self.choose_script_font(dialog),
+                _ => {}
             }
         } else if id == DEFAULT_APP {
             if let Err(error) = default_app::choose(dialog.window()) {
@@ -430,6 +584,9 @@ impl Content for SettingsWindow<'_> {
         } else if checks.contains(&id) {
             let on = dialog.is_checked(id);
             self.change(|settings| *CHECKS[(id - CHECK) as usize].1(settings) = on);
+            if id == CHECK + COLOURED as i32 {
+                dialog.set_coloured(on);
+            }
         } else if let (INDENT, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.indent = INDENTS.start() + chosen as i32);
         } else if let (NEW_EOL, Some(chosen)) = (id, chosen()) {

@@ -111,6 +111,10 @@ icons! {
     MARKDOWN = "\u{EC41}";
     PLAIN = "\u{EAA2}";
     PRINT = "\u{EB0E}";
+    FILES = "\u{EDEF}";
+    KEYBOARD = "\u{EBD6}";
+    INDENT = "\u{EB92}";
+    WINDOW = "\u{EFE6}";
 }
 
 /// The icon of a command in a menu.
@@ -206,7 +210,10 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
         GO_TO | SORT | SORT_BACK => [0x0B6E63, 0x5CCFB4],
         TEXT_TOOLS | UPPER | LOWER | MARKDOWN | PRINT => [0x0A55B8, 0x6CAEFF],
-        DATE => [0x1C7430, 0x7FD08A],
+        DATE | KEYBOARD => [0x1C7430, 0x7FD08A],
+        FILES => [0xA86A00, 0xF2C14E],
+        INDENT => [0x0B6E63, 0x5CCFB4],
+        WINDOW => [0x6A37C2, 0xC3A2FF],
         FIND | REPLACE | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
         ROW_ABOVE | ROW_BELOW | COLUMN_BEFORE | COLUMN_AFTER => [0x0B6E63, 0x5CCFB4],
         UPDATES | BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],

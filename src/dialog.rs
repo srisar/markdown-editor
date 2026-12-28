@@ -20,6 +20,12 @@ use crate::theme::bgr;
 
 /// Height of a text field, list or button at 96 dots per inch.
 pub const FIELD: i32 = 30;
+/// Where the text starts on the button of a page, after its icon.
+const PAGE_TEXT: i32 = 40;
+/// The part of a table's row that takes the row out.
+pub const REMOVE_WIDTH: i32 = 34;
+/// What a table reports for that.
+pub const REMOVE: u32 = 0x1000;
 /// Height of a line in an opened list.
 const CHOICE: i32 = 26;
 /// How many lines of an opened list are shown at most; the others need scrolling.
@@ -30,8 +36,8 @@ pub enum Role {
     Normal,
     /// The one Enter presses.
     Main,
-    /// Chooses a page; true for the page that is shown.
-    Page(bool),
+    /// Chooses a page.
+    Page { shown: bool, icon: &'static str },
     /// Looks like a list, and opens something of its own.
     Field,
 }
@@ -47,6 +53,8 @@ pub trait Content {
     fn default_button(&self) -> i32;
     /// The user came back to the dialog, from another program perhaps.
     fn activated(&self, _dialog: &Dialog) {}
+    /// Draws a row of a table.
+    fn draw_row(&self, _dialog: &Dialog, _item: &DRAWITEMSTRUCT) {}
     /// The control `id` reports `code`. Buttons only report being pressed.
     fn command(&self, dialog: &Dialog, id: i32, code: u32);
 }
@@ -56,6 +64,8 @@ pub struct Dialog {
     owner: HWND,
     window: HWND,
     instance: HINSTANCE,
+    /// For headings.
+    bold: HFONT,
     background: HBRUSH,
     /// The background of an opened glossy list.
     glossy_background: HBRUSH,
@@ -108,6 +118,7 @@ impl Dialog {
             Ok(Dialog {
                 background: CreateSolidBrush(COLORREF(bgr(look.theme.editor) as u32)),
                 glossy_background: CreateSolidBrush(COLORREF(bgr(Gloss::of(look.theme).flat()) as u32)),
+                bold: bold(look.text),
                 look,
                 owner,
                 window,
@@ -177,10 +188,49 @@ impl Dialog {
         self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, FIELD))
     }
 
-    /// Text that goes on in the next line where it is too long.
-    pub fn note(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
-        // SS_NOPREFIX
-        self.child(w!("STATIC"), text, 0x80, -1, self.area(left, top, width, height))
+    /// The title of a part of the dialog.
+    pub fn heading(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
+        let heading = self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, height))?;
+        unsafe { SendMessageW(heading, WM_SETFONT, Some(WPARAM(self.bold.0 as usize)), None) };
+        Ok(heading)
+    }
+
+    /// Rows that `Content::draw_row` draws, each `row` high. While there are none, `empty` is shown.
+    /// The last `REMOVE_WIDTH` of a row, and the Delete key, report `REMOVE`.
+    pub fn table(&self, id: i32, empty: &str, [left, top, width, height]: [i32; 4], row: i32) -> Result<HWND> {
+        let look = LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT;
+        let style = (WS_TABSTOP.0 | WS_VSCROLL.0) as i32 | look;
+        let table = self.child(w!("LISTBOX"), empty, style, id, self.area(left, top, width, height))?;
+        let theme = if self.look.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
+        unsafe {
+            SendMessageW(table, LB_SETITEMHEIGHT, None, Some(LPARAM(self.look.scale(row) as isize)));
+            let _ = SetWindowTheme(table, theme, None);
+            let _ = SetWindowSubclass(table, Some(table_procedure), 1, 0);
+        }
+        Ok(table)
+    }
+
+    /// Shows other rows in a table, and which of them is chosen.
+    pub fn set_rows(&self, id: i32, rows: &[String], chosen: Option<usize>) {
+        let table = self.control(id);
+        let ask = |message, wparam: usize, lparam: isize| unsafe {
+            SendMessageW(table, message, Some(WPARAM(wparam)), Some(LPARAM(lparam)))
+        };
+        ask(WM_SETREDRAW, 0, 0);
+        ask(LB_RESETCONTENT, 0, 0);
+        for row in rows {
+            // What is drawn is up to the content; this is for screen readers.
+            ask(LB_ADDSTRING, 0, HSTRING::from(row).as_ptr() as isize);
+        }
+        ask(LB_SETCURSEL, chosen.unwrap_or(usize::MAX), 0);
+        ask(WM_SETREDRAW, 1, 0);
+        unsafe {
+            let _ = InvalidateRect(Some(table), None, false);
+        }
+    }
+
+    pub fn chosen_row(&self, id: i32) -> Option<usize> {
+        usize::try_from(unsafe { SendMessageW(self.control(id), LB_GETCURSEL, None, None) }.0).ok()
     }
 
     pub fn text_field(&self, id: i32, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
@@ -266,6 +316,15 @@ impl Dialog {
 
     pub fn set_glossy(&self, glossy: bool) {
         self.look.glossy.set(glossy);
+        self.redraw();
+    }
+
+    pub fn set_coloured(&self, coloured: bool) {
+        self.look.coloured.set(coloured);
+        self.redraw();
+    }
+
+    pub fn redraw(&self) {
         unsafe {
             let _ = RedrawWindow(Some(self.window), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
@@ -300,6 +359,16 @@ impl Dialog {
             FillRect(dc, &area, brush);
             let _ = DeleteObject(brush.into());
         }
+    }
+
+    /// Draws an icon, coloured if icons are.
+    pub fn icon(&self, dc: HDC, icon: &str, area: RECT) {
+        let theme = self.look.theme;
+        let colour = match self.look.coloured.get() {
+            true => icons::colour(icon, theme.dark).unwrap_or(theme.accent),
+            false => theme.text,
+        };
+        self.write(dc, icon, area, self.look.icons, colour, DT_CENTER);
     }
 
     pub fn write(&self, dc: HDC, text: &str, mut area: RECT, font: HFONT, colour: u32, align: DRAW_TEXT_FORMAT) {
@@ -344,7 +413,7 @@ impl Dialog {
             return self.draw_glossy_button(item, role, has(ODS_SELECTED), focus);
         }
         let (behind, fill, border, align) = match role {
-            Role::Page(shown) => {
+            Role::Page { shown, .. } => {
                 let fill = if shown { theme.pressed } else { theme.bar };
                 (theme.bar, fill, fill, DT_LEFT)
             }
@@ -354,8 +423,9 @@ impl Dialog {
         self.fill(item.hDC, area, behind);
         let fill = if has(ODS_SELECTED) { theme.hover } else { fill };
         self.look.frame(item.hDC, area, fill, if focus { theme.accent } else { border });
-        if align == DT_LEFT {
-            area.left += self.look.scale(12);
+        if let Role::Page { icon, .. } = role {
+            self.icon(item.hDC, icon, self.page_icon(area));
+            area.left += self.look.scale(PAGE_TEXT);
         }
         self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.text, theme.text, align);
     }
@@ -363,8 +433,8 @@ impl Dialog {
     fn draw_glossy_button(&self, item: &DRAWITEMSTRUCT, role: Role, pressed: bool, focus: bool) {
         let (theme, area) = (self.look.theme, item.rcItem);
         let gloss = Gloss::of(theme);
-        let is_page = matches!(role, Role::Page(_));
-        let blue = matches!(role, Role::Main | Role::Page(true));
+        let is_page = matches!(role, Role::Page { .. });
+        let blue = matches!(role, Role::Main | Role::Page { shown: true, .. });
         let mut canvas = if is_page {
             // It is part of the side, which has the shades of a menu.
             let (mut client, mut corner) = (RECT::default(), [POINT::default()]);
@@ -384,11 +454,21 @@ impl Dialog {
         }
         canvas.show(item.hDC);
         let mut words = area;
-        if is_page {
-            words.left += self.look.scale(12);
+        if let Role::Page { icon, .. } = role {
+            if blue {
+                self.write(item.hDC, icon, self.page_icon(area), self.look.icons, 0xFFFFFF, DT_CENTER);
+            } else {
+                self.icon(item.hDC, icon, self.page_icon(area));
+            }
+            words.left += self.look.scale(PAGE_TEXT);
         }
         let (colour, align) = (if blue { 0xFFFFFF } else { theme.text }, if is_page { DT_LEFT } else { DT_CENTER });
         self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.text, colour, align);
+    }
+
+    /// Where the icon is on the button of a page.
+    fn page_icon(&self, area: RECT) -> RECT {
+        RECT { left: area.left + self.look.scale(8), right: area.left + self.look.scale(PAGE_TEXT - 6), ..area }
     }
 
     unsafe fn draw_check_box(&self, item: &NMCUSTOMDRAW) {
@@ -506,9 +586,20 @@ impl Drop for Dialog {
             // Enable the owner first, or Windows brings another program to the front.
             let _ = EnableWindow(self.owner, true);
             let _ = DestroyWindow(self.window);
+            let _ = DeleteObject(self.bold.into());
             let _ = DeleteObject(self.background.into());
             let _ = DeleteObject(self.glossy_background.into());
         }
+    }
+}
+
+/// The same font, but bolder.
+fn bold(font: HFONT) -> HFONT {
+    let mut look = LOGFONTW::default();
+    unsafe {
+        GetObjectW(font.into(), size_of::<LOGFONTW>() as i32, Some((&raw mut look).cast()));
+        look.lfWeight = FW_SEMIBOLD.0 as i32;
+        CreateFontIndirectW(&look)
     }
 }
 
@@ -549,7 +640,9 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             WM_ERASEBKGND => return LRESULT(1),
             WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let dc = HDC(wparam.0 as _);
-                if message == WM_CTLCOLORLISTBOX && dialog.look.glossy.get() {
+                // A table is in the window itself, and the opened part of a list is not.
+                let is_table = GetParent(HWND(lparam.0 as _)).is_ok_and(|parent| parent == window);
+                if message == WM_CTLCOLORLISTBOX && dialog.look.glossy.get() && !is_table {
                     return LRESULT(dialog.glossy_background.0 as isize);
                 }
                 SetTextColor(dc, COLORREF(bgr(dialog.look.theme.text) as u32));
@@ -561,6 +654,8 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 match item.CtlType {
                     ODT_MENU => menu::draw(item, &dialog.look),
                     ODT_COMBOBOX => dialog.draw_choice(item),
+                    ODT_LISTBOX if item.itemID != u32::MAX => content.draw_row(dialog, item),
+                    ODT_LISTBOX => {}
                     _ => dialog.draw_button(item, content.role(item.CtlID as i32)),
                 }
                 return LRESULT(1);
@@ -627,6 +722,56 @@ extern "system" fn edit_procedure(
             return LRESULT(0);
         }
         DefSubclassProc(edit, message, wparam, lparam)
+    }
+}
+
+/// Lets a table take rows out, and say that it has none.
+extern "system" fn table_procedure(
+    table: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    unsafe {
+        let Some((parent, running)) = GetParent(table).ok().and_then(|parent| Some((parent, running(parent)?))) else {
+            return DefSubclassProc(table, message, wparam, lparam);
+        };
+        let dialog = running.dialog;
+        let remove = || {
+            let id = GetDlgCtrlID(table) as usize;
+            let what = WPARAM(id | (REMOVE as usize) << 16);
+            SendMessageW(parent, WM_COMMAND, Some(what), Some(LPARAM(table.0 as isize)));
+        };
+        match message {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                let mut area = RECT::default();
+                let _ = GetClientRect(table, &mut area);
+                let at = SendMessageW(table, LB_ITEMFROMPOINT, None, Some(lparam)).0;
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                // The upper half says whether the mouse is below the last row.
+                if at >> 16 == 0 && x >= area.right - dialog.look.scale(REMOVE_WIDTH) {
+                    // The second click of two is meant for the row that is gone.
+                    if message == WM_LBUTTONDOWN {
+                        SendMessageW(table, LB_SETCURSEL, Some(WPARAM(at as usize)), None);
+                        remove();
+                    }
+                    return LRESULT(0);
+                }
+            }
+            WM_KEYDOWN if wparam.0 == VK_DELETE.0 as usize => {
+                remove();
+                return LRESULT(0);
+            }
+            WM_PAINT if SendMessageW(table, LB_GETCOUNT, None, None).0 == 0 => {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(table, &mut paint);
+                let mut area = RECT::default();
+                let _ = GetClientRect(table, &mut area);
+                dialog.fill(dc, area, dialog.look.theme.editor);
+                dialog.write(dc, &Dialog::text_of(table), area, dialog.look.text, dialog.look.theme.muted, DT_CENTER);
+                let _ = EndPaint(table, &paint);
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefSubclassProc(table, message, wparam, lparam)
     }
 }
 

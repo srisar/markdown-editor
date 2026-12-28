@@ -1550,7 +1550,7 @@ impl App {
             small_icons: fonts.small_icons,
             dpi,
             glossy: Cell::new(self.settings.borrow().toolbar_style == ToolbarStyle::Glossy),
-            coloured: self.settings.borrow().coloured_icons,
+            coloured: Cell::new(self.settings.borrow().coloured_icons),
         }
     }
 

@@ -76,7 +76,7 @@ struct Picker<'a> {
 }
 
 /// Draws names with DirectWrite, like the editor and the preview.
-struct Drawing {
+pub struct Drawing {
     dwrite: IDWriteFactory,
     fonts: IDWriteFontCollection,
     target: ID2D1DCRenderTarget,
@@ -365,7 +365,7 @@ impl Picker<'_> {
 }
 
 impl Drawing {
-    fn new(look: &Look) -> Result<Drawing> {
+    pub fn new(look: &Look) -> Result<Drawing> {
         unsafe {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = None;
@@ -432,26 +432,46 @@ impl Drawing {
         }
     }
 
+    /// Writes text in a font, on an area filled with a colour.
+    pub fn sample(&self, dc: HDC, area: RECT, text: &str, font: &str, [fill, ink]: [u32; 2]) -> Result<()> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            let format = self.format(&HSTRING::from(font), SAMPLE)?;
+            self.target.BindDC(dc, &area)?;
+            let brush = self.target.CreateSolidColorBrush(&colour(ink), None)?;
+            let size = self.target.GetSize();
+            let area = D2D_RECT_F { left: 0.0, top: 0.0, right: size.width, bottom: size.height };
+            self.target.BeginDraw();
+            self.target.Clear(Some(&colour(fill)));
+            let (options, mode) = (D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            self.target.DrawText(&units, &format, &area, &brush, options, mode);
+            self.target.EndDraw(None, None)
+        }
+    }
+
+    fn format(&self, family: &HSTRING, size: f32) -> Result<IDWriteTextFormat> {
+        unsafe {
+            let format = self.dwrite.CreateTextFormat(
+                family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                size, w!(""),
+            )?;
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            // The same line for every font, because some claim far too much room above or below.
+            format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, ROW as f32, ROW as f32 * 0.66)?;
+            Ok(format)
+        }
+    }
+
     /// Writes a name, in its own font if it is one of those.
     fn row(&self, item: &DRAWITEMSTRUCT, name: &str, font: Option<&String>, sample: &str, row: Row) -> Result<()> {
         let writes = |text: &str| font.map(HSTRING::from).filter(|font| self.can_write(font, text).unwrap_or(false));
         let own = writes(name);
         let (family, size) = own.as_ref().map_or((&self.plain.0, self.plain.1), |own| (own, SAMPLE));
         unsafe {
-            let format = |family: &HSTRING, size: f32| -> Result<IDWriteTextFormat> {
-                let format = self.dwrite.CreateTextFormat(
-                    family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                    size, w!(""),
-                )?;
-                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                // The same line for every font, because some claim far too much room above or below.
-                format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, ROW as f32, ROW as f32 * 0.66)?;
-                Ok(format)
-            };
-            let name_format = format(family, size)?;
+            let name_format = self.format(family, size)?;
             let sample_format = match writes(sample) {
                 Some(font) if !sample.is_empty() => {
-                    let format = format(&font, SAMPLE)?;
+                    let format = self.format(&font, SAMPLE)?;
                     format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
                     Some(format)
                 }

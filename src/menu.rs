@@ -91,7 +91,7 @@ pub struct Look {
     /// Whether menus and lists have the glossy look of the toolbar.
     pub glossy: Cell<bool>,
     /// Whether icons have colours.
-    pub coloured: bool,
+    pub coloured: Cell<bool>,
 }
 
 impl Look {
@@ -430,7 +430,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
             write(icons::CHECK, look.icons, text, RECT { left: check, right: if icon > check { icon } else { label }, ..area }, DT_CENTER);
         }
         if let Some(shown) = item.icon {
-            let own = icons::colour(shown, theme.dark).filter(|_| look.coloured);
+            let own = icons::colour(shown, theme.dark).filter(|_| look.coloured.get());
             let colour = if grayed || (selected && glossy) { text } else { own.unwrap_or(text) };
             write(shown, look.icons, colour, RECT { left: icon, right: label, ..area }, DT_CENTER);
         }
@@ -529,7 +529,7 @@ mod tests {
         menu.finish();
         let none = HFONT::default();
         let theme = &crate::theme::DARK;
-        let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(true), coloured: true };
+        let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(true), coloured: Cell::new(true) };
         let heights = || -> Vec<(&str, u32)> {
             let height = |item: &Item| {
                 let data = std::ptr::from_ref(item) as usize;
