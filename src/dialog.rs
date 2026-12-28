@@ -296,7 +296,7 @@ impl Dialog {
         }
     }
 
-    fn write(&self, dc: HDC, text: &str, mut area: RECT, font: HFONT, colour: u32, align: DRAW_TEXT_FORMAT) {
+    pub fn write(&self, dc: HDC, text: &str, mut area: RECT, font: HFONT, colour: u32, align: DRAW_TEXT_FORMAT) {
         let mut units: Vec<u16> = text.encode_utf16().collect();
         if units.is_empty() {
             return; // `DrawTextW` crashes on empty text.

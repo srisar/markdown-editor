@@ -1,0 +1,122 @@
+# Markdown Editor help
+
+Write markdown on the left and see how it looks on the right, or type straight into the preview.
+This guide is part of the program, so it is also there without the internet.
+
+## The three views
+
+| View | Keys |
+| --- | --- |
+| Editor only | Ctrl+Shift+1 |
+| Editor and preview | Ctrl+Shift+2 |
+| Preview only | Ctrl+Shift+3 |
+
+The buttons at the right end of the toolbar do the same. Drag the line between the editor and the preview to give one of
+them more room.
+
+## Files
+
+| To | Press |
+| --- | --- |
+| Start a new document | Ctrl+N |
+| Open a file | Ctrl+O, or drop it on the window |
+| Save, or save under another name | Ctrl+S, Ctrl+Shift+S |
+| Open the settings | Ctrl+, |
+
+To open files with a double click, go to **File > Settings > Files** and press the button there.
+
+## Text
+
+| To get | Press |
+| --- | --- |
+| **Bold** | Ctrl+B |
+| *Italic* | Ctrl+I |
+| ~~Strikethrough~~ | Ctrl+Shift+X |
+| `Inline code` | Ctrl+E |
+| A link | Ctrl+K |
+| A picture | Ctrl+Shift+I |
+
+## Headings, lists and blocks
+
+| To get | Press | Or type |
+| --- | --- | --- |
+| A heading | Ctrl+1 to Ctrl+6 | `#` to `######` and a space |
+| Normal text | Heading list > Normal text | |
+| A bulleted list | Ctrl+Shift+8 | `-` and a space |
+| A numbered list | Ctrl+Shift+7 | `1.` and a space |
+| A task list | Ctrl+Shift+T | `- [ ]` and a space |
+| A quote | Ctrl+Shift+9 | `>` and a space |
+| A code block | Ctrl+Shift+E | three backticks and Enter |
+
+Notes, tips and warnings are in the toolbar's list of alerts. They look like this:
+
+> [!TIP]
+> Alt+I opens a menu with everything that can be put into the text.
+
+## Typing in the preview
+
+Click anywhere in the text of the preview and type, as in a word processor.
+
+| Key | Does |
+| --- | --- |
+| Enter | A new paragraph or item; in an empty one, ends the list or quote |
+| Shift+Enter | A line break in the same paragraph |
+| Tab, Shift+Tab | Moves a list item in or out |
+| Backspace at the start | Turns a heading, item or quote into normal text |
+| Ctrl+click | Opens a link |
+| Esc | Leaves the text, so that the arrow keys scroll |
+
+### Tables
+
+Press the table button and choose the size. In the preview, a bar above the table aligns columns, and its menu adds,
+moves and deletes rows and columns.
+
+| Key | Does |
+| --- | --- |
+| Tab, Shift+Tab | Next or previous cell; after the last one, adds a row |
+| Enter | The cell below |
+| Ctrl+Enter | Adds a row below |
+| Alt+arrows | Moves the row or column |
+
+### Code blocks
+
+The bar above a code block changes its language and copies the code.
+
+| Key | Does |
+| --- | --- |
+| Tab, Shift+Tab | Adds or removes an indent |
+| Ctrl+Enter | A paragraph below the block |
+| Backspace in an empty block | Removes the block |
+
+## Find and replace
+
+| To | Press |
+| --- | --- |
+| Find | Ctrl+F |
+| Find and replace | Ctrl+H |
+| Go to the next or previous match | F3, Shift+F3 |
+| Match case, or whole words only | Alt+C, Alt+W |
+| Replace all | Ctrl+Alt+Enter |
+| Close the bar | Esc |
+
+## In the editor
+
+| To | Press |
+| --- | --- |
+| Undo, redo | Ctrl+Z, Ctrl+Y |
+| Copy a line below itself | Ctrl+D |
+| Move a line up or down | Alt+Up, Alt+Down |
+| Wrap long lines or not | Alt+Z |
+| Make everything larger or smaller | Ctrl++, Ctrl+- |
+| Go back to the normal size | Ctrl+0 |
+
+## How it looks
+
+The **View** menu has the light and the dark theme, two styles for the toolbar, and coloured icons.
+**File > Settings** has the fonts, how new lists are written, and which extras of markdown are used, such as
+`==highlight==`. The settings are chosen in the window of a document; in this guide they are grey.
+
+## Menus
+
+Alt+F, Alt+E, Alt+V and Alt+H open the menus. While one is open, the left and right arrow keys go to the others.
+F1 opens this guide.

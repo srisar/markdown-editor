@@ -214,6 +214,7 @@ fn menus() -> Group {
         menu(cmd::FILE_MENU, "File", "File menu", "Alt+F"),
         menu(cmd::EDIT_MENU, "Edit", "Edit menu", "Alt+E"),
         menu(cmd::VIEW_MENU, "View", "View menu", "Alt+V"),
+        menu(cmd::HELP_MENU, "Help", "Help menu", "Alt+H"),
     ];
     ("", menus)
 }

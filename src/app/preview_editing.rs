@@ -130,6 +130,9 @@ impl App {
 
     /// The mouse was pressed in the preview.
     pub(super) fn preview_pressed(&self, on: usize) {
+        if self.shows_guide() {
+            return;
+        }
         self.wait_for_preview();
         match self.viewer.pressed_caret() {
             _ if on == PRESSED_BELOW && !self.viewer.has_selection() => self.go_below(),
@@ -790,6 +793,9 @@ impl App {
     /// Runs a command at the caret in the preview. Returns false for commands that have nothing to
     /// do with it.
     pub(super) fn preview_command(&self, command: u16) -> bool {
+        if self.shows_guide() {
+            return false;
+        }
         if matches!(command, cmd::UNDO | cmd::REDO) && (self.in_preview() || self.view() == View::Preview) {
             let message = if command == cmd::UNDO { SCI_UNDO } else { SCI_REDO };
             self.wait_for_preview();

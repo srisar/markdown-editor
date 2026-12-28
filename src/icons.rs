@@ -58,6 +58,8 @@ icons! {
     SAVE_AS = "\u{EDE9}";
     HISTORY = "\u{EBEA}";
     SETTINGS = "\u{EB20}";
+    HELP = "\u{F91D}";
+    UPDATES = "\u{EB13}";
     EXIT = "\u{EF4D}";
     CUT = "\u{EA86}";
     PASTE = "\u{EA6F}";
@@ -106,6 +108,9 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::SAVE_AS => SAVE_AS,
         cmd::SETTINGS => SETTINGS,
         cmd::EXIT => EXIT,
+        cmd::HELP => HELP,
+        cmd::UPDATES => UPDATES,
+        cmd::ABOUT => NOTE,
         cmd::UNDO => UNDO,
         cmd::REDO => REDO,
         cmd::CUT => CUT,
@@ -174,8 +179,8 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
         FIND | REPLACE | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
         ROW_ABOVE | ROW_BELOW | COLUMN_BEFORE | COLUMN_AFTER => [0x0B6E63, 0x5CCFB4],
-        BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],
-        QUOTE | CODE_BLOCK | FOOTNOTE | DARK | COLOURS | IMPORTANT => [0x6A37C2, 0xC3A2FF],
+        UPDATES | BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],
+        HELP | QUOTE | CODE_BLOCK | FOOTNOTE | DARK | COLOURS | IMPORTANT => [0x6A37C2, 0xC3A2FF],
         EDITOR => [0xB3421B, 0xFF9D7A],
         DELETE | EXIT | CAUTION | ROW_DELETE | COLUMN_DELETE => [0xB3261E, 0xFF8A80],
         _ => return None,

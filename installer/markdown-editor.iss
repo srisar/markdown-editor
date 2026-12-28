@@ -16,6 +16,11 @@ AppId={{5114E8B1-6BD8-42FC-B45F-9C8FB0562ED5}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
+AppPublisher=Gravitide
+AppPublisherURL=https://gravitide.dev
+AppSupportURL=https://github.com/srisar/markdown-editor/issues
+AppUpdatesURL=https://github.com/srisar/markdown-editor/releases/latest
+AppCopyright=Copyright (c) 2026 Gravitide
 VersionInfoVersion={#AppVersion}
 ; Installs for the current user only, so no administrator rights are needed.
 PrivilegesRequired=lowest
@@ -38,6 +43,8 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm
 
 [Files]
 Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "Licence.txt"; Flags: ignoreversion
+Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"; DestName: "Other licences.txt"; Flags: ignoreversion
 Source: "..\vendor\scintilla\License.txt"; DestDir: "{app}"; DestName: "Scintilla licence.txt"; Flags: ignoreversion
 Source: "..\vendor\tabler\LICENSE"; DestDir: "{app}"; DestName: "Tabler Icons licence.txt"; Flags: ignoreversion
 
