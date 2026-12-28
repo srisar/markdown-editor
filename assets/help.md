@@ -176,7 +176,7 @@ status bar changes them.
 
 ## How it looks
 
-The **View** menu has the light and the dark theme, two styles for the toolbar, and coloured icons.
+The **Appearance** menu has the light and the dark theme, two styles for the toolbar, and coloured icons.
 **File > Settings** has the fonts, how new lists are written, and which extras of markdown are used, such as
 `==highlight==`. The settings are chosen in the window of a document; in this guide they are grey.
 
@@ -187,5 +187,5 @@ letters, such as Chinese and Japanese, the one you chose a font for first gets t
 
 ## Menus
 
-Alt+F, Alt+E, Alt+V and Alt+H open the menus. While one is open, the left and right arrow keys go to the others.
+Alt+F, Alt+E, Alt+V, Alt+A and Alt+H open the menus. While one is open, the left and right arrow keys go to the others.
 F1 opens this guide.

@@ -1919,7 +1919,7 @@ impl App {
 
     /// Shows the menu of a toolbar button, and then others that the mouse or the arrow keys go to from there.
     fn show_menu(&self, which: u16) -> Result<()> {
-        let menus = [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU, cmd::HELP_MENU];
+        let menus = [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU, cmd::APPEARANCE_MENU, cmd::HELP_MENU];
         let bar = MenuBar::new(menus.map(|command| (command, self.toolbar_place(command))).to_vec());
         let mut which = which;
         loop {
@@ -1983,6 +1983,15 @@ impl App {
                         menu.separator();
                     }
                     match button.command {
+                        // The whole menu, if the window is too narrow for its name.
+                        inner @ (cmd::EDIT_MENU | cmd::VIEW_MENU | cmd::APPEARANCE_MENU | cmd::HELP_MENU) => {
+                            let icon = match inner {
+                                cmd::APPEARANCE_MENU => icons::COLOURS,
+                                cmd::HELP_MENU => icons::HELP,
+                                _ => icons::MORE,
+                            };
+                            menu.submenu(icon, button.name.trim_end_matches(" menu"), self.menu_of(inner)?, true);
+                        }
                         cmd::HEADING_MENU => {
                             let mut headings = Menu::new()?;
                             self.add_headings(&mut headings);
@@ -2029,6 +2038,18 @@ impl App {
                 menu.item(cmd::RULE, "Horizontal line", paragraphs, false);
                 menu.item(cmd::FOOTNOTE, "Footnote", paragraphs, false);
             }
+            cmd::APPEARANCE_MENU => {
+                let settings = self.settings.borrow();
+                let theme = settings.theme;
+                menu.item(cmd::THEME_SYSTEM, "Match Windows theme", true, theme == ThemeChoice::System);
+                menu.item(cmd::THEME_LIGHT, "Light", true, theme == ThemeChoice::Light);
+                menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
+                menu.separator();
+                let style = settings.toolbar_style;
+                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
+                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
+                menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
+            }
             cmd::HELP_MENU => {
                 menu.item(cmd::HELP, "Help\tF1", true, false);
                 menu.separator();
@@ -2054,16 +2075,6 @@ impl App {
                 menu.item(cmd::ZOOM_IN, "Zoom in\tCtrl++", true, false);
                 menu.item(cmd::ZOOM_OUT, "Zoom out\tCtrl+-", true, false);
                 menu.item(cmd::ZOOM_RESET, "Normal size\tCtrl+0", true, false);
-                menu.separator();
-                let theme = settings.theme;
-                menu.item(cmd::THEME_SYSTEM, "Match Windows theme", true, theme == ThemeChoice::System);
-                menu.item(cmd::THEME_LIGHT, "Light", true, theme == ThemeChoice::Light);
-                menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
-                menu.separator();
-                let style = settings.toolbar_style;
-                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
-                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
-                menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
             }
         }
         Ok(menu)
@@ -2127,7 +2138,7 @@ impl App {
             return;
         }
         match command {
-            cmd::FILE_MENU..=cmd::HELP_MENU => {
+            cmd::FILE_MENU..=cmd::APPEARANCE_MENU => {
                 let _ = self.show_menu(command);
             }
             cmd::NEW_WINDOW => {

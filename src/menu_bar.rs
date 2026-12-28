@@ -64,8 +64,12 @@ impl MenuBar {
         Some(self.menus[(at + if forward { 1 } else { count - 1 }) % count].0)
     }
 
+    /// The menu whose button is there. Several can share the button for more, and then the open one stays.
     fn button_at(&self, point: POINT) -> Option<u16> {
-        self.menus.iter().find(|(_, area)| unsafe { PtInRect(area, point) }.as_bool()).map(|(command, _)| *command)
+        let open = self.open.get().0;
+        let is_here = |menu: &&(u16, RECT)| unsafe { PtInRect(&menu.1, point) }.as_bool();
+        let here = || self.menus.iter().filter(is_here).map(|(command, _)| *command);
+        here().find(|command| *command == open).or_else(|| here().next())
     }
 
     /// Leaves the open menu, for another one or for none.
@@ -187,6 +191,16 @@ mod tests {
     fn the_mouse_finds_a_button() {
         let at = |x, y| bar(50).button_at(POINT { x, y });
         assert_eq!([at(9, 5), at(10, 5), at(30, 5), at(5, 10)], [Some(50), Some(51), None, None]);
+    }
+
+    #[test]
+    fn the_open_menu_stays_where_several_share_a_button() {
+        let area = RECT { left: 0, top: 0, right: 10, bottom: 10 };
+        let bar = MenuBar::new(vec![(50, area), (51, area)]);
+        for open in [50, 51] {
+            bar.open.set((open, HMENU::default()));
+            assert_eq!(bar.button_at(POINT { x: 5, y: 5 }), Some(open));
+        }
     }
 
     #[test]
