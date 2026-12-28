@@ -43,6 +43,8 @@ pub const FOLD: u16 = 83;
 pub const UNFOLD: u16 = 84;
 pub const FOLD_ALL: u16 = 85;
 pub const UNFOLD_ALL: u16 = 86;
+/// Shows or hides the small picture of the text.
+pub const MINIMAP: u16 = 87;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;

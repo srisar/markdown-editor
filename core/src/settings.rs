@@ -49,6 +49,8 @@ pub struct Settings {
     pub line_numbers: bool,
     /// Whether spaces, tabs and line ends can be seen.
     pub spaces: bool,
+    /// Whether there is a small picture of the text instead of a scroll bar.
+    pub minimap: bool,
     /// Whether the toolbar has its second row.
     pub toolbar: bool,
     pub toolbar_style: ToolbarStyle,
@@ -102,6 +104,7 @@ impl Default for Settings {
             wrap: true,
             line_numbers: false,
             spaces: false,
+            minimap: true,
             toolbar: true,
             toolbar_style: ToolbarStyle::Glossy,
             coloured_icons: true,
@@ -149,6 +152,7 @@ impl Settings {
                 ("toolbar", _) => read_bool(value, &mut s.toolbar),
                 ("toolbar_style", "groups") => s.toolbar_style = ToolbarStyle::Groups,
                 ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
+                ("minimap", _) => read_bool(value, &mut s.minimap),
                 ("coloured_icons", _) => read_bool(value, &mut s.coloured_icons),
                 ("maximized", _) => read_bool(value, &mut s.maximized),
                 ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
@@ -252,6 +256,7 @@ impl Settings {
             ("code_wrap", self.code_wrap),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
+            ("minimap", self.minimap),
             ("coloured_icons", self.coloured_icons),
         ] {
             out += &format!("{key}={}\n", on as u8);

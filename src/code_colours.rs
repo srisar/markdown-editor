@@ -129,7 +129,7 @@ impl Sci {
 
     /// Folds all blocks, also those inside of others.
     pub fn fold_all(&self) {
-        self.colour_code_to(self.len());
+        self.colour_to(self.len());
         self.keep_last_line(self.send(SCI_GETLINECOUNT, 0, 0) as usize - 1);
         self.send(SCI_FOLDALL, (SC_FOLDACTION_CONTRACT | SC_FOLDACTION_CONTRACT_EVERY_LEVEL) as usize, 0);
     }
@@ -149,8 +149,8 @@ impl Sci {
         }
     }
 
-    /// Makes sure that code has its styles up to a place. They may still wait for the next drawing.
-    pub fn colour_code_to(&self, end: usize) {
+    /// Makes sure that the text has its styles up to a place. They may still wait for the next drawing.
+    pub fn colour_to(&self, end: usize) {
         let end = end.min(self.len());
         let start = self.send(SCI_GETENDSTYLED, 0, 0) as usize;
         if start < end {
@@ -161,7 +161,7 @@ impl Sci {
     /// What code looks like at a place.
     pub fn look_at(&self, place: usize) -> Look {
         let Kind::Code(language) = self.kind.get() else { return Look::Text };
-        self.colour_code_to(place + 1);
+        self.colour_to(place + 1);
         look(language.lexer, self.send(SCI_GETSTYLEINDEXAT, place, 0) as u8)
     }
 

@@ -59,8 +59,26 @@ impl Canvas {
         self.shape(area, Round { radius: 0, left: false, right: false }, shades, 256);
     }
 
+    /// Colours a few pixels, over what is there.
+    pub fn tint(&mut self, x: i32, y: i32, width: i32, height: i32, colour: u32, amount: u32) {
+        for y in y.max(0)..(y + height).min(self.height) {
+            for x in x.max(0)..(x + width).min(self.width) {
+                let pixel = &mut self.pixels[(y * self.width + x) as usize];
+                *pixel = mix(*pixel, colour, amount);
+            }
+        }
+    }
+
     /// The same with round corners. With an `amount` below 256, what is under it shows through.
     pub fn shape(&mut self, area: RECT, round: Round, shades: &[u32], amount: u32) {
+        if let ([colour], 0, 256) = (shades, round.radius, amount) {
+            let (left, right) = (area.left.clamp(0, self.width), area.right.clamp(0, self.width));
+            for y in area.top.max(0)..area.bottom.min(self.height) {
+                let row = (y * self.width) as usize;
+                self.pixels[row + left as usize..row + right.max(left) as usize].fill(*colour);
+            }
+            return;
+        }
         let radius = round.radius.min((area.bottom - area.top) / 2).min((area.right - area.left) / 2).max(0);
         for y in area.top.max(0)..area.bottom.min(self.height) {
             let colour = shade(shades, y - area.top, area.bottom - area.top);

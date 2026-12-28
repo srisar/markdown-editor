@@ -280,6 +280,22 @@ impl Sci {
         self.slice(range)
     }
 
+    /// The bytes of a range, and the style of each.
+    pub fn styled_text(&self, range: Range<usize>) -> (Vec<u8>, Vec<u8>) {
+        #[repr(C)]
+        struct TextRange {
+            start: isize,
+            end: isize,
+            text: *mut u8,
+        }
+        // Two zeros go at the end.
+        let mut cells = vec![0u8; range.len() * 2 + 2];
+        let mut wanted = TextRange { start: range.start as isize, end: range.end as isize, text: cells.as_mut_ptr() };
+        self.send(SCI_GETSTYLEDTEXTFULL, 0, (&raw mut wanted) as isize);
+        cells.truncate(range.len() * 2);
+        (cells.iter().step_by(2).copied().collect(), cells.iter().skip(1).step_by(2).copied().collect())
+    }
+
     /// Colours the text from where styling last stopped up to `end`. Scintilla asks for it, except for code.
     pub fn style_to(&self, end: usize) {
         if self.kind.get() != Kind::Markdown {

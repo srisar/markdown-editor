@@ -38,6 +38,7 @@ use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
 mod code_editing;
 mod finding;
+mod minimap;
 mod plain_text;
 mod preview_editing;
 mod source;
@@ -113,6 +114,7 @@ pub struct App {
     hwnd: HWND,
     sci: Sci,
     viewer: Rc<Viewer>,
+    map: minimap::Minimap,
     settings: RefCell<Settings>,
     config: Option<PathBuf>,
     path: RefCell<Option<PathBuf>>,
@@ -246,6 +248,7 @@ pub fn run() -> Result<()> {
             hwnd,
             sci: Sci::new(hwnd, instance)?,
             viewer: Viewer::new(hwnd, instance, dwrite, viewer_fonts(&settings, mono), code_look(&settings))?,
+            map: minimap::Minimap::new(hwnd, instance)?,
             config,
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
@@ -315,7 +318,7 @@ impl App {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
             self.sci.send(SCI_SETDRAGDROPENABLED, 0, 0);
-            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd] {
+            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd] {
                 DragAcceptFiles(window, true);
             }
         }
@@ -415,7 +418,13 @@ impl App {
                 ),
             };
         };
-        place(self.sci.hwnd, editor, self.scale(10));
+        let map = editor.map_or(0, |(_, width)| self.give_map_room(width));
+        let [text, map] = match editor {
+            Some((x, width)) => [Some((x, width - map)), Some((x + width - map, map)).filter(|_| map > 0)],
+            None => [None, None],
+        };
+        place(self.sci.hwnd, text, self.scale(10));
+        place(self.map.hwnd, map, self.scale(10));
         // Until there is something to show, the window's own background looks calmer.
         place(self.viewer.hwnd, preview.filter(|_| self.viewer_ready.get()), 0);
         self.arrange_find();
@@ -468,6 +477,7 @@ impl App {
         }
         self.toolbar.set_look(&self.menu_look());
         self.find.set_look(&self.menu_look());
+        self.map_changed();
         self.redraw();
     }
 
@@ -1858,6 +1868,7 @@ impl App {
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.item(cmd::SPACES, "Spaces and line ends", true, settings.spaces);
+                menu.item(cmd::MINIMAP, "Minimap", view == View::Editor, settings.minimap);
                 self.add_folding(&mut menu)?;
                 menu.separator();
                 menu.item(cmd::ZOOM_IN, "Zoom in\tCtrl++", true, false);
@@ -1986,6 +1997,13 @@ impl App {
                 }
                 self.apply_editor_options();
             }
+            cmd::MINIMAP => {
+                {
+                    let mut settings = self.settings.borrow_mut();
+                    settings.minimap = !settings.minimap;
+                }
+                self.arrange();
+            }
             cmd::TOOLBAR | cmd::TOOLBAR_GROUPS | cmd::TOOLBAR_GLOSSY | cmd::COLOURED_ICONS => {
                 {
                     let mut settings = self.settings.borrow_mut();
@@ -2073,6 +2091,7 @@ impl App {
             SCN_MODIFIED => {
                 self.viewer_leads.set(self.in_preview());
                 self.text_changed();
+                self.map_typed();
                 self.matches_changed();
                 if notification.lines_added != 0 {
                     self.size_margins();
@@ -2110,8 +2129,11 @@ impl App {
                     self.zoom(Some(change));
                 }
             }
-            SCN_PAINTED if self.editor_painted.get().is_none() => {
-                self.editor_painted.set(Some(process_age_ms()));
+            SCN_PAINTED => {
+                if self.editor_painted.get().is_none() {
+                    self.editor_painted.set(Some(process_age_ms()));
+                }
+                self.follow_editor();
             }
             _ => {}
         }

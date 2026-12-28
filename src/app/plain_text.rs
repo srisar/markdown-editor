@@ -54,6 +54,7 @@ impl App {
         self.sci.set_kind(kind, self.theme.get());
         self.size_margins();
         self.show_brackets();
+        self.map_changed();
         if was_plain && self.is_plain() {
             return self.update_status();
         }

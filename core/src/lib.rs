@@ -12,6 +12,7 @@ pub mod languages;
 pub mod lines;
 pub mod links;
 pub mod listing;
+pub mod minimap;
 pub mod model;
 pub mod pages;
 pub mod pairs;

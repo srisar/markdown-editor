@@ -122,6 +122,7 @@ icons! {
     UNFOLD = "\u{EE43}";
     FOLD_ALL = "\u{EA29}";
     UNFOLD_ALL = "\u{EA28}";
+    MINIMAP = "\u{EAD9}";
 }
 
 /// The icon of a command in a menu.
@@ -206,6 +207,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::TRIM => TRIM,
         cmd::DATE => DATE,
         cmd::SPACES => SPACES,
+        cmd::MINIMAP => MINIMAP,
         cmd::MARKDOWN => MARKDOWN,
         cmd::PLAIN => PLAIN,
         // In the order of the kinds of alerts.

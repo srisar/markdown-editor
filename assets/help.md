@@ -26,6 +26,11 @@ them more room.
 
 To open files with a double click, go to **File > Settings > Files** and press the button there.
 
+## The minimap
+
+Without a preview beside it, the text has a small picture of itself at its right edge, in place of the scroll bar. The box
+in it is what you see now. Drag the box to scroll, or click where you want to go. **View > Minimap** switches it off.
+
 ## Plain text and source code
 
 Files that aren't markdown, such as `.txt` files, open as plain text: without a preview, without colours, and exactly as

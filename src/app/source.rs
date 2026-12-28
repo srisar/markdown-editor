@@ -65,7 +65,7 @@ impl App {
         let end = end.as_deref().or(language.ends.first().copied()).unwrap_or_default();
         // A page can have scripts, which have marks of their own.
         let start = range.start + text.len() - text.trim_start().len();
-        self.sci.colour_code_to(start + 1);
+        self.sci.colour_to(start + 1);
         let style = self.sci.send(SCI_GETSTYLEINDEXAT, start, 0) as u8;
         let Some(marks) = comments::marks(language, end, style) else { return };
         let Some(edits) = comments::toggle(&text, marks) else {
@@ -192,7 +192,7 @@ impl App {
     /// Folds the innermost block with the caret that isn't folded yet.
     fn fold_here(&self) {
         let line = self.sci.line_at(self.sci.selection().end);
-        self.sci.colour_code_to(self.sci.line_range(line).end + 1);
+        self.sci.colour_to(self.sci.line_range(line).end + 1);
         let mut block = Some(line);
         while let Some(line) = block {
             if self.is_fold(line) && self.sci.send(SCI_GETFOLDEXPANDED, line, 0) != 0 {

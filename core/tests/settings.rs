@@ -31,6 +31,7 @@ fn settings_round_trip() {
         script_fonts: vec![("tamil".into(), "Nirmala UI".into()), ("sinhala".into(), "Iskoola Pota".into())],
         toolbar: false,
         spaces: true,
+        minimap: false,
         toolbar_style: ToolbarStyle::Groups,
         coloured_icons: false,
         code_indent: 2,
