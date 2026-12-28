@@ -1,4 +1,6 @@
 //! User settings, stored as `key=value` lines.
+use std::collections::BTreeMap;
+
 use crate::blocks::ListStyle;
 use crate::model::Syntax;
 use crate::scripts;
@@ -374,11 +376,33 @@ impl Settings {
         out
     }
 
+    /// What to save if other windows have saved their settings meanwhile, which are in `saved`. Only what is different
+    /// from `before`, when this window read or saved its own, counts more than theirs.
+    pub fn merged(&self, before: &Settings, saved: &Settings) -> Settings {
+        let [own, before, saved] = [self, before, saved].map(|settings| by_key(&settings.serialize()));
+        let mut text = String::new();
+        for key in own.keys().chain(saved.keys().filter(|key| !own.contains_key(*key))) {
+            let from = if own.get(key) == before.get(key) { &saved } else { &own };
+            text.extend(from.get(key).into_iter().flatten().map(|line| format!("{line}\n")));
+        }
+        Settings::parse(&text)
+    }
+
     pub fn add_recent(&mut self, path: &str) {
         self.recent.retain(|other| other.to_lowercase() != path.to_lowercase());
         self.recent.insert(0, path.to_string());
         self.recent.truncate(MAX_RECENT);
     }
+}
+
+/// The lines of saved settings. Some keys have several.
+fn by_key(text: &str) -> BTreeMap<String, Vec<String>> {
+    let mut lines = BTreeMap::<String, Vec<String>>::new();
+    for line in text.lines() {
+        let key = line.split('=').next().unwrap_or_default();
+        lines.entry(key.to_string()).or_default().push(line.to_string());
+    }
+    lines
 }
 
 fn read_number(value: &str, least: i32, most: i32, target: &mut i32) {

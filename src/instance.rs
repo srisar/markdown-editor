@@ -19,6 +19,8 @@ const PATHS: usize = 0x5354_0001;
 /// Properties of a window: what it has in common with others, and when it was last used.
 const FAMILY: PCWSTR = w!("StrykFamily");
 const USED: PCWSTR = w!("StrykUsed");
+/// The bit in the number of a family that is set for windows that run as administrator.
+const ADMIN: usize = 2;
 
 /// The windows that share their settings. One that runs as administrator doesn't take files of others, nor they its.
 #[derive(Clone, Copy, PartialEq)]
@@ -33,11 +35,11 @@ impl Family {
     fn of(folder: &str, is_admin: bool) -> Family {
         // FNV-1a, which stays the same in every version of the program.
         let mut hash = 0xCBF2_9CE4_8422_2325u64;
-        for byte in folder.bytes().chain([is_admin.into()]) {
+        for byte in folder.bytes() {
             hash = (hash ^ byte as u64).wrapping_mul(0x100_0000_01B3);
         }
         // A property that is 0 looks like none.
-        Family(hash as usize | 1)
+        Family(hash as usize & !ADMIN | 1 | if is_admin { ADMIN } else { 0 })
     }
 
     /// The window becomes one of the family.
@@ -84,20 +86,26 @@ impl Family {
         true
     }
 
+    /// Whether there is a window with the same settings, run as administrator or not.
     pub fn has_window(self) -> bool {
-        self.last_used().is_some()
+        windows().iter().any(|(_, family)| family & !ADMIN == self.0 & !ADMIN)
     }
 
     fn last_used(self) -> Option<HWND> {
-        let mut windows = Vec::new();
-        unsafe {
-            while let Ok(window) = FindWindowExW(None, windows.last().copied(), w!("Stryk"), None) {
-                windows.push(window);
-            }
-            windows.retain(|window| GetPropW(*window, FAMILY).0 as usize == self.0);
-            windows.into_iter().max_by_key(|window| GetPropW(*window, USED).0 as usize)
+        let own = windows().into_iter().filter(|(_, family)| *family == self.0);
+        own.map(|(window, _)| window).max_by_key(|window| unsafe { GetPropW(*window, USED) }.0 as usize)
+    }
+}
+
+/// All windows of the program, and the family of each.
+fn windows() -> Vec<(HWND, usize)> {
+    let mut windows = Vec::<(HWND, usize)>::new();
+    unsafe {
+        while let Ok(window) = FindWindowExW(None, windows.last().map(|last| last.0), w!("Stryk"), None) {
+            windows.push((window, GetPropW(window, FAMILY).0 as usize));
         }
     }
+    windows
 }
 
 /// Others of the family wait until this is dropped.
@@ -161,6 +169,7 @@ mod tests {
         let one = Family::of("c:\\settings", false);
         assert!(one == Family::of("c:\\settings", false));
         assert!(one != Family::of("c:\\others", false) && one != Family::of("c:\\settings", true));
+        assert_eq!(one.0 & !ADMIN, Family::of("c:\\settings", true).0 & !ADMIN);
     }
 
     #[test]

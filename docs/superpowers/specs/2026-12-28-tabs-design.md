@@ -73,7 +73,7 @@ They work in the preview, too. Ctrl+1 to Ctrl+6 stay headings, and Ctrl+Shift+T 
 - It keeps the names and the order of the saved files, and which was in front. Of several windows, the one closed last
   counts. A file that is given when starting comes on top of them.
 - Only the file in front is read. The others are read when one goes to them, so many tabs don't slow the start down.
-  Files that are gone by then are left out without a question.
+  Files that are gone by then are left out without a question. While their drive isn't there, their tabs stay.
 
 ### Files changed by other programs
 

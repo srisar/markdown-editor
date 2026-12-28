@@ -54,6 +54,8 @@ pub struct Sci {
     pointer: isize,
     /// What the text gets its colours for.
     pub kind: Cell<Kind>,
+    /// The colour of the line ends, if they are shown.
+    faint: Cell<isize>,
 }
 
 impl Sci {
@@ -67,7 +69,8 @@ impl Sci {
             )?;
             let ask = |message| SendMessageW(hwnd, message, Some(WPARAM(0)), Some(LPARAM(0))).0;
             let function = std::mem::transmute::<isize, DirectFunction>(ask(SCI_GETDIRECTFUNCTION));
-            let sci = Sci { hwnd, function, pointer: ask(SCI_GETDIRECTPOINTER), kind: Cell::new(Kind::Markdown) };
+            let pointer = ask(SCI_GETDIRECTPOINTER);
+            let sci = Sci { hwnd, function, pointer, kind: Cell::new(Kind::Markdown), faint: Cell::new(0) };
             sci.configure();
             Ok(sci)
         }
@@ -105,19 +108,25 @@ impl Sci {
         self.send(SCI_AUTOCSETSEPARATOR, '\n' as usize, 0);
         self.send(SCI_AUTOCSETMAXHEIGHT, 8, 0);
         self.send(SCI_SETWHITESPACESIZE, 2, 0);
-        for end in [c"\r\n", c"\n", c"\r"] {
-            // Which kind it is, is in the status bar.
-            self.send(SCI_SETREPRESENTATION, end.as_ptr() as usize, c"↵".as_ptr() as isize);
-            self.send(SCI_SETREPRESENTATIONAPPEARANCE, end.as_ptr() as usize, SC_REPRESENTATION_COLOUR as isize);
-        }
         self.configure_code();
+        self.configure_text();
         // The marks on what was found.
         let mark = INDICATOR_CONTAINER as usize;
-        self.send(SCI_SETINDICATORCURRENT, mark, 0);
         self.send(SCI_INDICSETSTYLE, mark, INDIC_STRAIGHTBOX as isize);
         self.send(SCI_INDICSETUNDER, mark, 1);
         self.send(SCI_INDICSETALPHA, mark, 255);
         self.send(SCI_INDICSETOUTLINEALPHA, mark, 255);
+    }
+
+    /// What Scintilla forgets when it shows another document.
+    fn configure_text(&self) {
+        self.send(SCI_SETINDICATORCURRENT, INDICATOR_CONTAINER as usize, 0);
+        for end in [c"\r\n", c"\n", c"\r"] {
+            // Which kind it is, is in the status bar.
+            self.send(SCI_SETREPRESENTATION, end.as_ptr() as usize, c"↵".as_ptr() as isize);
+            self.send(SCI_SETREPRESENTATIONAPPEARANCE, end.as_ptr() as usize, SC_REPRESENTATION_COLOUR as isize);
+            self.send(SCI_SETREPRESENTATIONCOLOUR, end.as_ptr() as usize, self.faint.get());
+        }
     }
 
     /// Room above and below each line, in pixels.
@@ -142,9 +151,8 @@ impl Sci {
         self.send(SCI_INDICSETFORE, INDICATOR_CONTAINER as usize, bgr(theme.mark));
         let opaque = |colour| bgr(colour) | 0xFF00_0000;
         self.send(SCI_SETELEMENTCOLOUR, SC_ELEMENT_WHITE_SPACE as usize, opaque(theme.faint));
-        for end in [c"\r\n", c"\n", c"\r"] {
-            self.send(SCI_SETREPRESENTATIONCOLOUR, end.as_ptr() as usize, opaque(theme.faint));
-        }
+        self.faint.set(opaque(theme.faint));
+        self.configure_text();
         for element in [
             SC_ELEMENT_SELECTION_BACK,
             SC_ELEMENT_SELECTION_ADDITIONAL_BACK,
@@ -216,6 +224,7 @@ impl Sci {
     pub fn show(&self, text: &Text) {
         self.send(SCI_AUTOCCANCEL, 0, 0);
         self.send(SCI_SETDOCPOINTER, 0, text.0);
+        self.configure_text();
         self.send(SCI_SETSCROLLWIDTH, 1, 0);
     }
 

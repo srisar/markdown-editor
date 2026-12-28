@@ -108,3 +108,17 @@ fn without_reopening_no_open_files_are_kept() {
     assert!(!s.serialize().contains("secret"));
     assert_eq!(Settings::parse("open=a.md\nreopen=0\n").open, Vec::<String>::new());
 }
+
+#[test]
+fn what_another_window_saved_stays() {
+    let before = Settings { theme: Theme::Light, split: 0.5, recent: vec!["a".into()], ..Settings::default() };
+    let theirs = Settings { theme: Theme::Dark, reopen: true, open: vec!["b".into()], ..before.clone() };
+    let own = Settings { split: 0.3, recent: vec!["c".into(), "a".into()], ..before.clone() };
+    let all = own.merged(&before, &theirs);
+    assert_eq!((all.theme, all.split, all.reopen), (Theme::Dark, 0.3, true));
+    assert_eq!((&all.recent, &all.open), (&own.recent, &theirs.open));
+    // What was turned off here doesn't come back.
+    let off = Settings { reopen: false, ..theirs.clone() };
+    assert!(!off.merged(&theirs, &theirs).reopen);
+    assert_eq!(own.merged(&before, &before), own);
+}

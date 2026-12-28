@@ -125,7 +125,12 @@ impl TabBar {
         }
     }
 
-    fn size(&self) -> (i32, i32) {
+    /// The mouse doesn't take the tab along any more.
+    pub fn end_drag(&self) {
+        self.drag.set(None);
+    }
+
+    pub fn size(&self) -> (i32, i32) {
         let mut client = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut client);
@@ -149,16 +154,42 @@ impl App {
 
     /// Something about the tabs is different. Shows the one in use.
     pub(super) fn tabs_changed(&self) {
+        self.show_or_hide_row();
+        self.show_tab();
+    }
+
+    /// The row stays where it is, so that several can be closed one after the other.
+    pub(super) fn tab_closed(&self) {
+        self.show_or_hide_row();
+        self.place_row(None);
+    }
+
+    fn show_or_hide_row(&self) {
         if (self.tab_bar_height() > 0) != unsafe { IsWindowVisible(self.tab_bar.hwnd) }.as_bool() {
             self.arrange();
         }
-        self.show_tab();
     }
 
     /// Scrolls the row so that the tab in use is in sight.
     pub(super) fn show_tab(&self) {
-        self.tab_bar.scroll.set(self.tab_row(Some(self.tab.get())).scroll);
-        self.tab_bar.redraw();
+        self.place_row(Some(self.tab.get()));
+    }
+
+    /// Scrolls the row so that it isn't further than it can be, and that the tab at `shown` is in sight.
+    pub(super) fn place_row(&self, shown: Option<usize>) {
+        let bar = &self.tab_bar;
+        bar.scroll.set(self.tab_row(shown).scroll);
+        bar.redraw();
+        if bar.hot.get().is_some() {
+            // Another one can be below the mouse now.
+            let mut at = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut at);
+                let _ = ScreenToClient(bar.hwnd, &mut at);
+            }
+            self.set_hot_tab(None);
+            self.set_hot_tab(self.tab_part_at(at.x, at.y));
+        }
     }
 
     fn tab_row(&self, shown: Option<usize>) -> Row {
@@ -231,8 +262,11 @@ impl App {
                 unsafe {
                     SetCapture(bar.hwnd);
                 }
-                if let Some(Part::Tab(tab)) = part {
-                    self.go_to_tab(tab);
+                if let Some(Part::Tab(tab)) = part
+                    && self.go_to_tab(tab)
+                    // A message can have taken the mouse away.
+                    && unsafe { GetCapture() } == bar.hwnd
+                {
                     // Showing it can have scrolled the row.
                     let left = self.tab_row(None).tabs[tab].start;
                     bar.drag.set(Some(Drag { from: x, grip: x - left, x, is_moving: false }));
@@ -277,8 +311,7 @@ impl App {
                 let steps = turned / 40;
                 bar.wheel.set(turned - steps * 40);
                 bar.scroll.set(bar.scroll.get() - steps * self.scale(LEAST) / 3);
-                bar.scroll.set(self.tab_row(None).scroll);
-                bar.redraw();
+                self.place_row(None);
             }
             _ => return None,
         }
@@ -315,11 +348,12 @@ impl App {
         if !drag.is_moving {
             return;
         }
-        bar.tip.hide();
+        self.set_hot_tab(None);
         let (row, tab) = (self.tab_row(None), self.tab.get());
         let widths: Vec<_> = row.tabs.iter().map(|tab| tab.end - tab.start).collect();
-        // As far as the row reaches.
-        let middle = (x - drag.grip).clamp(row.room.start, row.room.end) + widths[tab] / 2;
+        // Just far enough beyond the ends of the row to pass the next one there, which then comes into sight.
+        let (first, last) = (row.room.start - widths[tab] - 1, row.room.end + 1);
+        let middle = (x - drag.grip).clamp(first, last) + widths[tab] / 2;
         let to = tabs::dropped_at(&widths, tab, middle - row.tabs[0].start);
         if to != tab {
             self.move_tab(tab, to);
@@ -462,6 +496,10 @@ impl App {
             canvas.show(dc);
             let write = |text: &str, mut area: RECT, colour: u32, font: HFONT, align: DRAW_TEXT_FORMAT| {
                 let mut units: Vec<u16> = text.encode_utf16().collect();
+                if units.is_empty() {
+                    // `DrawTextW` crashes on empty text.
+                    return;
+                }
                 SelectObject(dc, font.into());
                 SetTextColor(dc, COLORREF(bgr(colour) as u32));
                 DrawTextW(dc, &mut units, &mut area, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);

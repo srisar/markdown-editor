@@ -52,11 +52,15 @@ impl App {
 
     /// Shows a file in a new tab, or in the one that has it.
     pub(super) fn open_file(&self, path: &Path) {
-        if let Some(tab) = self.tab_of(path) {
-            if !self.go_to_tab(tab) {
-                return;
-            }
-        } else {
+        // A slash at the end would make a folder look like a file that doesn't exist yet.
+        let path = &path.components().collect::<PathBuf>();
+        let is_shown = match self.tab_of(path) {
+            Some(tab) if self.go_to_tab(tab) => true,
+            // It can't be read.
+            Some(_) if self.tab_of(path).is_some() => return,
+            _ => false,
+        };
+        if !is_shown {
             let Some((content, encoding)) = self.read(path) else { return };
             if !self.is_untouched() {
                 self.add_tab();
@@ -99,8 +103,7 @@ impl App {
 
     /// The tab that has a file.
     pub(super) fn tab_of(&self, path: &Path) -> Option<usize> {
-        let count = self.tabs.borrow().len();
-        (0..count).find(|tab| self.path_of(*tab).is_some_and(|other| files::is_same(&other, path)))
+        files::position(&self.paths(), path)
     }
 
     /// Starts a document beside the one in use. `show_text` has to come next.
@@ -124,13 +127,19 @@ impl App {
         // It has no colours yet, not even for the kind that was there before.
         self.sci.set_kind(self.kind(), self.theme.get());
         self.sci.send(SCI_SETTABWIDTH, self.settings.borrow().indent as usize, 0);
+        // What was found is in the other one.
+        self.look_up();
     }
 
     /// The names on the tabs.
     pub(super) fn tab_names(&self) -> Vec<String> {
-        let paths: Vec<_> = (0..self.tabs.borrow().len()).map(|tab| self.path_of(tab)).collect();
+        let paths = self.paths();
         let paths: Vec<_> = paths.iter().map(|path| path.as_ref().map(|path| path.to_string_lossy())).collect();
         tabs::names(&paths.iter().map(Option::as_deref).collect::<Vec<_>>())
+    }
+
+    fn paths(&self) -> Vec<Option<PathBuf>> {
+        (0..self.tabs.borrow().len()).map(|tab| self.path_of(tab)).collect()
     }
 
     pub(super) fn path_of(&self, tab: usize) -> Option<PathBuf> {
@@ -168,9 +177,13 @@ impl App {
             self.take_out();
             return true;
         };
-        if !path.exists() {
+        if files::is_gone(&path) {
             self.drop_tab(tab);
             self.notify(&format!("{} isn't there any more", path.display()));
+            return false;
+        }
+        if !path.exists() {
+            self.notify(&format!("{} can't be reached now", path.display()));
             return false;
         }
         let Some((content, encoding)) = self.read(&path) else { return false };
@@ -188,6 +201,7 @@ impl App {
 
     /// Keeps the state of the document in its tab.
     fn put_away(&self) {
+        self.tab_bar.end_drag();
         let in_preview = self.in_preview();
         self.leave_preview();
         let is_parsed = !self.parsing.get() && !self.stale.get();
@@ -255,6 +269,7 @@ impl App {
         self.map_changed();
         self.update_title();
         self.update_status();
+        self.show_tab();
         if away.parsed != Some(self.syntax()) {
             self.text_changed();
         }
@@ -276,9 +291,13 @@ impl App {
     pub(super) fn close_tabs(&self, keep: Option<usize>) {
         let others: Vec<_> = (0..self.tabs.borrow().len()).filter(|tab| Some(*tab) != keep).collect();
         if self.may_discard_tabs(&others) {
-            // From the end, so that the others keep their places.
-            for tab in others.into_iter().rev() {
-                self.remove_tab(tab);
+            let own = self.tab.get();
+            // From the end, so that the others keep their places. The one in use is last, so that no other is shown.
+            for tab in others.into_iter().rev().filter(|tab| *tab != own) {
+                self.drop_tab(tab);
+            }
+            if Some(own) != keep {
+                self.remove_tab(self.tab.get());
             }
         }
     }
@@ -290,23 +309,35 @@ impl App {
         }
     }
 
-    fn remove_tab(&self, mut tab: usize) {
-        while tab == self.tab.get() {
-            let count = self.tabs.borrow().len();
-            let Some(next) = tabs::after_closing(tab, tab, count) else {
-                self.show_text("", Encoding::Utf8, None);
-                self.focus_document();
-                return;
-            };
-            // That was counted without the closed one.
-            let next = if next >= tab { next + 1 } else { next };
-            if !self.go_to_tab(next) && self.tabs.borrow().len() == count {
-                self.drop_tab(next);
-            }
-            // Those that can't be shown are gone, too.
-            tab -= (next < tab && self.tabs.borrow().len() < count) as usize;
+    fn remove_tab(&self, tab: usize) {
+        if tab != self.tab.get() {
+            self.drop_tab(tab);
+        } else if let Some(tab) = self.leave_tab() {
+            self.drop_tab(tab);
+            self.show_tab();
+        } else {
+            self.show_text("", Encoding::Utf8, None);
+            self.focus_document();
         }
-        self.drop_tab(tab);
+    }
+
+    /// Goes to the tab that follows when the one in use is closed, and returns where that one is. There may be no other
+    /// that can be shown.
+    fn leave_tab(&self) -> Option<usize> {
+        loop {
+            let (own, count) = (self.tab.get(), self.tabs.borrow().len());
+            let next = tabs::after_closing(own, own, count)?;
+            // That was counted without the closed one.
+            if self.go_to_tab(if next >= own { next + 1 } else { next }) {
+                return Some(own);
+            }
+            if self.tabs.borrow().len() == count {
+                // It isn't gone, but can't be read now. One that was read before can always be shown.
+                let is_read = |tab: &usize| matches!(self.tabs.borrow()[*tab].state, State::Away(_));
+                let near = (0..count).filter(is_read).min_by_key(|tab| tab.abs_diff(own));
+                return near.filter(|tab| self.go_to_tab(*tab)).map(|_| own);
+            }
+        }
     }
 
     /// Takes away a tab that isn't in use.
@@ -316,7 +347,8 @@ impl App {
         self.sci.release(tabs.remove(tab).text);
         self.tab.set(next.unwrap_or(0));
         drop(tabs);
-        self.tabs_changed();
+        self.tab_bar.end_drag();
+        self.tab_closed();
     }
 
     pub(super) fn is_tab_modified(&self, tab: usize) -> bool {
@@ -325,6 +357,10 @@ impl App {
             State::Away(away) => away.is_modified,
             State::Unread(_) => false,
         }
+    }
+
+    pub(super) fn is_any_modified(&self) -> bool {
+        (0..self.tabs.borrow().len()).any(|tab| self.is_tab_modified(tab))
     }
 
     /// Offers to save what isn't saved in any tab. Returns false if the user wants to stay.
@@ -361,7 +397,7 @@ impl App {
 
     /// The files that are open, and which of them is in front.
     pub(super) fn open_files(&self) -> (Vec<String>, usize) {
-        let paths: Vec<_> = (0..self.tabs.borrow().len()).map(|tab| self.path_of(tab)).collect();
+        let paths = self.paths();
         // A document without a name isn't kept. Then the file before it is in front.
         let front = paths[..=self.tab.get()].iter().flatten().count().saturating_sub(1);
         (paths.iter().flatten().map(|path| path.to_string_lossy().into_owned()).collect(), front)
@@ -377,12 +413,11 @@ impl App {
         let unread = |file: String| Tab { text: self.sci.new_text(), state: State::Unread(file.into()) };
         self.tabs.borrow_mut().extend(files.into_iter().map(unread));
         self.tabs_changed();
-        let mut next = front + 1;
         while shows_front && self.tab.get() == 0 && self.tabs.borrow().len() > 1 {
             let count = self.tabs.borrow().len();
-            next = next.min(count - 1);
-            if !self.go_to_tab(next) && self.tabs.borrow().len() == count {
-                self.drop_tab(next);
+            if !self.go_to_tab((front + 1).min(count - 1)) && self.tabs.borrow().len() == count {
+                // It can't be read now. The others probably can't either, and they can be tried later.
+                break;
             }
         }
         self.notify("");
@@ -420,6 +455,10 @@ impl App {
                 self.sci.show(&tab.text);
                 write(away.path.as_deref());
             }
+        }
+        // The message about the error comes next, over the document that was there.
+        if let Some(tab) = tabs.get(self.tab.get()) {
+            self.sci.show(&tab.text);
         }
         files
     }

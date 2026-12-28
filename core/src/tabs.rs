@@ -140,7 +140,9 @@ pub fn dropped_at(widths: &[i32], from: usize, middle: i32) -> usize {
 
 /// What each tab is called. Files of the same name also get as many of their folders as it takes to tell them apart.
 pub fn names(paths: &[Option<&str>]) -> Vec<String> {
-    let parts = |path: &str| path.split(['\\', '/']).map(str::to_string).collect::<Vec<_>>();
+    let parts = |path: &str| {
+        path.trim_end_matches(['\\', '/']).split(['\\', '/']).map(str::to_string).collect::<Vec<_>>()
+    };
     let all: Vec<Option<Vec<String>>> = paths.iter().map(|path| path.map(parts)).collect();
     let end = |parts: &[String], count: usize| parts[parts.len().saturating_sub(count)..].join("\\");
     let name = |(index, own): (usize, &Option<Vec<String>>)| {
@@ -162,6 +164,11 @@ pub fn names(paths: &[Option<&str>]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_that_ends_in_a_slash_has_a_name() {
+        assert_eq!(names(&[Some("C:\\notes\\"), Some("C:/")]), ["notes", "C:"]);
+    }
 
     #[test]
     fn the_tab_to_the_right_follows_a_closed_one() {

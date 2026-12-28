@@ -1,11 +1,14 @@
 //! Loading and saving, written so that a failed save never destroys the old file.
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::SystemTime;
 
 use mdcore::insert::free_name;
-use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
 use windows::core::{HSTRING, PCWSTR};
+
+/// What Windows calls a drive that is on another computer.
+const DRIVE_REMOTE: u32 = 4;
 
 /// Identifies a version of a file, to notice changes made by other programs.
 pub type Stamp = (SystemTime, u64);
@@ -15,16 +18,39 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// Whether two paths lead to the same file, however they are written.
-pub fn is_same(one: &Path, other: &Path) -> bool {
-    let name = |path: &Path| path.as_os_str().to_string_lossy().to_lowercase();
-    if name(one) == name(other) {
-        return true;
-    }
-    match (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
-        (Ok(one), Ok(other)) => one == other,
+/// Which of `paths` leads to the same file as `path`, however they are written.
+pub fn position(paths: &[Option<PathBuf>], path: &Path) -> Option<usize> {
+    let lower = |path: &Path| path.as_os_str().to_string_lossy().to_lowercase();
+    let same_name = |other: &Option<PathBuf>| other.as_deref().is_some_and(|other| lower(other) == lower(path));
+    paths.iter().position(same_name).or_else(|| {
+        let real = std::fs::canonicalize(path).ok()?;
+        let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_lowercase());
+        paths.iter().position(|other| {
+            other.as_deref().is_some_and(|other| {
+                // Looking for a file on another computer that is switched off can take half a minute.
+                (!is_far(other) || name(other) == name(path) || name(other) == name(&real))
+                    && std::fs::canonicalize(other).is_ok_and(|other| other == real)
+            })
+        })
+    })
+}
+
+/// Whether a file is on another computer.
+fn is_far(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            let root = HSTRING::from(format!("{}:\\", letter as char));
+            unsafe { GetDriveTypeW(&root) == DRIVE_REMOTE }
+        }
         _ => false,
     }
+}
+
+/// Whether a file was deleted or got another name. That isn't known while its drive isn't there.
+pub fn is_gone(path: &Path) -> bool {
+    path.try_exists().is_ok_and(|exists| !exists) && path.ancestors().last().is_some_and(Path::is_dir)
 }
 
 /// Writes to a temporary file next to the target, then swaps it in.
@@ -153,6 +179,17 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_only_gone_if_its_drive_is_there() {
+        let dir = folder("gone");
+        std::fs::write(dir.join("a.md"), "").unwrap();
+        assert!(!is_gone(&dir.join("a.md")));
+        assert!(is_gone(&dir.join("b.md")) && is_gone(&dir.join("no folder").join("b.md")));
+        let free = ('D'..='Z').find(|letter| !Path::new(&format!("{letter}:\\")).exists()).unwrap();
+        assert!(!is_gone(Path::new(&format!("{free}:\\notes\\b.md"))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn settings_from_before_the_new_name_are_used_until_there_are_new_ones() {
         let dir = folder("old name");
         let (new, old) = (dir.join("Stryk"), dir.join("Markdown Editor"));
@@ -174,6 +211,7 @@ mod tests {
         let (one, other) = (dir.join("One.md"), dir.join("two.md"));
         std::fs::write(&one, "1").unwrap();
         std::fs::write(&other, "1").unwrap();
+        let is_same = |one: &Path, other: &Path| position(&[None, Some(one.to_path_buf())], other) == Some(1);
         assert!(is_same(&one, &dir.join("ONE.MD")));
         assert!(is_same(&one, &dir.join(".").join("..").join(dir.file_name().unwrap()).join("one.md")));
         assert!(!is_same(&one, &other));

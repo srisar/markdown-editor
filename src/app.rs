@@ -131,6 +131,10 @@ pub struct App {
     viewer: Rc<Viewer>,
     map: minimap::Minimap,
     settings: RefCell<Settings>,
+    /// What they were when they were read or saved, to notice what was changed in this window.
+    saved: RefCell<Settings>,
+    /// Where the program put this window beside another one.
+    aside: Cell<Option<RECT>>,
     config: Option<PathBuf>,
     family: Family,
     /// Files that other programs handed over, and that aren't open yet.
@@ -232,7 +236,7 @@ pub fn run() -> Result<()> {
     let mut lock = None;
     if !is_apart {
         // Several files can be opened at once, each with a program of its own. The first of them opens the window.
-        lock = family.lock(if files.is_empty() { 0 } else { WAIT_FOR_OTHERS });
+        lock = family.lock(if is_new { 0 } else { WAIT_FOR_OTHERS });
         if !files.is_empty() && !is_new && family.hand_over(&files) {
             return Ok(());
         }
@@ -322,7 +326,9 @@ pub fn run() -> Result<()> {
             find: FindBar::new(hwnd, instance)?,
             measure,
             editor_painted: Cell::new(None),
+            saved: RefCell::new(settings.clone()),
             settings: RefCell::new(settings),
+            aside: Cell::new(None),
         });
         APP.set(Some(app.clone()));
         save_text_on_crash();
@@ -332,10 +338,11 @@ pub fn run() -> Result<()> {
         }
         // Another window may have the files from last time.
         let reopens = !is_apart && !is_new && !family.has_window();
-        app.start(&files, is_new, reopens)?;
         if !is_apart {
+            // Before the files are read: that can end in a message, and then others can already bring theirs.
             family.join(hwnd);
         }
+        app.start(&files, is_new, reopens)?;
         drop(lock);
 
         let (accelerators, searching) = (cmd::accelerators(true)?, cmd::accelerators(false)?);
@@ -418,6 +425,7 @@ impl App {
                     };
                     placement.showCmd = SW_HIDE.0 as u32;
                     SetWindowPlacement(self.hwnd, &placement)?;
+                    self.aside.set((aside > 0).then_some(area));
                 }
             }
             self.arrange();
@@ -462,6 +470,7 @@ impl App {
     fn arrange(&self) {
         let client = self.client();
         let (top, tabs) = (self.top(), self.tab_bar_height());
+        let (width, _) = self.tab_bar.size();
         unsafe {
             let shown = if tabs > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let _ = SetWindowPos(
@@ -469,7 +478,7 @@ impl App {
             );
         }
         if tabs > 0 {
-            self.show_tab();
+            self.place_row((width != client.right).then(|| self.tab.get()));
         }
         let height = (client.bottom - top - self.scale(STATUS)).max(0);
         let (editor, preview) = match self.view() {
@@ -967,6 +976,11 @@ impl App {
         self.encoding.get() != self.saved_encoding.get() || self.sci.send(SCI_GETMODIFY, 0, 0) != 0
     }
 
+    /// Whether a dialog or a message is open that has to be closed before going on.
+    fn is_asking(&self) -> bool {
+        !unsafe { IsWindowEnabled(self.hwnd) }.as_bool()
+    }
+
     fn ask(&self, text: &str, buttons: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
         unsafe { MessageBoxW(Some(self.hwnd), &HSTRING::from(text), &HSTRING::from(NAME), buttons) }
     }
@@ -992,7 +1006,9 @@ impl App {
         match std::fs::read(path) {
             Ok(bytes) => Some(text::decode(&bytes)),
             // Opening a name that doesn't exist yet starts a new file there.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Some((String::new(), Encoding::Utf8)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_dir() => {
+                Some((String::new(), Encoding::Utf8))
+            }
             Err(error) => {
                 self.ask(&format!("Can't open {}.\n\n{error}", path.display()), MB_ICONERROR);
                 None
@@ -1249,7 +1265,9 @@ impl App {
             WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         let mut settings = self.settings.borrow_mut();
         let guide = self.guide.get();
-        if guide.is_none() && unsafe { GetWindowPlacement(self.hwnd, &mut placement) }.is_ok() {
+        let is_known = unsafe { GetWindowPlacement(self.hwnd, &mut placement) }.is_ok();
+        // Where the program put it beside another one is no place to keep.
+        if guide.is_none() && is_known && self.aside.get() != Some(placement.rcNormalPosition) {
             let RECT { left, top, right, bottom } = placement.rcNormalPosition;
             settings.window = Some([left, top, right - left, bottom - top]);
             settings.maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32;
@@ -1261,8 +1279,14 @@ impl App {
             // Losing settings is not worth interrupting anyone for.
             let _ = std::fs::create_dir_all(folder);
             let view = guide.unwrap_or(settings.view);
-            let saved = Settings { view, ..settings.clone() };
-            let _ = std::fs::write(folder.join("settings.txt"), saved.serialize());
+            let own = Settings { view, ..settings.clone() };
+            let saved = files::read_settings(folder).map(|text| Settings::parse(&text));
+            let mut all = saved.map_or(own.clone(), |saved| own.merged(&self.saved.borrow(), &saved));
+            if guide.is_none() {
+                (all.open, all.front) = (own.open.clone(), own.front);
+            }
+            let _ = std::fs::write(folder.join("settings.txt"), all.serialize());
+            self.saved.replace(own);
         }
     }
 
@@ -2374,6 +2398,8 @@ impl App {
                     return None;
                 }
             }
+            // The message about an error is open, and after it this program ends.
+            WM_COPYDATA if std::thread::panicking() => {}
             WM_COPYDATA => match instance::received(lparam) {
                 Some(files) => {
                     self.waiting.borrow_mut().extend(files);
@@ -2390,7 +2416,7 @@ impl App {
                 return None;
             }
             // Not during another question. When that is closed, this window becomes active, and this comes again.
-            WM_CHECK_FILE if !unsafe { IsWindowEnabled(self.hwnd) }.as_bool() => {}
+            WM_CHECK_FILE if self.is_asking() => {}
             WM_CHECK_FILE => self.check_file(),
             WM_NOTIFY => unsafe {
                 if (*(lparam.0 as *const NMHDR)).hwndFrom == self.sci.hwnd {
@@ -2482,6 +2508,9 @@ impl App {
             WM_VIEWER_BUTTON => self.table_button(wparam.0),
             WM_VIEWER_TYPED => self.typed_in_preview(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
+            // What is being asked is about the document in use, and so that one has to stay.
+            WM_QUERYENDSESSION if self.is_asking() => return Some(LRESULT(!self.is_any_modified() as isize)),
+            WM_CLOSE if self.is_asking() => {}
             WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard_all() as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question
             // about unsaved changes was already asked by the message above.
