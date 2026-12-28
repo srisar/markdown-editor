@@ -31,7 +31,7 @@ pub struct Theme {
     pub alerts: [u32; 5],
 }
 
-pub static LIGHT: Theme = Theme {
+const ON_LIGHT: Theme = Theme {
     dark: false,
     editor: 0xFFFFFF,
     page: 0xFFFFFF,
@@ -55,6 +55,11 @@ pub static LIGHT: Theme = Theme {
     comment: 0x6A737D,
     alerts: [0x0969DA, 0x1A7F37, 0x8250DF, 0x9A6700, 0xD1242F],
 };
+
+pub static LIGHT: Theme = ON_LIGHT;
+
+/// For plain text on paper, which has no boxes.
+pub static PAPER: Theme = Theme { code: 0xFFFFFF, ..ON_LIGHT };
 
 pub static DARK: Theme = Theme {
     dark: true,

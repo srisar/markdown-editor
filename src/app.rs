@@ -1699,6 +1699,8 @@ impl App {
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
                 menu.separator();
+                menu.item(cmd::PRINT, "Print…\tCtrl+P", true, false);
+                menu.separator();
                 menu.item(cmd::SETTINGS, "Settings…\tCtrl+,", !self.shows_guide(), false);
                 menu.separator();
                 menu.item(cmd::EXIT, "Exit\tAlt+F4", true, false);
@@ -1867,6 +1869,7 @@ impl App {
             cmd::SAVE_AS => {
                 self.save_as();
             }
+            cmd::PRINT => self.print(),
             cmd::HELP => self.open_guide(),
             cmd::UPDATES => self.show_window("look for updates", updates::show),
             cmd::ABOUT => self.show_window("show the window", about::show),

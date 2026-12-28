@@ -112,7 +112,7 @@ impl State {
         self.bar().is_some_and(|bar| holds(&bar.area, x, y))
     }
 
-    pub(super) fn draw_bar(&mut self, target: &ID2D1HwndRenderTarget, hot: Option<usize>) -> Result<()> {
+    pub(super) fn draw_bar(&mut self, target: &ID2D1RenderTarget, hot: Option<usize>) -> Result<()> {
         let Some(bar) = self.bar() else { return Ok(()) };
         let Some(Editing { block, column, .. }) = self.editing else { return Ok(()) };
         let theme = self.gfx.theme;
@@ -168,7 +168,7 @@ impl State {
 
     /// Writes a word of the interface in the middle of `area`'s height. Returns its width.
     fn write(
-        &self, target: &ID2D1HwndRenderTarget, text: &str, format: &IDWriteTextFormat, x: f32, area: &D2D_RECT_F,
+        &self, target: &ID2D1RenderTarget, text: &str, format: &IDWriteTextFormat, x: f32, area: &D2D_RECT_F,
     ) -> Result<f32> {
         let layout = self.word(text, format)?;
         let size = metrics(&layout);

@@ -10,6 +10,7 @@ pub mod lines;
 pub mod links;
 pub mod listing;
 pub mod model;
+pub mod pages;
 pub mod pairs;
 pub mod search;
 pub mod settings;

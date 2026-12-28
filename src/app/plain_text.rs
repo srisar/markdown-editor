@@ -3,7 +3,8 @@ use mdcore::lines;
 use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
 
 use super::*;
-use crate::go_to;
+use crate::{go_to, printing};
+use mdcore::model::parse_with;
 
 const ENCODINGS: [(Encoding, &str); 5] = [
     (Encoding::Utf8, "UTF-8"),
@@ -136,6 +137,50 @@ impl App {
         let selection = self.sci.selection();
         let end = selection.start + text.len();
         self.change(selection, &text, end..end);
+    }
+
+    // ---- Printing
+
+    /// Prints the document: markdown as the preview shows it, and plain text in the font of the editor.
+    pub(super) fn print(&self) {
+        let printer = match printing::choose(self.hwnd) {
+            Ok(Some(printer)) => printer,
+            Ok(None) => return,
+            Err(error) => return self.notify(&format!("Can't show the printers: {error}")),
+        };
+        self.notify("Printing…");
+        unsafe {
+            let _ = UpdateWindow(self.hwnd);
+        }
+        match printing::print(&printer, self.to_print()) {
+            Ok(1) => self.notify("Printed 1 page"),
+            Ok(count) => self.notify(&format!("Printed {count} pages")),
+            Err(error) => {
+                self.notify("");
+                self.ask(&format!("Can't print {}.\n\n{error}", self.name()), MB_ICONERROR);
+            }
+        }
+    }
+
+    fn to_print(&self) -> viewer::Print {
+        let settings = self.settings.borrow();
+        let is_plain = self.is_plain();
+        let mut fonts = viewer_fonts(&settings, self.mono);
+        let mut code = code_look(&settings);
+        // On paper, nothing can be scrolled.
+        code.wrap = true;
+        let doc = self.sci.with_text(|text| match is_plain {
+            true => printing::plain_document(text),
+            false => parse_with(text, settings.syntax),
+        });
+        if is_plain {
+            let Font { name, size } = &settings.editor_font;
+            fonts.code = HSTRING::from(if name.is_empty() { EDITOR_FONT } else { name });
+            fonts.code_size = (*size as f32 * 96.0 / 72.0).round();
+            code = viewer::CodeLook { numbers: settings.line_numbers, wrap: true, indent: settings.indent };
+        }
+        let base = self.path.borrow().as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        viewer::Print { doc, base, fonts, code, is_plain, title: self.name() }
     }
 
     fn set_encoding(&self, encoding: Encoding) {

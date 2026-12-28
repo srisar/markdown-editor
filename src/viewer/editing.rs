@@ -286,7 +286,7 @@ impl State {
     }
 
     /// Draws the border of the cell with the caret, the caret, and the bar.
-    pub(super) fn draw_editing(&mut self, target: &ID2D1HwndRenderTarget) -> Result<()> {
+    pub(super) fn draw_editing(&mut self, target: &ID2D1RenderTarget) -> Result<()> {
         let Some(Editing { block, run, visible, hot, .. }) = self.editing else { return Ok(()) };
         // The bar can be in view when the caret isn't, above long code.
         let Some(top) = self.top_of(block) else { return self.draw_bar(target, hot) };

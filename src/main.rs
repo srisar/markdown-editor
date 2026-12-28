@@ -17,6 +17,7 @@ mod link_box;
 mod menu;
 mod menu_bar;
 mod picker;
+mod printing;
 mod sci;
 mod sci_consts;
 mod settings_window;
