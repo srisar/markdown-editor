@@ -23,7 +23,8 @@ The first build also compiles Scintilla, so it takes longer than the next ones.
 cargo test
 ```
 
-`cargo test -- --ignored` also runs the test that needs the internet.
+`cargo test -- --ignored` also runs the tests that need the internet or Windows' own PDF printer, which asks for files.
+The test about cancelling is for running on its own: `cargo test cancelling -- --ignored`, and then cancel.
 
 ## Things to know
 
@@ -32,6 +33,8 @@ cargo test
 - `src/default_app.rs` and `installer/markdown-editor.iss` tell Windows the same about the files the program opens. A test
   compares them.
 - `THIRD-PARTY.txt` has the licences of the crates that end up in the program. Update it when those change.
+- `build.rs` has Windows load the libraries for printing and for the internet only when they are used, because loading
+  them at the start takes time.
 - `vendor/README.md` says where Scintilla and the icons come from, and what was changed.
 
 ## Installer and releases
@@ -57,6 +60,12 @@ administrator rights. Its script is `installer/markdown-editor.iss`.
   and buttons. `src/find_bar.rs`: the bar for Find and Replace; `src/app/finding.rs` has what it does.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
+- Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
+  `src/go_to.rs`: the box for a line.
+- Fonts for other languages: `core/src/scripts.rs` knows which letters belong to which, and `src/script_fonts.rs` gives
+  them their fonts in the editor, the preview and on paper.
+- Printing: `core/src/pages.rs` divides a document into pages, `src/viewer/print.rs` draws them, and `src/printing.rs`
+  sends them to the printer.
 - `src/about.rs`: the window about the program. `src/updates.rs` and `core/src/update.rs`: looking for a newer version.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
   `src/settings_window.rs`. `src/picker.rs`: the searchable list of fonts and languages.

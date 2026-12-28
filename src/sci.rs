@@ -1,8 +1,10 @@
 //! A thin wrapper around the Scintilla editing control.
+use std::cell::Cell;
 use std::ops::Range;
 
 use mdcore::style::{State, Tok, style_line};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Controls::NMHDR;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
@@ -46,6 +48,8 @@ pub struct Sci {
     pub hwnd: HWND,
     function: DirectFunction,
     pointer: isize,
+    /// Whether the text is only that, without the colours of markdown.
+    pub plain: Cell<bool>,
 }
 
 impl Sci {
@@ -59,7 +63,7 @@ impl Sci {
             )?;
             let ask = |message| SendMessageW(hwnd, message, Some(WPARAM(0)), Some(LPARAM(0))).0;
             let function = std::mem::transmute::<isize, DirectFunction>(ask(SCI_GETDIRECTFUNCTION));
-            let sci = Sci { hwnd, function, pointer: ask(SCI_GETDIRECTPOINTER) };
+            let sci = Sci { hwnd, function, pointer: ask(SCI_GETDIRECTPOINTER), plain: Cell::new(false) };
             sci.configure();
             Ok(sci)
         }
@@ -88,8 +92,6 @@ impl Sci {
         self.send(SCI_SETWRAPINDENTMODE, SC_WRAPINDENT_SAME as usize, 0);
         self.send(SCI_SETSCROLLWIDTH, 1, 0);
         self.send(SCI_SETSCROLLWIDTHTRACKING, 1, 0);
-        self.send(SCI_SETEXTRAASCENT, 2, 0);
-        self.send(SCI_SETEXTRADESCENT, 2, 0);
         self.send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER as isize);
         self.send(SCI_SETMARGINWIDTHN, 1, 0);
         // The program shows its own menu for a right click.
@@ -98,6 +100,12 @@ impl Sci {
         self.send(SCI_SETUNDOSELECTIONHISTORY, SC_UNDO_SELECTION_HISTORY_ENABLED as usize, 0);
         self.send(SCI_AUTOCSETSEPARATOR, '\n' as usize, 0);
         self.send(SCI_AUTOCSETMAXHEIGHT, 8, 0);
+        self.send(SCI_SETWHITESPACESIZE, 2, 0);
+        for end in [c"\r\n", c"\n", c"\r"] {
+            // Which kind it is, is in the status bar.
+            self.send(SCI_SETREPRESENTATION, end.as_ptr() as usize, c"↵".as_ptr() as isize);
+            self.send(SCI_SETREPRESENTATIONAPPEARANCE, end.as_ptr() as usize, SC_REPRESENTATION_COLOUR as isize);
+        }
         // The marks on what was found. They are the only thing here that uses an indicator.
         let mark = INDICATOR_CONTAINER as usize;
         self.send(SCI_SETINDICATORCURRENT, mark, 0);
@@ -105,6 +113,12 @@ impl Sci {
         self.send(SCI_INDICSETUNDER, mark, 1);
         self.send(SCI_INDICSETALPHA, mark, 255);
         self.send(SCI_INDICSETOUTLINEALPHA, mark, 255);
+    }
+
+    /// Room above and below each line, in pixels.
+    pub fn set_line_room(&self, [above, below]: [i32; 2]) {
+        self.send(SCI_SETEXTRAASCENT, above as usize, 0);
+        self.send(SCI_SETEXTRADESCENT, below as usize, 0);
     }
 
     pub fn set_look(&self, theme: &Theme, font: &str, size: i32) {
@@ -137,6 +151,10 @@ impl Sci {
         self.send(SCI_SETCARETWIDTH, 2, 0);
         self.send(SCI_INDICSETFORE, INDICATOR_CONTAINER as usize, bgr(theme.mark));
         let opaque = |colour| bgr(colour) | 0xFF00_0000;
+        self.send(SCI_SETELEMENTCOLOUR, SC_ELEMENT_WHITE_SPACE as usize, opaque(theme.faint));
+        for end in [c"\r\n", c"\n", c"\r"] {
+            self.send(SCI_SETREPRESENTATIONCOLOUR, end.as_ptr() as usize, opaque(theme.faint));
+        }
         for element in [
             SC_ELEMENT_SELECTION_BACK,
             SC_ELEMENT_SELECTION_ADDITIONAL_BACK,
@@ -245,8 +263,23 @@ impl Sci {
         self.slice(range)
     }
 
+    pub fn set_plain(&self, plain: bool) {
+        self.plain.set(plain);
+        // It all gets its colours again when it is drawn.
+        self.send(SCI_STARTSTYLING, 0, 0);
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
     /// Colours the text from where styling last stopped up to `end`.
     pub fn style_to(&self, end: usize) {
+        if self.plain.get() {
+            let start = self.send(SCI_GETENDSTYLED, 0, 0) as usize;
+            self.send(SCI_STARTSTYLING, start, 0);
+            self.send(SCI_SETSTYLING, end.saturating_sub(start), Tok::Text as isize);
+            return;
+        }
         let first = self.line_at(self.send(SCI_GETENDSTYLED, 0, 0) as usize);
         let last = self.line_at(end);
         let mut state = match first {

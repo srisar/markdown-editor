@@ -28,7 +28,9 @@ fn settings_round_trip() {
         lists: ListStyle { bullet: '+', number: ')' },
         code_numbers: true,
         code_wrap: false,
+        script_fonts: vec![("tamil".into(), "Nirmala UI".into()), ("sinhala".into(), "Iskoola Pota".into())],
         toolbar: false,
+        spaces: true,
         toolbar_style: ToolbarStyle::Groups,
         coloured_icons: false,
         code_indent: 2,
@@ -65,4 +67,10 @@ fn recent_files_are_unique_ignoring_case_and_capped() {
     assert_eq!(s.recent.len(), MAX_RECENT);
     assert_eq!(s.recent[0], "5.MD");
     assert_eq!(s.recent.iter().filter(|r| r.eq_ignore_ascii_case("5.md")).count(), 1);
+}
+
+#[test]
+fn only_known_scripts_have_a_font() {
+    let text = "font_for_tamil= Latha \nfont_for_klingon=X\nfont_for_thai=\nfont_for_tamil=Other\n";
+    assert_eq!(Settings::parse(text).script_fonts, [("tamil".to_string(), "Latha".to_string())]);
 }

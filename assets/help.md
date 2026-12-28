@@ -21,9 +21,15 @@ them more room.
 | Start a new document | Ctrl+N |
 | Open a file | Ctrl+O, or drop it on the window |
 | Save, or save under another name | Ctrl+S, Ctrl+Shift+S |
+| Print, also to a PDF file | Ctrl+P |
 | Open the settings | Ctrl+, |
 
 To open files with a double click, go to **File > Settings > Files** and press the button there.
+
+## Plain text
+
+Files that aren't markdown, such as `.txt` files, open as plain text: without a preview, without colours, and exactly as
+they are. Click **Plain text** or **Markdown** in the status bar to look at a document the other way.
 
 ## Text
 
@@ -106,15 +112,29 @@ The bar above a code block changes its language and copies the code.
 | Undo, redo | Ctrl+Z, Ctrl+Y |
 | Copy a line below itself | Ctrl+D |
 | Move a line up or down | Alt+Up, Alt+Down |
+| Go to a line | Ctrl+G, or click the line in the status bar |
+| UPPER CASE, lower case | Ctrl+Shift+U, Ctrl+U |
+| Write the time and the date | F5 |
 | Wrap long lines or not | Alt+Z |
 | Make everything larger or smaller | Ctrl++, Ctrl+- |
 | Go back to the normal size | Ctrl+0 |
+
+**Edit > Change text** also sorts lines, and removes duplicate lines, empty lines and spaces at the ends of lines. It
+changes the selected lines, or all of them if nothing is selected.
+
+**View > Spaces and line ends** shows what can't be seen otherwise. A click on the line endings or the encoding in the
+status bar changes them.
 
 ## How it looks
 
 The **View** menu has the light and the dark theme, two styles for the toolbar, and coloured icons.
 **File > Settings** has the fonts, how new lists are written, and which extras of markdown are used, such as
 `==highlight==`. The settings are chosen in the window of a document; in this guide they are grey.
+
+**Settings > Fonts > Other languages:** choose a language, such as Tamil, and then the font for it. The list only has
+fonts with the letters of that language. The table shows what you have chosen: click a row to change its font, or its
+× to take it out. English and other text keeps its own font. If two languages share
+letters, such as Chinese and Japanese, the one you chose a font for first gets them.
 
 ## Menus
 

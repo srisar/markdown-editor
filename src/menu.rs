@@ -91,7 +91,7 @@ pub struct Look {
     /// Whether menus and lists have the glossy look of the toolbar.
     pub glossy: Cell<bool>,
     /// Whether icons have colours.
-    pub coloured: bool,
+    pub coloured: Cell<bool>,
 }
 
 impl Look {
@@ -250,6 +250,15 @@ impl Menu {
 
     /// Shows the menu and returns the chosen command, if any.
     pub fn show(&mut self, owner: HWND, x: i32, y: i32, look: &Look) -> Option<u16> {
+        self.track(owner, x, y, look, TPM_TOPALIGN)
+    }
+
+    /// The same, but the place is that of the bottom left corner.
+    pub fn show_above(&mut self, owner: HWND, x: i32, y: i32, look: &Look) -> Option<u16> {
+        self.track(owner, x, y, look, TPM_BOTTOMALIGN)
+    }
+
+    fn track(&mut self, owner: HWND, x: i32, y: i32, look: &Look, align: TRACK_POPUP_MENU_FLAGS) -> Option<u16> {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| unsafe { drop_old_shadow() });
         self.finish();
@@ -263,7 +272,7 @@ impl Menu {
                 ..Default::default()
             };
             let _ = SetMenuInfo(self.handle, &info);
-            let chosen = TrackPopupMenu(self.handle, TPM_RETURNCMD | TPM_NOANIMATION, x, y, None, owner, None);
+            let chosen = TrackPopupMenu(self.handle, TPM_RETURNCMD | TPM_NOANIMATION | align, x, y, None, owner, None);
             let _ = DeleteObject(background.into());
             (chosen.0 != 0).then_some(chosen.0 as u16)
         }
@@ -421,7 +430,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
             write(icons::CHECK, look.icons, text, RECT { left: check, right: if icon > check { icon } else { label }, ..area }, DT_CENTER);
         }
         if let Some(shown) = item.icon {
-            let own = icons::colour(shown, theme.dark).filter(|_| look.coloured);
+            let own = icons::colour(shown, theme.dark).filter(|_| look.coloured.get());
             let colour = if grayed || (selected && glossy) { text } else { own.unwrap_or(text) };
             write(shown, look.icons, colour, RECT { left: icon, right: label, ..area }, DT_CENTER);
         }
@@ -520,7 +529,7 @@ mod tests {
         menu.finish();
         let none = HFONT::default();
         let theme = &crate::theme::DARK;
-        let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(true), coloured: true };
+        let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(true), coloured: Cell::new(true) };
         let heights = || -> Vec<(&str, u32)> {
             let height = |item: &Item| {
                 let data = std::ptr::from_ref(item) as usize;

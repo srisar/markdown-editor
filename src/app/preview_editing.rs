@@ -800,9 +800,7 @@ impl App {
             let message = if command == cmd::UNDO { SCI_UNDO } else { SCI_REDO };
             self.wait_for_preview();
             self.preview.all.set(false);
-            self.while_changing(|| {
-                self.sci.send(message, 0, 0);
-            });
+            self.while_changing(|| self.undo(message));
             // The selection is back too, and that can be everything.
             let selection = self.sci.selection();
             let is_all = selection == (0..self.sci.len()) && !selection.is_empty();

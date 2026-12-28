@@ -32,16 +32,19 @@ use windows_numerics::Vector2;
 
 mod bar;
 mod editing;
+mod print;
 pub use bar::{BAR_DELETE, BAR_LANGUAGE, BAR_MORE, WM_VIEWER_BUTTON};
 pub use editing::{
     Caret, PRESSED_BELOW, PRESSED_TEXT, PRESSED_TITLE, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_TYPED,
     can_type, joined, neighbour, text_at, text_of,
 };
+pub use print::{Paper, Print, draw_pages};
 use editing::{BLINK, Editing};
 
 use crate::icons;
-use crate::images::{Pixels, decode};
-use crate::theme::{LIGHT, Theme};
+use crate::images::{self, Pixels, decode};
+use crate::script_fonts::ScriptFonts;
+use crate::theme::{LIGHT, PAPER, Theme};
 
 /// Sent to the owner after the user scrolls the preview.
 pub const WM_VIEWER_SCROLLED: u32 = WM_APP + 10;
@@ -162,6 +165,8 @@ struct Placed {
 
 struct State {
     hwnd: HWND,
+    /// The target of `gfx`, if that is the window.
+    window: Option<ID2D1HwndRenderTarget>,
     gfx: Gfx,
     doc: Arc<Document>,
     entries: Vec<Entry>,
@@ -170,6 +175,10 @@ struct State {
     offset: f32,
     width: f32,
     height: f32,
+    /// How wide the text can become, for letters of the usual size.
+    widest: f32,
+    /// How tall pictures can be.
+    tallest: f32,
     base: Option<PathBuf>,
     pictures: HashMap<String, Picture>,
     loader: Sender<(String, PathBuf)>,
@@ -189,7 +198,7 @@ struct State {
 struct Gfx {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
-    target: Option<ID2D1HwndRenderTarget>,
+    target: Option<ID2D1RenderTarget>,
     brushes: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
     formats: RefCell<HashMap<(u32, bool, bool), IDWriteTextFormat>>,
     theme: &'static Theme,
@@ -208,6 +217,8 @@ pub struct Fonts {
     pub text_size: f32,
     pub code: HSTRING,
     pub code_size: f32,
+    /// For other languages, in text and in code.
+    pub scripts: ScriptFonts,
 }
 
 /// How code blocks are shown.
@@ -306,8 +317,8 @@ pub fn mono_font(dwrite: &IDWriteFactory) -> &'static str {
     if found.as_bool() { "Cascadia Mono" } else { "Consolas" }
 }
 
-/// The names of the installed fonts, in order.
-pub fn font_families() -> Result<Vec<String>> {
+/// The names of the installed fonts that have all of these letters, in order.
+pub fn font_families(letters: &str) -> Result<Vec<String>> {
     unsafe {
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let mut fonts = None;
@@ -315,7 +326,17 @@ pub fn font_families() -> Result<Vec<String>> {
         let fonts = fonts.ok_or_else(windows::core::Error::empty)?;
         let mut names = Vec::new();
         for index in 0..fonts.GetFontFamilyCount() {
-            let family = fonts.GetFontFamily(index)?.GetFamilyNames()?;
+            let family = fonts.GetFontFamily(index)?;
+            if !letters.is_empty() {
+                let has = |font: IDWriteFont| {
+                    letters.chars().all(|c| font.HasCharacter(c as u32).is_ok_and(|has| has.as_bool()))
+                };
+                // One that can't be read is of no use.
+                if !family.GetFont(0).is_ok_and(has) {
+                    continue;
+                }
+            }
+            let family = family.GetFamilyNames()?;
             let (mut language, mut found) = (0, windows::core::BOOL(0));
             let _ = family.FindLocaleName(w!("en-us"), &mut language, &mut found);
             let language = if found.as_bool() { language } else { 0 };
@@ -370,7 +391,9 @@ impl Gfx {
     fn plain(&self, text: &str, size: f32, bold: bool, mono: bool, width: f32) -> Result<IDWriteTextLayout> {
         let units: Vec<u16> = text.encode_utf16().collect();
         let format = self.format(size, bold, mono)?;
-        unsafe { self.dwrite.CreateTextLayout(&units, &format, width.max(1.0), f32::MAX) }
+        let layout = unsafe { self.dwrite.CreateTextLayout(&units, &format, width.max(1.0), f32::MAX)? };
+        self.fonts.scripts.apply(&layout, &units);
+        Ok(layout)
     }
 
     fn space_lines(&self, layout: &IDWriteTextLayout) {
@@ -441,12 +464,14 @@ fn range_rects(layout: &IDWriteTextLayout, start: u32, len: u32) -> Vec<DWRITE_H
 }
 
 fn gap(previous: Option<&Block>, block: &Block) -> f32 {
+    if let Kind::Code { first: false, .. } = block.kind {
+        return 0.0;
+    }
     let Some(previous) = previous else {
         // The bar goes above it.
         return if bar::has_bar(block) { bar::BAR_ROOM } else { TOP };
     };
     match (&previous.kind, &block.kind) {
-        (_, Kind::Code { first: false, .. }) => 0.0,
         (Kind::AlertTitle(_), _) => 6.0,
         (_, Kind::Heading { level: 1 | 2, .. }) => 28.0,
         (_, Kind::Heading { .. }) => 22.0,
@@ -518,7 +543,7 @@ impl State {
     }
 
     fn column(&self) -> f32 {
-        (self.width - 2.0 * SIDE).clamp(80.0, MAX_COLUMN * (self.gfx.text_size() / 15.0).max(1.0))
+        (self.width - 2.0 * SIDE).clamp(80.0, self.widest * (self.gfx.text_size() / 15.0).max(1.0))
     }
 
     fn column_x(&self) -> f32 {
@@ -584,7 +609,9 @@ impl State {
                 // Don't wait for the screen: this thread also handles typing.
                 presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
             };
-            self.gfx.target = Some(self.gfx.d2d.CreateHwndRenderTarget(&properties, &window)?);
+            let window = self.gfx.d2d.CreateHwndRenderTarget(&properties, &window)?;
+            self.gfx.target = Some(window.cast()?);
+            self.window = Some(window);
         }
         Ok(())
     }
@@ -593,6 +620,7 @@ impl State {
     fn lose_target(&mut self) {
         self.old_table = None;
         self.gfx.target = None;
+        self.window = None;
         self.gfx.brushes.borrow_mut().clear();
         for picture in self.pictures.values_mut() {
             if let Picture::Ready { bitmap, .. } = picture {
@@ -942,6 +970,11 @@ impl State {
                 self.gfx.paint_range(&layout, CLEAR, range);
             }
         }
+        if rich.spans.iter().any(|span| span.style.has(Style::CODE)) {
+            // The font for code has just replaced these.
+            let units: Vec<u16> = rich.text.encode_utf16().collect();
+            self.gfx.fonts.scripts.apply(&layout, &units);
+        }
         for image in &rich.images {
             let (width, height, _) = self.picture_size(image, width, size);
             let space: IDWriteInlineObject = Space { width, height }.into();
@@ -963,7 +996,7 @@ impl State {
             self.pictures.insert(image.src.clone(), picture);
         }
         if let Some(Picture::Ready { pixels, .. }) = self.pictures.get(&image.src) {
-            let scale = (max / pixels.width as f32).min(1.0);
+            let scale = (max / pixels.width as f32).min(self.tallest / pixels.height as f32).min(1.0);
             return ((pixels.width as f32 * scale).round(), (pixels.height as f32 * scale).round(), true);
         }
         let label = self.gfx.plain(&image_label(image), size * 0.85, false, false, f32::MAX);
@@ -1167,7 +1200,7 @@ impl State {
     }
 
     /// What is beside the page.
-    fn draw_desk(&mut self, target: &ID2D1HwndRenderTarget, left: f32) {
+    fn draw_desk(&mut self, target: &ID2D1RenderTarget, left: f32) {
         let Some((start, end)) = page_edges(self.width, left, self.column()) else { return };
         let pixel = 96.0 / self.gfx.dpi;
         let [start, end] = [start, end].map(|x| (x / pixel).round() * pixel);
@@ -1181,7 +1214,7 @@ impl State {
         }
     }
 
-    fn draw_block(&mut self, target: &ID2D1HwndRenderTarget, index: usize, left: f32, top: f32) {
+    fn draw_block(&mut self, target: &ID2D1RenderTarget, index: usize, left: f32, top: f32) {
         let across = self.across_of(index);
         let State { gfx, entries, pictures, selection, .. } = self;
         let Some(laid) = &entries[index].laid else { return };
@@ -1453,7 +1486,7 @@ fn image_label(image: &Image) -> String {
     format!("🖼 {short}")
 }
 
-fn upload(target: &ID2D1HwndRenderTarget, pixels: &Pixels) -> Result<ID2D1Bitmap> {
+fn upload(target: &ID2D1RenderTarget, pixels: &Pixels) -> Result<ID2D1Bitmap> {
     let properties = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -1486,6 +1519,7 @@ impl Viewer {
             let icons = icons::collection(&dwrite).ok();
             let state = State {
                 hwnd,
+                window: None,
                 gfx: Gfx {
                     d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
                     dwrite,
@@ -1505,6 +1539,8 @@ impl Viewer {
                 offset: 0.0,
                 width: 0.0,
                 height: 0.0,
+                widest: MAX_COLUMN,
+                tallest: f32::INFINITY,
                 base: None,
                 pictures: HashMap::new(),
                 loader: start_loader(hwnd),
@@ -1777,7 +1813,7 @@ impl Viewer {
                     state.lose_target();
                     state.gfx.dpi = dpi;
                 }
-                if let Some(target) = &state.gfx.target {
+                if let Some(target) = &state.window {
                     let size = D2D_SIZE_U { width: width.max(1), height: height.max(1) };
                     if unsafe { target.Resize(&size) }.is_err() {
                         state.lose_target();
@@ -2136,6 +2172,12 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_text_has_no_space_above_it() {
+        let doc = crate::printing::plain_document("one\ntwo");
+        assert_eq!(gap(None, &doc.blocks[0]), 0.0);
+    }
 
     #[test]
     fn the_page_has_a_desk_only_where_there_is_room() {

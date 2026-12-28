@@ -133,6 +133,8 @@ pub struct State {
     pub redo: bool,
     /// Whether the second row is shown.
     pub second: bool,
+    /// Whether the document is plain text, which has no other views.
+    pub plain: bool,
     pub style: ToolbarStyle,
     /// Whether icons have colours.
     pub coloured: bool,
@@ -248,6 +250,9 @@ fn window_buttons(state: &State) -> Vec<Group> {
 
 /// The right side of the first row.
 fn view_buttons(state: &State) -> Vec<Button> {
+    if state.plain {
+        return Vec::new();
+    }
     let view = |command, icon, name, keys, view| Button {
         active: state.view == view,
         group: "View",
@@ -780,6 +785,7 @@ mod tests {
             undo: false,
             redo: false,
             second: true,
+            plain: false,
             style: ToolbarStyle::Glossy,
             coloured: true,
             find: Shown::Replace,
@@ -795,7 +801,7 @@ mod tests {
             for theme in [&crate::theme::DARK, &crate::theme::LIGHT] {
                 let toolbar = Toolbar::new(HWND::default(), State { style, ..state() });
                 let none = HFONT::default();
-                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(false), coloured: true };
+                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(false), coloured: Cell::new(true) };
                 toolbar.arrange(1200, &look);
                 let (before, _) = toolbar.paint(1200, &look);
                 assert!(toolbar.set_hot(Some(cmd::BOLD)));

@@ -2,6 +2,13 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // Only needed for printing and for looking for updates. Loading them every time makes starting slower.
+    for library in ["d3d11.dll", "prntvpt.dll", "winhttp.dll", "comdlg32.dll"] {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}");
+    }
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    // The tests don't use all of them, which is no reason for a warning.
+    println!("cargo:rustc-link-arg-bins=/IGNORE:4199");
     let root = Path::new("vendor/scintilla");
     let mut build = cc::Build::new();
     build
