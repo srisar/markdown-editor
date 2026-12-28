@@ -11,8 +11,8 @@ This guide is part of the program, so it is also there without the internet.
 | Editor and preview | Ctrl+Shift+2 |
 | Preview only | Ctrl+Shift+3 |
 
-The buttons near the right end of the toolbar do the same. Drag the line between the editor and the preview to give one of
-them more room.
+The buttons near the right end of the toolbar do the same. Drag the line between the editor and the preview to give one
+of them more room.
 
 ## Files
 

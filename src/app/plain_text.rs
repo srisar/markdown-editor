@@ -94,7 +94,8 @@ impl App {
             kinds.push(Kind::Code(language));
         }
         let chosen = kinds.iter().position(|kind| *kind == self.kind());
-        let place = if in_toolbar { Some(self.toolbar_place(cmd::MODE_MENU)) } else { self.status_place(cmd::MODE_MENU) };
+        let button = cmd::MODE_MENU;
+        let place = if in_toolbar { Some(self.toolbar_place(button)) } else { self.status_place(button) };
         let Some(area) = place else { return };
         let list = List { title: "languages", names, fonts: Vec::new(), sample: "", words, can_type: false };
         if !in_toolbar {
