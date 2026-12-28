@@ -43,13 +43,7 @@ impl App {
 
     /// Shows the document as markdown, as plain text or as code in a language.
     pub(super) fn set_kind(&self, kind: Kind) {
-        let has_tabs = match kind {
-            Kind::Markdown => false,
-            Kind::Code(language) if language.tabs => true,
-            // Tabs are kept in files that are made with them, such as tables for other programs.
-            _ => self.sci.with_text(|text| text.contains('\t')),
-        };
-        self.sci.send(SCI_SETUSETABS, has_tabs as usize, 0);
+        self.set_indent(kind);
         if kind == self.kind() {
             return;
         }
@@ -58,6 +52,8 @@ impl App {
             self.leave_preview();
         }
         self.sci.set_kind(kind, self.theme.get());
+        self.size_margins();
+        self.show_brackets();
         if was_plain && self.is_plain() {
             return self.update_status();
         }
@@ -281,6 +277,7 @@ impl App {
                     self.set_encoding(ENCODINGS[(encoding - cmd::ENCODING) as usize].0);
                 }
             }
+            cmd::COMMENT..=cmd::UNFOLD_ALL => self.source_command(command),
             cmd::GO_TO if !is_hidden => self.go_to_line(),
             cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
             cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),

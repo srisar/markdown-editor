@@ -29,7 +29,7 @@ browser inside, so it opens quickly and stays light. It works offline, and your 
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked.
-- **Source code too:** about 50 languages with colours, from Python and JavaScript to C++ and SQL, also in files of many megabytes.
+- **Source code too:** about 50 languages with colours, from Python and JavaScript to C++ and SQL, also in files of many megabytes. With matching brackets, folding, comments by shortcut and indentation that follows the file.
 - **A plain text editor as well:** `.txt` and other files open as they are, without markdown. Sort lines, change the case, go to a line, see spaces, and change the encoding or the line endings.
 - **A font for each language:** choose one font for Tamil, another for Hindi or Japanese, and keep your favourite for English, all in the same document.
 - **Print** a document as the preview shows it, on paper or as a PDF file.

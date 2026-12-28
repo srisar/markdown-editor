@@ -106,7 +106,8 @@ impl Sci {
             self.send(SCI_SETREPRESENTATION, end.as_ptr() as usize, c"↵".as_ptr() as isize);
             self.send(SCI_SETREPRESENTATIONAPPEARANCE, end.as_ptr() as usize, SC_REPRESENTATION_COLOUR as isize);
         }
-        // The marks on what was found. They are the only thing here that uses an indicator.
+        self.configure_code();
+        // The marks on what was found.
         let mark = INDICATOR_CONTAINER as usize;
         self.send(SCI_SETINDICATORCURRENT, mark, 0);
         self.send(SCI_INDICSETSTYLE, mark, INDIC_STRAIGHTBOX as isize);
@@ -131,6 +132,7 @@ impl Sci {
         self.set_colours(theme);
         self.send(SCI_STYLESETFORE, STYLE_LINENUMBER as usize, bgr(theme.faint));
         self.send(SCI_STYLESETBACK, STYLE_LINENUMBER as usize, bgr(theme.editor));
+        self.set_code_marks(theme);
         self.send(SCI_SETCARETFORE, bgr(theme.text) as usize, 0);
         self.send(SCI_SETCARETWIDTH, 2, 0);
         self.send(SCI_INDICSETFORE, INDICATOR_CONTAINER as usize, bgr(theme.mark));
@@ -196,6 +198,7 @@ impl Sci {
 
     /// Replaces the document and forgets the undo history.
     pub fn load(&self, text: &str) {
+        self.unfold_all();
         self.send(SCI_SETUNDOCOLLECTION, 0, 0);
         self.send(SCI_CLEARALL, 0, 0);
         self.send(SCI_ALLOCATE, text.len() + 1024, 0);
@@ -211,6 +214,11 @@ impl Sci {
     }
 
     pub fn select(&self, range: Range<usize>) {
+        let line = self.line_at(range.end);
+        if self.send(SCI_GETLINEVISIBLE, line, 0) == 0 {
+            // It is in something folded.
+            self.send(SCI_ENSUREVISIBLE, line, 0);
+        }
         self.send(SCI_SETSEL, range.start, range.end as isize);
     }
 

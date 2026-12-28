@@ -40,10 +40,12 @@ mod code_editing;
 mod finding;
 mod plain_text;
 mod preview_editing;
+mod source;
 mod table_editing;
 
 use crate::about;
 use crate::clipboard::{self, Content};
+use crate::code_colours::FOLD_MARGIN;
 use crate::commands as cmd;
 use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
@@ -477,6 +479,7 @@ impl App {
             (settings.indent, settings.typewriter)
         };
         self.sci.send(SCI_SETTABWIDTH, indent as usize, 0);
+        self.set_indent(self.kind());
         let spaces = self.settings.borrow().spaces as usize;
         self.sci.send(SCI_SETVIEWWS, spaces, 0);
         self.sci.send(SCI_SETVIEWEOL, spaces, 0);
@@ -497,6 +500,7 @@ impl App {
             0
         };
         self.sci.send(SCI_SETMARGINWIDTHN, 0, width as isize);
+        self.sci.send(SCI_SETMARGINWIDTHN, FOLD_MARGIN, self.fold_margin() as isize);
         let side = self.scale(if numbers { 8 } else { 18 }) as isize;
         self.sci.send(SCI_SETMARGINLEFT, 0, side);
         self.sci.send(SCI_SETMARGINRIGHT, 0, self.scale(12) as isize);
@@ -1161,6 +1165,7 @@ impl App {
             VK_BACK if pairs::erases_pair(&before, &after, self.pairs(line)) => {
                 self.change(caret - 1..caret + 1, "", caret - 1..caret - 1);
             }
+            VK_RETURN if matches!(self.kind(), Kind::Code(_)) => self.enter_in_code(caret, &before, &after),
             VK_RETURN if is_plain => {
                 // The next line starts below the text of this one.
                 let indent = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
@@ -1230,7 +1235,13 @@ impl App {
         let selected = self.sci.text_in(start..end);
         let after = self.sci.text_in(end..self.sci.line_range(self.sci.line_at(end)).end);
         match pairs::typed(c, &before, &selected, &after, self.pairs(line)) {
-            Typed::Plain => return false,
+            Typed::Plain => {
+                let is_first = start == end && before.chars().all(|c| matches!(c, ' ' | '\t'));
+                if !(is_first && matches!(c, ')' | ']' | '}') && matches!(self.kind(), Kind::Code(_))) {
+                    return false;
+                }
+                self.close_block(start, &before, c);
+            }
             Typed::Skip => self.sci.select(start + 1..start + 1),
             Typed::Pair(close) => self.change(start..end, &format!("{c}{close}"), start + 1..start + 1),
             Typed::Surround(open, close) => {
@@ -1267,6 +1278,7 @@ impl App {
         let settings = self.settings.borrow();
         pairs::On {
             brackets: settings.close_brackets,
+            apostrophes: !matches!(self.kind(), Kind::Code(language) if language.has_lone_quotes()),
             marks: settings.close_marks && !self.is_plain() && !self.is_special(line),
         }
     }
@@ -1802,6 +1814,7 @@ impl App {
                 menu.item(cmd::MOVE_UP, "Move line up\tAlt+Up", lines, false);
                 menu.item(cmd::MOVE_DOWN, "Move line down\tAlt+Down", lines, false);
                 self.add_text_tools(&mut menu, lines)?;
+                menu.item(cmd::COMMENT, "Comment lines\tCtrl+/", lines && self.has_comments(), false);
                 let mut endings = Menu::new()?;
                 self.add_line_endings(&mut endings);
                 menu.submenu(icons::LINE_ENDS, "Line endings", endings, self.view() != View::Preview);
@@ -1811,6 +1824,7 @@ impl App {
                 menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.item(cmd::GO_TO, "Go to line…\tCtrl+G", self.view() != View::Preview, false);
+                menu.item(cmd::PARTNER, "Go to matching bracket\tCtrl+M", self.has_brackets(), false);
                 menu.separator();
                 menu.item(cmd::DATE, "Date and time\tF5", editing, false);
             }
@@ -1844,6 +1858,7 @@ impl App {
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.item(cmd::SPACES, "Spaces and line ends", true, settings.spaces);
+                self.add_folding(&mut menu)?;
                 menu.separator();
                 menu.item(cmd::ZOOM_IN, "Zoom in\tCtrl++", true, false);
                 menu.item(cmd::ZOOM_OUT, "Zoom out\tCtrl+-", true, false);
@@ -2075,6 +2090,9 @@ impl App {
             SCN_UPDATEUI => {
                 self.update_status();
                 self.show_current();
+                if notification.updated as u32 & (SC_UPDATE_CONTENT | SC_UPDATE_SELECTION) != 0 {
+                    self.show_brackets();
+                }
                 if notification.updated as u32 & SC_UPDATE_V_SCROLL != 0 {
                     let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
                     if self.followed_to.replace(-1) != first {
@@ -2083,6 +2101,7 @@ impl App {
                     }
                 }
             }
+            SCN_MARGINCLICK => self.margin_clicked(notification.margin, notification.position as usize),
             SCN_ZOOM => {
                 // Ctrl+wheel over the editor: apply the same size to the preview.
                 let zoom = self.sci.send(SCI_GETZOOM, 0, 0) as i32;

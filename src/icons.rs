@@ -115,6 +115,13 @@ icons! {
     KEYBOARD = "\u{EBD6}";
     INDENT = "\u{EB92}";
     WINDOW = "\u{EFE6}";
+    COMMENT = "\u{F588}";
+    PARTNER = "\u{EBCD}";
+    FOLDING = "\u{FAFA}";
+    FOLD = "\u{EE42}";
+    UNFOLD = "\u{EE43}";
+    FOLD_ALL = "\u{EA29}";
+    UNFOLD_ALL = "\u{EA28}";
 }
 
 /// The icon of a command in a menu.
@@ -184,6 +191,12 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::CODE_LANGUAGE | cmd::MODE_MENU => LANGUAGE,
         cmd::PRINT => PRINT,
         cmd::GO_TO => GO_TO,
+        cmd::COMMENT => COMMENT,
+        cmd::PARTNER => PARTNER,
+        cmd::FOLD => FOLD,
+        cmd::UNFOLD => UNFOLD,
+        cmd::FOLD_ALL => FOLD_ALL,
+        cmd::UNFOLD_ALL => UNFOLD_ALL,
         cmd::UPPER => UPPER,
         cmd::LOWER => LOWER,
         cmd::SORT => SORT,
@@ -208,6 +221,8 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
     let [on_light, on_dark] = match icon {
         OPEN | ALERT | PASTE | LIGHT | GLOSSY | WARNING => [0xA86A00, 0xF2C14E],
         SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
+        COMMENT => [0x1C7430, 0x7FD08A],
+        PARTNER | FOLDING => [0x6A37C2, 0xC3A2FF],
         GO_TO | SORT | SORT_BACK => [0x0B6E63, 0x5CCFB4],
         TEXT_TOOLS | UPPER | LOWER | MARKDOWN | PRINT => [0x0A55B8, 0x6CAEFF],
         DATE | KEYBOARD => [0x1C7430, 0x7FD08A],

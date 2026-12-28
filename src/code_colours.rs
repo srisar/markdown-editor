@@ -14,12 +14,28 @@ unsafe extern "C" {
 
 /// Scintilla has uses of its own for these styles.
 const RESERVED: std::ops::RangeInclusive<usize> = 32..=39;
+pub const FOLD_MARGIN: usize = 1;
+/// The indicators for brackets. The one below them is for what was found.
+const PARTNERS: usize = INDICATOR_CONTAINER as usize + 1;
+const ALONE: usize = PARTNERS + 1;
+/// Every module takes these, and leaves alone what it doesn't know.
+const FOLDING: &[(&str, &str)] = &[
+    ("fold", "1"),
+    ("fold.at.else", "1"),
+    // Empty lines after a block don't belong to it.
+    ("fold.compact", "0"),
+    ("fold.comment", "1"),
+    ("fold.html", "1"),
+    ("fold.preprocessor", "1"),
+    ("lexer.rust.fold.at.else", "1"),
+];
 /// The highest style that a module uses.
 const LAST: usize = 127;
 
 impl Sci {
     /// Shows the text as markdown, as plain text or as code in a language.
     pub fn set_kind(&self, kind: Kind, theme: &Theme) {
+        self.unfold_all();
         self.kind.set(kind);
         self.send(SCI_CLEARDOCUMENTSTYLE, 0, 0);
         if self.send(SCI_GETMAXLINESTATE, 0, 0) > 0 {
@@ -54,7 +70,7 @@ impl Sci {
         }
         // From here on, it belongs to Scintilla.
         self.send(SCI_SETILEXER, 0, lexer as isize);
-        for (name, value) in language.options {
+        for (name, value) in FOLDING.iter().chain(language.options) {
             let (name, value) = (format!("{name}\0"), format!("{value}\0"));
             self.send(SCI_SETPROPERTY, name.as_ptr() as usize, value.as_ptr() as isize);
         }
@@ -62,6 +78,106 @@ impl Sci {
             self.send_str(SCI_SETKEYWORDS, *list, words);
         }
         true
+    }
+
+    /// The margin with the arrows for folding, and the boxes around brackets.
+    pub fn configure_code(&self) {
+        self.send(SCI_SETMARGINTYPEN, FOLD_MARGIN, SC_MARGIN_SYMBOL as isize);
+        self.send(SCI_SETMARGINMASKN, FOLD_MARGIN, SC_MASK_FOLDERS as i32 as isize);
+        self.send(SCI_SETMARGINSENSITIVEN, FOLD_MARGIN, 1);
+        self.send(SCI_SETMARGINCURSORN, FOLD_MARGIN, SC_CURSORARROW as isize);
+        for marker in SC_MARKNUM_FOLDEREND..=SC_MARKNUM_FOLDEROPEN {
+            let symbol = match marker {
+                SC_MARKNUM_FOLDER | SC_MARKNUM_FOLDEREND => SC_MARK_ARROW,
+                SC_MARKNUM_FOLDEROPEN | SC_MARKNUM_FOLDEROPENMID => SC_MARK_ARROWDOWN,
+                _ => SC_MARK_EMPTY,
+            };
+            self.send(SCI_MARKERDEFINE, marker as usize, symbol as isize);
+        }
+        let by_itself = SC_AUTOMATICFOLD_SHOW | SC_AUTOMATICFOLD_CHANGE;
+        self.send(SCI_SETAUTOMATICFOLD, by_itself as usize, 0);
+        self.send(SCI_FOLDDISPLAYTEXTSETSTYLE, SC_FOLDDISPLAYTEXT_BOXED as usize, 0);
+        self.send_str(SCI_SETDEFAULTFOLDDISPLAYTEXT, 0, " … ");
+        for mark in [PARTNERS, ALONE] {
+            self.send(SCI_INDICSETSTYLE, mark, INDIC_STRAIGHTBOX as isize);
+            self.send(SCI_INDICSETUNDER, mark, 1);
+            self.send(SCI_INDICSETALPHA, mark, 60);
+            self.send(SCI_INDICSETOUTLINEALPHA, mark, 200);
+        }
+        self.send(SCI_BRACEHIGHLIGHTINDICATOR, 1, PARTNERS as isize);
+        self.send(SCI_BRACEBADLIGHTINDICATOR, 1, ALONE as isize);
+    }
+
+    /// The colours of what `configure_code` sets up.
+    pub fn set_code_marks(&self, theme: &Theme) {
+        self.send(SCI_SETFOLDMARGINCOLOUR, 1, bgr(theme.editor));
+        self.send(SCI_SETFOLDMARGINHICOLOUR, 1, bgr(theme.editor));
+        for marker in SC_MARKNUM_FOLDEREND..=SC_MARKNUM_FOLDEROPEN {
+            self.send(SCI_MARKERSETFORE, marker as usize, bgr(theme.faint));
+            self.send(SCI_MARKERSETBACK, marker as usize, bgr(theme.faint));
+        }
+        self.send(SCI_STYLESETFORE, STYLE_FOLDDISPLAYTEXT as usize, bgr(theme.muted));
+        self.send(SCI_INDICSETFORE, PARTNERS, bgr(theme.accent));
+        self.send(SCI_INDICSETFORE, ALONE, bgr(theme.bad));
+    }
+
+    /// Hides the lines of the block that starts at `line`.
+    pub fn fold(&self, line: usize) {
+        self.keep_last_line(self.send(SCI_GETLASTCHILD, line, -1) as usize);
+        self.send(SCI_FOLDLINE, line, SC_FOLDACTION_CONTRACT as isize);
+    }
+
+    /// Folds all blocks, also those inside of others.
+    pub fn fold_all(&self) {
+        self.colour_code_to(self.len());
+        self.keep_last_line(self.send(SCI_GETLINECOUNT, 0, 0) as usize - 1);
+        self.send(SCI_FOLDALL, (SC_FOLDACTION_CONTRACT | SC_FOLDACTION_CONTRACT_EVERY_LEVEL) as usize, 0);
+    }
+
+    /// Some modules make the empty line at the end part of the block above it. It is where one goes on writing.
+    fn keep_last_line(&self, line: usize) {
+        if line + 1 == self.send(SCI_GETLINECOUNT, 0, 0) as usize && self.line_range(line).is_empty() {
+            let level = self.send(SCI_GETFOLDLEVEL, line, 0) as u32 & !SC_FOLDLEVELWHITEFLAG;
+            self.send(SCI_SETFOLDLEVEL, line, level as isize);
+        }
+    }
+
+    /// Shows everything that is folded.
+    pub fn unfold_all(&self) {
+        if self.send(SCI_CONTRACTEDFOLDNEXT, 0, 0) >= 0 {
+            self.send(SCI_FOLDALL, SC_FOLDACTION_EXPAND as usize, 0);
+        }
+    }
+
+    /// Makes sure that code has its styles up to a place. They may still wait for the next drawing.
+    pub fn colour_code_to(&self, end: usize) {
+        let end = end.min(self.len());
+        let start = self.send(SCI_GETENDSTYLED, 0, 0) as usize;
+        if start < end {
+            self.send(SCI_COLOURISE, self.line_range(self.line_at(start)).start, end as isize);
+        }
+    }
+
+    /// What code looks like at a place.
+    pub fn look_at(&self, place: usize) -> Look {
+        let Kind::Code(language) = self.kind.get() else { return Look::Text };
+        self.colour_code_to(place + 1);
+        look(language.lexer, self.send(SCI_GETSTYLEINDEXAT, place, 0) as u8)
+    }
+
+    /// Whether a place is in text or a comment, where brackets and colons have no meaning.
+    pub fn is_quoted(&self, place: usize) -> bool {
+        matches!(self.look_at(place), Look::Str | Look::Comment)
+    }
+
+    /// The bracket beside the caret, first of all the one before it, and its partner if it has one.
+    pub fn bracket_at(&self, caret: usize) -> Option<(usize, Option<usize>)> {
+        let is_bracket = |place: &usize| {
+            let c = self.send(SCI_GETCHARAT, *place, 0) as u8;
+            b"()[]{}".contains(&c) && !self.is_quoted(*place)
+        };
+        let place = caret.checked_sub(1).into_iter().chain([caret]).find(is_bracket)?;
+        Some((place, usize::try_from(self.send(SCI_BRACEMATCH, place, 0)).ok()))
     }
 
     /// The colours for code, or none for plain text.
@@ -96,6 +212,7 @@ fn colour(theme: &Theme, look: Look) -> u32 {
 mod tests {
     use super::*;
     use crate::theme::{DARK, LIGHT};
+    use mdcore::comments;
     use mdcore::languages::{LANGUAGES, named};
     use mdcore::style::Tok;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -286,6 +403,120 @@ mod tests {
         }
         check("HTML", "<!doctype html>\n<b>", &[("doctype html", Special), ("<b>", Name)]);
         check("XML", "<!DOCTYPE a [ <!ELEMENT b (#PCDATA)> ]>\n<b>", &[("ELEMENT", Special), ("<b>", Name)]);
+    }
+
+    #[test]
+    fn marks_make_comments_in_every_language() {
+        for language in LANGUAGES {
+            let end = language.ends.first().copied().unwrap_or_default();
+            let Some(marks) = comments::marks(language, end, 0) else { continue };
+            let line = match language.lexer {
+                "json" => "\"a\": 1",
+                "css" => "a { b: c; }",
+                _ => "a = 1",
+            };
+            let mut text = line.to_string();
+            for edit in comments::toggle(line, marks).unwrap().into_iter().rev() {
+                text.replace_range(edit.at..edit.at + edit.remove, &edit.insert);
+            }
+            // One module leaves out the last letter of a file.
+            let text = format!("{text}\n");
+            let looks = with_editor(|sci| looks(sci, language, &text));
+            let is_comment = looks[..text.len() - 1].iter().all(|look| *look == Comment);
+            assert!(is_comment, "{}: {text:?} is {looks:?}", language.name);
+        }
+    }
+
+    #[test]
+    fn blocks_can_be_folded() {
+        for (name, text, lines) in [
+            ("C++", "void f() {\n  a();\n}\nint b;\n", 0..=2),
+            ("C#", "class A {\n  int b;\n}\n", 0..=2),
+            ("Rust", "fn f() {\n    a();\n\n}\nfn g() {}\n", 0..=3),
+            ("JavaScript", "function f() {\n  a();\n}\n", 0..=2),
+            ("JSON", "{\n  \"a\": 1\n}\n", 0..=2),
+            ("CSS", "a {\n  b: c;\n}\n", 0..=2),
+            ("Python", "def f():\n    a()\n    b()\nc()\n", 0..=2),
+            ("YAML", "a:\n  b: 1\n  c: 2\nd: 3\n", 0..=2),
+            ("HTML", "<div>\n  <p>a</p>\n</div>\n<b>c</b>\n", 0..=2),
+            ("XML", "<a>\n  <b/>\n</a>\n", 0..=2),
+            ("PHP", "<?php\nfunction f() {\n  a();\n}\n", 1..=3),
+            ("Shell", "if a; then\n  b\nfi\nc\n", 0..=2),
+            ("PowerShell", "function f {\n  a\n}\n", 0..=2),
+            ("Lua", "function f()\n  a()\nend\n", 0..=2),
+            ("Ruby", "def f\n  a\nend\nb\n", 0..=2),
+            ("SQL", "begin\n  select 1;\nend;\n", 0..=2),
+            ("INI", "[a]\nb=1\n[c]\n", 0..=1),
+        ] {
+            with_editor(|sci| {
+                let language = named(name).unwrap();
+                assert!(language.folds(), "{name}");
+                looks(sci, language, text);
+                let hidden = || {
+                    let is_hidden = |line: &usize| sci.send(SCI_GETLINEVISIBLE, *line, 0) == 0;
+                    (0..text.lines().count()).filter(is_hidden).collect::<Vec<_>>()
+                };
+                sci.fold(*lines.start());
+                assert_eq!(hidden(), (lines.start() + 1..=*lines.end()).collect::<Vec<_>>(), "{name}");
+                // A place in there comes to light when it is gone to.
+                let place = sci.line_range(*lines.end()).start;
+                sci.select(place..place);
+                assert!(hidden().is_empty(), "{name}");
+                sci.fold(*lines.start());
+                sci.set_kind(Kind::Plain, &LIGHT);
+                assert!(hidden().is_empty(), "{name}");
+            });
+        }
+        assert!(!named("Batch").unwrap().folds() && !named("Makefile").unwrap().folds());
+    }
+
+    #[test]
+    fn the_empty_last_line_belongs_to_no_block() {
+        for language in LANGUAGES.iter().filter(|language| language.folds()) {
+            for text in ["a {\n  b {\n    c\n  }\n}\n", "a(\n  b\n)\n", "<a>\n  <b>\n  </b>\n</a>\n", "/*\n a\n*/\n"] {
+                with_editor(|sci| {
+                    looks(sci, language, text);
+                    let last = text.lines().count();
+                    let shows = || sci.send(SCI_GETLINEVISIBLE, last, 0) != 0;
+                    sci.fold_all();
+                    assert!(shows(), "{}: {text:?}", language.name);
+                    sci.unfold_all();
+                    sci.fold(0);
+                    assert!(shows(), "{}: {text:?}, only the first", language.name);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn another_file_starts_unfolded() {
+        with_editor(|sci| {
+            looks(sci, named("Rust").unwrap(), "fn f() {\n    a();\n}\n");
+            sci.fold(0);
+            sci.load("fn g() {\n    b();\n}\n");
+            sci.send(SCI_COLOURISE, 0, -1);
+            assert!((0..4).all(|line| sci.send(SCI_GETLINEVISIBLE, line, 0) != 0));
+            assert_ne!(sci.send(SCI_GETFOLDEXPANDED, 0, 0), 0);
+        });
+    }
+
+    #[test]
+    fn brackets_find_their_partners() {
+        with_editor(|sci| {
+            let text = "f(\")\", [1, 2]) // (\n)";
+            looks(sci, named("Rust").unwrap(), text);
+            let at = |place: usize| sci.bracket_at(place);
+            assert_eq!(at(1), Some((1, Some(13))));
+            assert_eq!(at(2), Some((1, Some(13))));
+            assert_eq!(at(14), Some((13, Some(1))));
+            // The one before the caret comes first.
+            assert_eq!(at(13), Some((12, Some(7))));
+            // Not in text, and not in a comment.
+            assert_eq!((at(4), at(text.find("(\n").unwrap() + 1)), (None, None));
+            assert_eq!(at(text.len()), Some((text.len() - 1, None)));
+            assert_eq!(at(0), None);
+            assert_eq!(sci.bracket_at(6), None);
+        });
     }
 
     #[test]

@@ -23,6 +23,23 @@ pub struct Language {
     pub tabs: bool,
 }
 
+impl Language {
+    /// Whether its module knows which lines belong together.
+    pub fn folds(&self) -> bool {
+        !matches!(self.lexer, "batch" | "makefile")
+    }
+
+    /// Whether a colon at the end of a line starts a block.
+    pub fn has_colon_blocks(&self) -> bool {
+        matches!(self.lexer, "python" | "nim" | "yaml")
+    }
+
+    /// Whether a single quote often stands alone, as in `&'a str` or before a comment.
+    pub fn has_lone_quotes(&self) -> bool {
+        matches!(self.lexer, "rust" | "vb")
+    }
+}
+
 /// What a document is.
 #[derive(Clone, Copy)]
 pub enum Kind {

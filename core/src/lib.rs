@@ -2,9 +2,11 @@
 pub mod blocks;
 pub mod cells;
 pub mod code;
+pub mod comments;
 pub mod edit;
 pub mod emoji;
 pub mod flow;
+pub mod indent;
 pub mod insert;
 pub mod languages;
 pub mod lines;

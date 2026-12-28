@@ -34,6 +34,15 @@ they are.
 Source code gets colours, in about 50 languages, such as Python, JavaScript, HTML, C++ and SQL. The name of the file tells
 which one it is, or its first line, such as `#!/bin/bash`. Files over 50 MB open without colours.
 
+What helps with writing code, and only there:
+
+- The bracket beside the caret and its partner get a box, or a red one if there is no partner. **Ctrl+M** goes to the
+  partner.
+- **Ctrl+/** makes comments of the selected lines, or of the line with the caret, and turns them back.
+- **Enter** starts a deeper line after an opening bracket, with the indentation that the file has.
+- The arrows beside the line numbers fold and unfold blocks, and so do **Ctrl+Shift+[** and **Ctrl+Shift+]**.
+  **View > Folding** does it for all of them.
+
 The status bar says what the document is. Click there to choose something else from the list, and type a few letters to
 find it. **View > Language** opens the same list.
 
@@ -119,6 +128,9 @@ The bar above a code block changes its language and copies the code.
 | Copy a line below itself | Ctrl+D |
 | Move a line up or down | Alt+Up, Alt+Down |
 | Go to a line | Ctrl+G, or click the line in the status bar |
+| Make comments of lines of code, or turn them back | Ctrl+/ |
+| Go to the matching bracket in code | Ctrl+M |
+| Fold or unfold a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
 | UPPER CASE, lower case | Ctrl+Shift+U, Ctrl+U |
 | Write the time and the date | F5 |
 | Wrap long lines or not | Alt+Z |

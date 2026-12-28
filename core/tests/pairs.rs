@@ -1,8 +1,8 @@
 use mdcore::pairs::*;
 
-const ALL: On = On { brackets: true, marks: true };
-const BRACKETS: On = On { brackets: true, marks: false };
-const MARKS: On = On { brackets: false, marks: true };
+const ALL: On = On { brackets: true, apostrophes: true, marks: true };
+const BRACKETS: On = On { brackets: true, apostrophes: true, marks: false };
+const MARKS: On = On { brackets: false, apostrophes: true, marks: true };
 
 /// Types `keys` one by one into a line. `|` is the caret; `<` and `>` in it hold a selection.
 fn write(line: &str, keys: &str, on: On) -> String {
@@ -75,7 +75,7 @@ fn bullets_and_fences_stay_easy_to_type() {
 fn each_kind_can_be_turned_off() {
     assert_eq!(write("|", "a (*b", BRACKETS), "a (*b|)");
     assert_eq!(write("|", "a (*b", MARKS), "a (*b|*");
-    let off = On { brackets: false, marks: false };
+    let off = On { brackets: false, apostrophes: true, marks: false };
     assert_eq!(write("|", "a (\"*b", off), "a (\"*b|");
     assert_eq!(typed('(', "", "x", "", off), Typed::Plain);
 }
@@ -104,4 +104,12 @@ fn backspace_removes_an_empty_pair() {
     assert!(!erases_pair("", ")", ALL));
     assert!(!erases_pair("(", ")", MARKS));
     assert!(!erases_pair("a *", "*", BRACKETS));
+}
+
+#[test]
+fn a_lone_quote_stays_alone() {
+    let lone = On { apostrophes: false, ..BRACKETS };
+    assert_eq!(typed('\'', "&", "", " str", lone), Typed::Plain);
+    assert_eq!(typed('\'', "", "a", "", lone), Typed::Plain);
+    assert_eq!(typed('"', "", "", "", lone), Typed::Pair("\"".into()));
 }
