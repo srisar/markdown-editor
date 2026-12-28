@@ -23,6 +23,8 @@ use crate::theme::{Theme, bgr};
 pub const FIELD: i32 = 30;
 /// Where the text starts on the button of a page, after its icon.
 const PAGE_TEXT: i32 = 40;
+/// The control number of all lines of help.
+const HELP: i32 = -2;
 /// The glass of a sample.
 const SAMPLE: [i32; 2] = [42, 28];
 /// The part of a table's row that takes the row out.
@@ -232,6 +234,11 @@ impl Dialog {
         let heading = self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, height))?;
         unsafe { SendMessageW(heading, WM_SETFONT, Some(WPARAM(self.bold.0 as usize)), None) };
         Ok(heading)
+    }
+
+    /// A quiet line that says what a part of the dialog is for.
+    pub fn help(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
+        self.child(w!("STATIC"), text, 0x200 | 0x80, HELP, self.area(left, top, width, height))
     }
 
     /// Rows that `Content::draw_row` draws, each `row` high. While there are none, `empty` is shown.
@@ -567,8 +574,9 @@ impl Dialog {
         let side = self.look.scale(18);
         let (left, top) = (area.left + self.look.scale(6), (area.top + area.bottom - side) / 2);
         let square = RECT { left, top, right: left + side, bottom: top + side };
+        let flat = self.look.flat();
         let fill = match (on, has(CDIS_SELECTED)) {
-            (true, _) => theme.accent,
+            (true, _) => flat.fill,
             (false, true) => theme.hover,
             (false, false) => theme.editor,
         };
@@ -581,10 +589,10 @@ impl Dialog {
             self.look.gloss().draw_button(&mut canvas, whole, button, self.look.dpi);
             canvas.show_at(dc, left, top);
         } else {
-            self.look.frame(dc, square, fill, if on { theme.accent } else { theme.faint });
+            self.look.frame(dc, square, fill, if on { flat.border } else { theme.faint });
         }
         if on {
-            let colour = if glossy { self.look.gloss().on_glass } else { theme.editor };
+            let colour = if glossy { self.look.gloss().on_glass } else { flat.text };
             self.write(dc, icons::CHECK, square, self.look.small_icons, colour, DT_CENTER);
         }
         let words = RECT { left: square.right + self.look.scale(9), ..area };
@@ -730,8 +738,10 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 if message == WM_CTLCOLORLISTBOX && dialog.look.glossy.get() && !is_table {
                     return LRESULT(dialog.glossy_background.get().0 as isize);
                 }
-                SetTextColor(dc, COLORREF(bgr(dialog.look.theme().text) as u32));
-                SetBkColor(dc, COLORREF(bgr(dialog.look.theme().editor) as u32));
+                let theme = dialog.look.theme();
+                let is_help = GetDlgCtrlID(HWND(lparam.0 as _)) == HELP;
+                SetTextColor(dc, COLORREF(bgr(if is_help { theme.muted } else { theme.text }) as u32));
+                SetBkColor(dc, COLORREF(bgr(theme.editor) as u32));
                 return LRESULT(dialog.background.get().0 as isize);
             }
             WM_DRAWITEM => {

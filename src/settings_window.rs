@@ -21,7 +21,7 @@ use crate::theme;
 use crate::viewer;
 
 const WIDTH: i32 = 640;
-const HEIGHT: i32 = 480;
+const HEIGHT: i32 = 510;
 const SIDE: i32 = 156;
 const PAD: i32 = 20;
 const ROW: i32 = 40;
@@ -29,9 +29,14 @@ const LEFT: i32 = SIDE + PAD;
 const NAME: i32 = 140;
 /// The room for what is on a page.
 const INNER: i32 = WIDTH - PAD - LEFT;
-/// Height of a section's title, and from there to what is in it.
+/// Height of a section's title, where its help is below that, and what is in it.
 const TITLE: i32 = 26;
-const BELOW_TITLE: i32 = 36;
+const HELP: i32 = 31;
+const HELP_HEIGHT: i32 = 20;
+const BELOW_TITLE: i32 = 56;
+/// Two columns, and the name and the list in one of them.
+const COLUMN: i32 = (INNER - 16) / 2;
+const SHORT_NAME: i32 = 68;
 /// Between sections.
 const APART: i32 = 10;
 const CHECK_ROW: i32 = 32;
@@ -42,18 +47,17 @@ const TABLE_ROW: i32 = 30;
 const TABLE_ROWS: i32 = 4;
 const COLUMNS: [i32; 3] = [12, 176, 314];
 
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 7] = [
     ("Theme", icons::COLOURS),
+    ("Toolbar", icons::TOOLBAR),
     ("Fonts", icons::TEXT_STYLE),
     ("Editor", icons::EDITOR),
     ("Markdown", icons::MARKDOWN),
-    ("Code blocks", icons::CODE_BLOCK),
-    ("Toolbar", icons::TOOLBAR),
     ("Minimap", icons::MINIMAP),
     ("Files", icons::FILES),
 ];
 /// The page with the table of languages.
-const FONTS_PAGE: usize = 1;
+const FONTS_PAGE: usize = 2;
 /// Control numbers. `PAGE + index` for pages; `FONT + 2 * index` for fonts, plus 1 for their sizes.
 const PAGE: i32 = 20;
 const FONT: i32 = 30;
@@ -123,9 +127,9 @@ const CHECKS: [(&str, Get<bool>); 18] = [
     ("Turn web addresses into links", |settings| &mut settings.syntax.links),
     ("Subscript, such as H~2~O", |settings| &mut settings.syntax.subscript),
     ("Superscript, such as x^2^", |settings| &mut settings.syntax.superscript),
-    ("Highlight, such as ==important==", |settings| &mut settings.syntax.highlight),
+    ("Highlight, such as ==text==", |settings| &mut settings.syntax.highlight),
     ("Alerts, such as > [!NOTE]", |settings| &mut settings.syntax.alerts),
-    ("Show straight quotes and -- as “ ” and –", |settings| &mut settings.syntax.smart),
+    ("Curly quotes “ ” and dashes –", |settings| &mut settings.syntax.smart),
     ("Number the lines", |settings| &mut settings.code_numbers),
     ("Wrap long lines", |settings| &mut settings.code_wrap),
     ("Coloured icons", |settings| &mut settings.coloured_icons),
@@ -134,8 +138,8 @@ const CHECKS: [(&str, Get<bool>); 18] = [
     ("Show a scroll bar beside the minimap", |settings| &mut settings.minimap_bar),
     ("Open the files from last time", |settings| &mut settings.reopen),
 ];
-/// Which of them are on the pages for the editor, markdown and code. The last ones are for the toolbar, the minimap
-/// and files.
+/// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap and
+/// files.
 const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
@@ -177,11 +181,13 @@ impl Page {
         Page { top: PAD - 4, controls: Vec::new(), sections: Vec::new() }
     }
 
-    fn section(&mut self, dialog: &Dialog, icon: &'static str, title: &str) -> Result<()> {
+    fn section(&mut self, dialog: &Dialog, icon: &'static str, title: &str, help: &str) -> Result<()> {
         if !self.sections.is_empty() {
             self.top += APART;
         }
         self.sections.push((icon, self.top));
+        // The title comes last, as screen readers take the text before a table as its name.
+        self.controls.push(dialog.help(help, LEFT, self.top + HELP, INNER, HELP_HEIGHT)?);
         self.controls.push(dialog.heading(title, LEFT + 28, self.top, INNER - 28, TITLE)?);
         self.top += BELOW_TITLE;
         Ok(())
@@ -203,20 +209,41 @@ impl Page {
         Ok(())
     }
 
-    fn lines<const N: usize>(&mut self, dialog: &Dialog, lines: [&str; N]) -> Result<()> {
-        for line in lines {
-            self.controls.push(dialog.label(line, LEFT, self.top - 4, INNER)?);
-            self.top += 24;
+    /// Two short lists in a row, each with its number, name, choices and the chosen one.
+    fn two_lists<T: AsRef<str>>(&mut self, dialog: &Dialog, lists: [(i32, &str, &[T], usize); 2]) -> Result<()> {
+        for ((id, name, choices, chosen), left) in lists.into_iter().zip([LEFT, LEFT + INNER - COLUMN]) {
+            self.controls.push(dialog.label(name, left, self.top, SHORT_NAME)?);
+            let width = COLUMN - SHORT_NAME;
+            self.controls.push(dialog.list(id, choices, chosen, left + SHORT_NAME, self.top, width)?);
         }
+        self.top += ROW;
+        Ok(())
+    }
+
+    /// The same as `checks` in two columns, for short names.
+    fn two_checks(&mut self, dialog: &Dialog, range: std::ops::Range<usize>, settings: &mut Settings) -> Result<()> {
+        let (top, half) = (self.top, range.start + range.len().div_ceil(2));
+        for (range, left) in [(range.start..half, LEFT), (half..range.end, LEFT + INNER - COLUMN)] {
+            self.top = top;
+            for index in range {
+                self.check(dialog, index, left, COLUMN, settings)?;
+            }
+        }
+        self.top = top + (half - range.start) as i32 * CHECK_ROW;
+        Ok(())
+    }
+
+    fn check(&mut self, dialog: &Dialog, index: usize, left: i32, width: i32, settings: &mut Settings) -> Result<()> {
+        let (name, value) = CHECKS[index];
+        let id = CHECK + index as i32;
+        self.controls.push(dialog.check_box(id, name, *value(settings), left - 6, self.top, width + 6)?);
+        self.top += CHECK_ROW;
         Ok(())
     }
 
     fn checks(&mut self, dialog: &Dialog, range: std::ops::Range<usize>, settings: &mut Settings) -> Result<()> {
         for index in range {
-            let (name, value) = CHECKS[index];
-            let id = CHECK + index as i32;
-            self.controls.push(dialog.check_box(id, name, *value(settings), LEFT - 6, self.top, INNER + 6)?);
-            self.top += CHECK_ROW;
+            self.check(dialog, index, LEFT, INNER, settings)?;
         }
         Ok(())
     }
@@ -250,21 +277,24 @@ pub fn show(
     }
 
     let mut looks = Page::new();
-    looks.section(&dialog, icons::LIGHT, "Look")?;
+    looks.section(&dialog, icons::LIGHT, "Look", "Light or dark, and the style of the buttons and menus.")?;
     let chosen = THEMES.iter().position(|theme| theme.1 == settings.theme).unwrap_or(0);
     looks.list(&dialog, THEME, "Theme", &THEMES.map(|theme| theme.0), chosen)?;
     let chosen = STYLES.iter().position(|style| style.1 == settings.toolbar_style).unwrap_or(0);
     looks.list(&dialog, STYLE, "Style", &STYLES.map(|style| style.0), chosen)?;
-    looks.section(&dialog, icons::GLOSSY, "Colour")?;
+    let help = "For what is chosen or turned on. Each style keeps its own colour.";
+    looks.section(&dialog, icons::GLOSSY, "Colour", help)?;
     for (index, name) in ACCENTS.iter().enumerate() {
         let area = [LEFT + index as i32 * SAMPLE_WIDTH, looks.top, SAMPLE_WIDTH, SAMPLE_HEIGHT];
         looks.controls.push(dialog.sample(SAMPLE + index as i32, name, area)?);
     }
-    looks.top += SAMPLE_HEIGHT + 8;
-    looks.lines(&dialog, ["For what is chosen or turned on. Each style keeps its own colour."])?;
+
+    let mut toolbar = Page::new();
+    toolbar.section(&dialog, icons::TOOLBAR, "Buttons", "The tools beside the menus and in the row below them.")?;
+    toolbar.checks(&dialog, TOOLBAR, &mut settings)?;
 
     let mut fonts = Page::new();
-    fonts.section(&dialog, icons::TEXT_TOOLS, "Text")?;
+    fonts.section(&dialog, icons::TEXT_TOOLS, "Text", "A font and its size in points for each part.")?;
     let mut sizes = [const { Vec::new() }; 3];
     let choices = defaults.map(|default| {
         let with = |first: String| std::iter::once(first).chain(families.iter().cloned()).collect();
@@ -294,7 +324,8 @@ pub fn show(
     let first_chosen = || settings.script_fonts.first().and_then(|(key, _)| scripts::find(key));
     let script = script.or_else(first_chosen).unwrap_or(0);
     let names = SCRIPTS.each_ref().map(|script| format!("{}   {}", script.name, script.sample));
-    fonts.section(&dialog, icons::LANGUAGE, "Other languages")?;
+    let help = "For letters that these fonts don't have. Click a row to change its font.";
+    fonts.section(&dialog, icons::LANGUAGE, "Other languages", help)?;
     let (top, half) = (fonts.top, (INNER - 8) / 2);
     fonts.controls.push(dialog.list(SCRIPT, &names, script, LEFT, top, half)?);
     fonts.controls.push(dialog.button(SCRIPT_FONT, "", LEFT + half + 8, top, half)?);
@@ -307,23 +338,23 @@ pub fn show(
     let widths = INDENTS.map(|width| format!("{width} space{}", if width == 1 { "" } else { "s" }));
     let mut widths: Vec<_> = widths.collect();
     let chosen = (settings.indent - INDENTS.start()) as usize;
-    editor.section(&dialog, icons::INDENT, "Lines")?;
+    let help = "How far Tab moves the text, and how lines end in new files.";
+    editor.section(&dialog, icons::INDENT, "Lines", help)?;
     editor.list(&dialog, INDENT, "Indent", &widths, chosen)?;
     let endings = ["Windows (CRLF)", "Linux and macOS (LF)"];
     editor.list(&dialog, NEW_EOL, "New file line endings", &endings, (settings.new_eol == Eol::Lf) as usize)?;
-    editor.section(&dialog, icons::KEYBOARD, "While writing")?;
+    editor.section(&dialog, icons::KEYBOARD, "While writing", "What Stryk does for you as you type and copy.")?;
     editor.checks(&dialog, EDITOR, &mut settings)?;
 
     let mut markdown = Page::new();
     let ListStyle { bullet, number } = settings.lists;
     let place = |choices: &[(&str, char)], mark| choices.iter().position(|choice| choice.1 == mark).unwrap_or(0);
-    markdown.section(&dialog, icons::BULLETS, "New lists")?;
-    markdown.list(&dialog, BULLET, "Bulleted", &BULLETS.map(|choice| choice.0), place(&BULLETS, bullet))?;
-    markdown.list(&dialog, NUMBER, "Numbered", &NUMBERS.map(|choice| choice.0), place(&NUMBERS, number))?;
-    markdown.section(&dialog, icons::GLOSSY, "Extras")?;
-    markdown.checks(&dialog, MARKDOWN, &mut settings)?;
-
-    let mut code = Page::new();
+    markdown.section(&dialog, icons::BULLETS, "New lists", "The marks that the toolbar and the menus write.")?;
+    let (bullets, numbers) = (BULLETS.map(|choice| choice.0), NUMBERS.map(|choice| choice.0));
+    let bulleted = (BULLET, "Bulleted", &bullets[..], place(&BULLETS, bullet));
+    markdown.two_lists(&dialog, [bulleted, (NUMBER, "Numbered", &numbers, place(&NUMBERS, number))])?;
+    markdown.section(&dialog, icons::GLOSSY, "Extras", "More than plain markdown has, for the preview.")?;
+    markdown.two_checks(&dialog, MARKDOWN, &mut settings)?;
     widths.insert(0, "Same as the editor".into());
     let mut names = vec!["None"];
     let mut languages = vec![String::new()];
@@ -338,20 +369,18 @@ pub fn show(
         languages.push(language.clone());
         languages.len() - 1
     });
-    code.section(&dialog, icons::EDITOR, "Writing code")?;
-    code.list(&dialog, CODE_INDENT, "Indent", &widths, settings.code_indent as usize)?;
-    code.list(&dialog, LANGUAGE, "New code blocks", &names, chosen)?;
-    code.section(&dialog, icons::PREVIEW, "In the preview")?;
-    code.checks(&dialog, CODE, &mut settings)?;
-
-    let mut toolbar = Page::new();
-    toolbar.section(&dialog, icons::TOOLBAR, "Buttons")?;
-    toolbar.checks(&dialog, TOOLBAR, &mut settings)?;
+    let help = "For writing code in markdown, and for how the preview shows it.";
+    markdown.section(&dialog, icons::CODE_BLOCK, "Code blocks", help)?;
+    let widths: Vec<_> = widths.iter().map(String::as_str).collect();
+    let indent = (CODE_INDENT, "Indent", &widths[..], settings.code_indent as usize);
+    markdown.two_lists(&dialog, [indent, (LANGUAGE, "Language", &names, chosen)])?;
+    markdown.two_checks(&dialog, CODE, &mut settings)?;
 
     let mut map = Page::new();
     let (map_widths, chosen) = including(&MAP_WIDTHS, settings.minimap_width);
     let widths: Vec<_> = map_widths.iter().map(|width| format!("{width} pixels")).collect();
-    map.section(&dialog, icons::MINIMAP, "Minimap")?;
+    let help = "For code and plain text, and for markdown while the preview is hidden.";
+    map.section(&dialog, icons::MINIMAP, "Minimap", help)?;
     map.checks(&dialog, MAP..MAP + 2, &mut settings)?;
     map.top += 4;
     map.list(&dialog, MAP_WIDTH, "Width", &widths, chosen)?;
@@ -360,25 +389,21 @@ pub fn show(
     map.list(&dialog, MAP_COLOUR, "Colour", &MAP_COLOURS, chosen)?;
     let place = MapBackground::ALL.iter().position(|(_, back)| *back == settings.minimap_background).unwrap_or(0);
     map.list(&dialog, MAP_BACKGROUND, "Background", &MAP_BACKGROUNDS, place)?;
-    map.lines(&dialog, ["It is there for code and plain text, and for markdown", "while the preview is hidden."])?;
 
     let (mut files, mut openers) = (Page::new(), Vec::new());
-    files.section(&dialog, icons::HISTORY, "When Stryk starts")?;
+    files.section(&dialog, icons::HISTORY, "When Stryk starts", "The tabs you had open when you closed it.")?;
     files.checks(&dialog, REOPEN..REOPEN + 1, &mut settings)?;
-    files.section(&dialog, icons::WINDOW, "Programs that open your files")?;
+    let help = "What Windows uses when you double click a file.";
+    files.section(&dialog, icons::WINDOW, "Programs that open your files", help)?;
     for ending in default_app::ENDINGS {
         let top = files.row(&dialog, &format!("{ending} files"))?;
         openers.push(dialog.label("", LEFT + NAME, top, INNER - NAME)?);
         files.top = top + CHECK_ROW;
     }
     files.controls.extend(&openers);
-    files.section(&dialog, icons::SETTINGS, "Open them with Stryk")?;
-    let lines = [
-        "Only you can change this, in the settings of Windows.",
-        "Pick Stryk there for each kind of file.",
-    ];
-    files.lines(&dialog, lines)?;
-    files.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, files.top + 8, 220)?);
+    let help = "Windows lets only you change this. Pick Stryk there for each kind of file.";
+    files.section(&dialog, icons::SETTINGS, "Open them with Stryk", help)?;
+    files.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, files.top, 220)?);
     dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, HEIGHT - 12 - FIELD, 96)?;
 
     let window = SettingsWindow {
@@ -393,7 +418,7 @@ pub fn show(
         page: Cell::new(0),
         languages,
         openers,
-        pages: [looks, fonts, editor, markdown, code, toolbar, map, files],
+        pages: [looks, toolbar, fonts, editor, markdown, map, files],
     };
     window.show_page(&dialog, 0);
     window.show_openers();
