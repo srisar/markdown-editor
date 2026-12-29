@@ -31,7 +31,7 @@ One thread goes through the folder in the order of the explorer, and gives 256 f
 What they find is sent to the window in that order, at most every 80 ms, so the list only grows at its end. A new
 letter ends the search before it. The old lines stay until there are new ones, or for 0.4 seconds, so nothing flickers.
 
-It leaves out what the explorer hides, files with a zero in their first 8 KB, those over 20 MB, and those that would
-have to be downloaded first. It ends after 10,000 matches and says so.
+It leaves out what the explorer hides, files with a zero in their first 8 KB, those over 20 MB, links to other
+places, and those that would have to be downloaded first. It ends after 10,000 matches and says so.
 
 In a folder with 6000 files and 108 MB, the whole list was there about 0.1 seconds after the pause in typing.

@@ -645,7 +645,7 @@ impl App {
                         format!("{}, {} {matches}, {state}", self.shown_name(&file.path).0, file.count)
                     }
                 };
-                return Some(row_list::give_text(message, lparam, &text));
+                return Some(search.list.give_text(message, wparam, lparam, &text));
             }
             WM_ERASEBKGND => return Some(search.list.erase(wparam, self.theme.get().bar)),
             WM_SETFOCUS | WM_KILLFOCUS => search.list.redraw(),

@@ -20,6 +20,7 @@ pub struct RowList {
     hot: Cell<Option<usize>>,
     /// The part of a turn of the wheel that wasn't enough to scroll yet.
     wheel: Cell<i32>,
+    told: Told,
 }
 
 impl RowList {
@@ -43,6 +44,7 @@ impl RowList {
                 count: Cell::default(),
                 hot: Cell::default(),
                 wheel: Cell::default(),
+                told: Told::default(),
             })
         }
     }
@@ -73,6 +75,11 @@ impl RowList {
             // The rows paint themselves, but what is below them is only painted when it is erased.
             let _ = InvalidateRect(Some(self.hwnd), None, true);
         }
+    }
+
+    /// Answers `LB_GETTEXT` and `LB_GETTEXTLEN` with the text of a row, for screen readers.
+    pub fn give_text(&self, message: u32, row: WPARAM, lparam: LPARAM, text: &str) -> LRESULT {
+        self.told.answer(message, row.0, lparam, text)
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -181,16 +188,56 @@ impl RowList {
     }
 }
 
-/// Answers `LB_GETTEXT` and `LB_GETTEXTLEN` with the text of a row.
-pub fn give_text(message: u32, lparam: LPARAM, text: &str) -> LRESULT {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    if message == LB_GETTEXT {
-        // Whoever asks has made room for as many letters as the other message says, and a zero.
+/// The row and the length that somebody was told last, and has made room for.
+#[derive(Default)]
+struct Told(Cell<Option<(usize, usize)>>);
+
+impl Told {
+    /// Answers `LB_GETTEXT` and `LB_GETTEXTLEN`.
+    fn answer(&self, message: u32, row: usize, lparam: LPARAM, text: &str) -> LRESULT {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let told = self.0.take().filter(|(other, _)| *other == row).map(|(_, len)| len);
+        if message == LB_GETTEXTLEN {
+            // If two ask at the same time, neither gets more than it has room for.
+            let len = told.map_or(units.len(), |told| told.min(units.len()));
+            self.0.set(Some((row, len)));
+            return LRESULT(len as isize);
+        }
+        // The row can have another text by now. Without knowing how much room there is, nothing can be written.
+        let Some(len) = told.map(|told| told.min(units.len())) else { return LRESULT(LB_ERR as isize) };
         let room = lparam.0 as *mut u16;
         unsafe {
-            room.copy_from_nonoverlapping(units.as_ptr(), units.len());
-            room.add(units.len()).write(0);
+            room.copy_from_nonoverlapping(units.as_ptr(), len);
+            room.add(len).write(0);
         }
+        LRESULT(len as isize)
     }
-    LRESULT(units.len() as isize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_never_needs_more_room_than_was_told() {
+        let told = Told::default();
+        let mut room = [7u16; 12];
+        let place = LPARAM(room.as_mut_ptr() as isize);
+        // Nobody asked how long it is, or it was another row.
+        assert_eq!(told.answer(LB_GETTEXT, 1, place, "city").0, LB_ERR as isize);
+        assert_eq!(told.answer(LB_GETTEXTLEN, 1, LPARAM(0), "city").0, 4);
+        assert_eq!(told.answer(LB_GETTEXT, 2, place, "city").0, LB_ERR as isize);
+        assert_eq!(room, [7; 12]);
+        // It became longer in between, or shorter.
+        told.answer(LB_GETTEXTLEN, 1, LPARAM(0), "city");
+        assert_eq!(told.answer(LB_GETTEXT, 1, place, "cities of the world").0, 4);
+        assert_eq!((String::from_utf16_lossy(&room[..4]), &room[4..6]), ("citi".into(), &[0, 7][..]));
+        told.answer(LB_GETTEXTLEN, 1, LPARAM(0), "city");
+        assert_eq!(told.answer(LB_GETTEXT, 1, place, "a").0, 1);
+        assert_eq!(room[..2], [97, 0]);
+        // Two ask at the same time.
+        told.answer(LB_GETTEXTLEN, 1, LPARAM(0), "city");
+        assert_eq!(told.answer(LB_GETTEXTLEN, 1, LPARAM(0), "cities").0, 4);
+        assert_eq!(told.answer(LB_GETTEXT, 1, place, "cities").0, 4);
+    }
 }

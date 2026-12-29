@@ -783,7 +783,7 @@ impl App {
                 let Some(row) = rows.get(wparam.0) else { return Some(LRESULT(LB_ERR as isize)) };
                 let folder = if panel.finder.is_open() { self.folder_in_tree(&row.path) } else { None };
                 let text = folder.map_or_else(|| spoken(row), |folder| format!("{}, in {folder}", row.name()));
-                return Some(row_list::give_text(message, lparam, &text));
+                return Some(panel.list.give_text(message, wparam, lparam, &text));
             }
             WM_ERASEBKGND => return Some(panel.list.erase(wparam, back(&self.menu_look()))),
             WM_SETFOCUS | WM_KILLFOCUS => {

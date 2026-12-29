@@ -203,7 +203,7 @@ files that have it, also of text that isn't saved yet. If a word is selected, it
 
 A click on a line goes there, and a click on a file hides or shows its lines. Drag the upper edge of the panel to change
 its height. Files that the explorer doesn't show, files that aren't text, and those over 20 MB are left out. So are
-files of OneDrive that aren't on this computer yet. It stops after about 10,000 matches.
+links to other places, and files of OneDrive that aren't on this computer yet. It stops after about 10,000 matches.
 
 ## The row with tools
 

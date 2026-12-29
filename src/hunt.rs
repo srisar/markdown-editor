@@ -179,10 +179,12 @@ fn each_file(root: &Path, shows_hidden: bool, stop: &AtomicBool, mut use_file: i
             Next::Folder(path) => path,
         };
         let mut entries = list(&folder).unwrap_or_default();
-        // Links to folders can lead in circles. To read a file that is only online would download it.
+        // Links to folders can lead in circles. One to a file can lead to another computer, which would get the name
+        // of the user and a proof of the password, only because a folder from somebody else has it.
+        // To read a file that is only online would download it.
         entries.retain(|listed| {
             (shows_hidden || !listed.entry.is_hidden)
-                && !(listed.entry.is_folder && listed.is_link)
+                && !listed.is_link
                 && (listed.entry.is_folder || !listed.is_online)
         });
         entries.sort_by_cached_key(|listed| (!listed.entry.is_folder, order(&listed.entry.name)));
@@ -268,6 +270,18 @@ mod tests {
         let unsaved = |name: &str, text: &str| (dir.join(name).to_string_lossy().to_lowercase(), text.into());
         let unsaved = HashMap::from([unsaved("a.txt", "town"), unsaved("b.txt", "city city")]);
         assert_eq!(found(&Job { unsaved, ..job(&dir, "city") }, LIMIT).0, named(&[("b.txt", 2)]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn links_are_not_followed() {
+        let dir = folder("hunt-links", &[("in/a.txt", b"city"), ("out/b.txt", b"city")]);
+        // Windows only lets some users make links.
+        if std::os::windows::fs::symlink_file(dir.join("out/b.txt"), dir.join("in/link.txt")).is_ok() {
+            assert_eq!(found(&job(&dir.join("in"), "city"), LIMIT).0, named(&[("a.txt", 1)]));
+        } else {
+            println!("no links here");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

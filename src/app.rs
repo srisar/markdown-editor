@@ -67,7 +67,7 @@ use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
 use crate::sci::*;
-use crate::row_list::{self, RowList};
+use crate::row_list::RowList;
 use crate::script_fonts::{self, ScriptFonts};
 use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED, WM_MARK_PRESSED};
 use crate::settings_window;
