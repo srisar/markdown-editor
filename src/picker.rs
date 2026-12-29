@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::canvas::{Canvas, Round};
+use crate::canvas::Canvas;
 use crate::gloss::{Behind, EDGE, Gloss};
 use crate::icons;
 use crate::menu::{self, Look, round};
@@ -28,12 +28,11 @@ use crate::viewer::colour;
 
 /// Sizes at 96 dots per inch.
 const WIDTH: i32 = 320;
-const SEARCH: i32 = 38;
+const SEARCH: i32 = 44;
 const ROW: i32 = 32;
 const ROWS: i32 = 11;
 const PAD: i32 = 12;
-/// The part with the search box in the glossy look, and the space around the box.
-const GLOSSY_SEARCH: i32 = 44;
+/// The space around the search box.
 const AROUND: i32 = 7;
 /// The thin bar for scrolling: the room for it, how wide it is, and its least height.
 const LEAST: i32 = 24;
@@ -197,17 +196,48 @@ fn header(look: &Look, names: &List) -> i32 {
     if !names.can_search {
         return 1;
     }
-    look.scale(if look.glossy.get() { GLOSSY_SEARCH } else { SEARCH })
+    look.scale(SEARCH)
 }
 
 /// Where the icon for searching starts.
 fn icon_left(look: &Look) -> i32 {
-    look.scale(if look.glossy.get() { AROUND + 8 } else { PAD })
+    look.scale(AROUND + 8)
 }
 
 /// The room above and below the names.
 fn edge(look: &Look) -> i32 {
     look.scale(EDGE)
+}
+
+/// Writes what an empty search box is for. Windows would do it in a grey that is hard to read on a dark background.
+pub fn paint_cue(edit: HWND, cue: &str, look: &Look) {
+    unsafe {
+        if GetWindowTextLengthW(edit) > 0 {
+            return;
+        }
+        let mut units: Vec<u16> = cue.encode_utf16().collect();
+        let mut area = RECT::default();
+        // Where typed text goes.
+        SendMessageW(edit, EM_GETRECT, None, Some(LPARAM(&raw mut area as isize)));
+        let _ = HideCaret(Some(edit));
+        let dc = GetDC(Some(edit));
+        let before = SelectObject(dc, look.text.into());
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(bgr(look.theme().muted) as u32));
+        DrawTextW(dc, &mut units, &mut area, DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, before);
+        ReleaseDC(Some(edit), dc);
+        let _ = ShowCaret(Some(edit));
+    }
+}
+
+/// Tells screen readers what a control without a label is for.
+pub fn name_window(window: HWND, name: &str) -> Result<()> {
+    unsafe {
+        let names: IAccPropServices = CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER)?;
+        let itself = CHILDID_SELF;
+        names.SetHwndPropStr(window, OBJID_CLIENT.0 as u32, itself, PROPID_ACC_NAME, &HSTRING::from(name))
+    }
 }
 
 /// The colour behind the names.
@@ -299,35 +329,8 @@ impl Picker<'_> {
     }
 
     /// Tells screen readers what the search box is for.
-    unsafe fn name_search(&self) -> Result<()> {
-        unsafe {
-            let names: IAccPropServices = CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER)?;
-            let itself = CHILDID_SELF;
-            names.SetHwndPropStr(self.edit, OBJID_CLIENT.0 as u32, itself, PROPID_ACC_NAME, &HSTRING::from(self.cue()))
-        }
-    }
-
-    /// Writes what the empty search box is for. Windows would do it in a grey that is hard to read on a dark
-    /// background.
-    unsafe fn paint_cue(&self) {
-        unsafe {
-            if GetWindowTextLengthW(self.edit) > 0 {
-                return;
-            }
-            let mut units: Vec<u16> = self.cue().encode_utf16().collect();
-            let mut area = RECT::default();
-            // Where typed text goes.
-            self.ask(self.edit, EM_GETRECT, 0, &raw mut area as isize);
-            let _ = HideCaret(Some(self.edit));
-            let dc = GetDC(Some(self.edit));
-            let before = SelectObject(dc, self.look.text.into());
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(bgr(self.look.theme().muted) as u32));
-            DrawTextW(dc, &mut units, &mut area, DT_SINGLELINE | DT_NOPREFIX);
-            SelectObject(dc, before);
-            ReleaseDC(Some(self.edit), dc);
-            let _ = ShowCaret(Some(self.edit));
-        }
+    fn name_search(&self) -> Result<()> {
+        name_window(self.edit, &self.cue())
     }
 
     /// What is in the search box.
@@ -427,19 +430,7 @@ impl Picker<'_> {
     }
 
     fn turn_wheel(&self, wparam: WPARAM) {
-        // How many rows go with a step of the wheel is a setting of Windows. All bits mean a whole page.
-        let mut rows = 3u32;
-        unsafe {
-            let _ = SystemParametersInfoW(
-                SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut rows).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            );
-        }
-        let rows = rows.min(self.rows as u32) as i32;
-        let turned = self.wheel.get() + (wparam.0 >> 16) as i16 as i32 * rows;
-        let step = WHEEL_DELTA as i32;
-        self.wheel.set(turned % step);
-        let first = self.scroll().first as i32 - turned / step;
-        self.scroll_to(first.max(0) as usize);
+        self.scroll_to(scroll_bar::turned(self.scroll(), &self.wheel, wparam));
     }
 
     /// Takes the thin bar at the mouse. Elsewhere, it comes to the mouse first.
@@ -535,20 +526,14 @@ impl Picker<'_> {
         };
         if !self.names.can_search {
             // The names start at the border.
-        } else if look.glossy.get() {
+        } else {
             let gloss = look.gloss();
-            canvas.fill(top, &[gloss.shades[0], surface(look)]);
+            canvas.fill(top, &[gloss.shades[0], if look.glossy.get() { surface(look) } else { gloss.shades[1] }]);
             canvas.fill(RECT { top: header - 2 * pixel, bottom: header - pixel, ..client }, &gloss.line[..1]);
             canvas.fill(RECT { top: header - pixel, ..top }, &gloss.line[1..]);
-            // The box is let into the surface, so it has a bright line below.
-            let (side, round) = (look.scale(AROUND), Round::all(look.scale(6)));
+            let side = look.scale(AROUND);
             let area = RECT { left: side, top: side, right: client.right - side, bottom: header - side - pixel };
-            let below = RECT { top: area.top + pixel, bottom: area.bottom + pixel, ..area };
-            canvas.shape(below, round, &[gloss.shine], 256);
-            canvas.framed(area, round, pixel, gloss.accent, &[theme.editor]);
-        } else {
-            canvas.fill(top, &[theme.editor]);
-            canvas.fill(RECT { top: header - 1, ..top }, &[theme.border]);
+            look.draw_box(&mut canvas, area, Some(gloss.accent));
         }
         for edge in [
             RECT { bottom: 1, ..client },
@@ -842,7 +827,7 @@ extern "system" fn edit_procedure(
             WM_KEYDOWN if picker.key(VIRTUAL_KEY(wparam.0 as u16)) => LRESULT(0),
             WM_PAINT => {
                 let result = DefSubclassProc(edit, message, wparam, lparam);
-                picker.paint_cue();
+                paint_cue(edit, &picker.cue(), picker.look);
                 result
             }
             // Without this, Windows beeps for keys the box can't use.

@@ -44,6 +44,8 @@ pub fn hide_windows_bars(window: HWND) {
         match message {
             // All of the window is for its content, and nothing is painted around that.
             WM_NCCALCSIZE | WM_NCPAINT => LRESULT(0),
+            // Windows would still give the mouse to its bars where they would be.
+            WM_NCHITTEST => LRESULT(HTCLIENT as isize),
             _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
         }
     }
@@ -52,6 +54,22 @@ pub fn hide_windows_bars(window: HWND) {
         let same = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         let _ = SetWindowPos(window, None, 0, 0, 0, 0, same | SWP_FRAMECHANGED);
     }
+}
+
+/// The first row of a list after a turn of the wheel. `rest` keeps what wasn't enough for a row yet.
+pub fn turned(scroll: Scroll, rest: &Cell<i32>, wparam: WPARAM) -> usize {
+    // How many rows go with a step of the wheel is a setting of Windows. All bits mean a whole page.
+    let mut rows = 3u32;
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut rows).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    let turned = rest.get() + (wparam.0 >> 16) as i16 as i32 * rows.min(scroll.page as u32) as i32;
+    rest.set(turned % WHEEL_DELTA as i32);
+    // Windows doesn't scroll a list at all when it is asked for a row that it doesn't have.
+    let most = scroll.lines.saturating_sub(scroll.page) as i64;
+    (scroll.first as i64 - (turned / WHEEL_DELTA as i32) as i64).clamp(0, most) as usize
 }
 
 /// What Windows knows about a bar that isn't drawn.
@@ -276,5 +294,43 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
         LRESULT(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_of_the_wheel_stays_in_the_list() {
+        let turn = |lines, first, rest: &Cell<i32>, by: i16| {
+            turned(Scroll { lines, first, page: 4, rows: 0 }, rest, WPARAM((by as u16 as usize) << 16))
+        };
+        let rest = Cell::new(0);
+        // How far one step goes is a setting of Windows.
+        assert_eq!(turn(10, 0, &rest, i16::MIN), 6);
+        assert_eq!(turn(10, 6, &Cell::new(0), i16::MAX), 0);
+        assert_eq!(turn(3, 0, &Cell::new(0), -120), 0);
+        assert_eq!(turn(0, 0, &Cell::new(0), -120), 0);
+    }
+
+    #[test]
+    fn the_mouse_reaches_all_of_a_window_without_the_bars_of_windows() {
+        unsafe {
+            // An empty list has no bars, unless it is told to keep them.
+            let style = WS_POPUP | WS_VSCROLL | WS_HSCROLL | WINDOW_STYLE(LBS_DISABLENOSCROLL as u32);
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("LISTBOX"), w!(""), style, 0, 0, 200, 200, None, None, None, None,
+            )
+            .unwrap();
+            let hit = SendMessageW(window, WM_NCHITTEST, None, Some(LPARAM(100 << 16 | 195)));
+            assert_eq!(hit.0, HTVSCROLL as isize, "there is a bar to hide");
+            hide_windows_bars(window);
+            for (x, y) in [(5, 5), (190, 5), (199, 100), (100, 195), (199, 199)] {
+                let hit = SendMessageW(window, WM_NCHITTEST, None, Some(LPARAM(y << 16 | x)));
+                assert_eq!(hit.0, HTCLIENT as isize, "{x}, {y}");
+            }
+            let _ = DestroyWindow(window);
+        }
     }
 }

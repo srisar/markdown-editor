@@ -18,7 +18,7 @@ impl App {
     }
 
     pub(super) fn add_folding(&self, menu: &mut Menu) -> Result<()> {
-        let enabled = self.code().is_some_and(Language::folds);
+        let enabled = self.code().is_some_and(Language::folds) && !self.is_blank();
         let mut folding = Menu::new()?;
         folding.item(cmd::FOLD, "Fold this block\tCtrl+Shift+[", enabled, false);
         folding.item(cmd::UNFOLD, "Unfold this block\tCtrl+Shift+]", enabled, false);

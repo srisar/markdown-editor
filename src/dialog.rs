@@ -1,5 +1,6 @@
 //! Dialog windows in the program's own font and colours, and the controls inside them.
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 use mdcore::minimap::Scroll;
 use mdcore::settings::Accent;
@@ -81,6 +82,14 @@ pub struct Dialog {
     is_open: Cell<bool>,
     /// Each has its place, with room for the bar that scrolls it.
     tables: RefCell<Vec<(HWND, RECT, ScrollBar)>>,
+    /// The part of a turn of the wheel that wasn't enough to scroll a table yet.
+    wheel: Cell<i32>,
+    /// Where the mouse was last seen in a table.
+    mouse: Cell<Option<(HWND, LPARAM)>>,
+    /// The row of a table with the mouse on the part that takes it out.
+    removing: Cell<Option<(HWND, usize)>>,
+    /// When a row was last taken out by a click.
+    removed: Cell<Option<Instant>>,
     /// Text fields, with the frames drawn around them.
     fields: RefCell<Vec<(HWND, RECT)>>,
     /// The control that had the keyboard when another window was last active.
@@ -129,6 +138,10 @@ impl Dialog {
                 searched: RefCell::default(),
                 is_open: Cell::new(false),
                 tables: RefCell::default(),
+                wheel: Cell::default(),
+                mouse: Cell::default(),
+                removing: Cell::default(),
+                removed: Cell::default(),
                 bold: bold(look.text),
                 look,
                 owner,
@@ -172,6 +185,53 @@ impl Dialog {
             bar.follow(scroll);
         }
         scroll
+    }
+
+    /// Scrolls the table on the page that is shown, if it has one.
+    fn turn_wheel(&self, wparam: WPARAM) {
+        let tables = self.tables.borrow();
+        let shown = tables.iter().find(|(table, ..)| unsafe { IsWindowVisible(*table) }.as_bool());
+        let Some(table) = shown.map(|(table, ..)| *table) else { return };
+        drop(tables);
+        self.scroll_table(table, scroll_bar::turned(self.follow_table(table), &self.wheel, wparam));
+    }
+
+    /// The row of a table at a place, if a click there takes it out.
+    fn row_to_remove(&self, table: HWND, at: LPARAM) -> Option<usize> {
+        let mut area = RECT::default();
+        let row = unsafe {
+            let _ = GetClientRect(table, &mut area);
+            SendMessageW(table, LB_ITEMFROMPOINT, None, Some(at)).0 as usize
+        };
+        let x = (at.0 & 0xFFFF) as i16 as i32;
+        // The upper half says whether the mouse is outside of the rows.
+        (row >> 16 == 0 && x >= area.right - self.look.scale(REMOVE_WIDTH)).then_some(row)
+    }
+
+    fn scroll_table(&self, table: HWND, first: usize) {
+        unsafe { SendMessageW(table, LB_SETTOPINDEX, Some(WPARAM(first)), None) };
+        self.follow_mouse();
+    }
+
+    /// Lights the cross with the mouse on it. The rows can also move while the mouse rests.
+    fn follow_mouse(&self) {
+        let row = self.mouse.get().and_then(|(table, at)| Some((table, self.row_to_remove(table, at)?)));
+        let before = self.removing.replace(row);
+        if before == row {
+            return;
+        }
+        for (table, row) in [before, row].into_iter().flatten() {
+            let mut area = RECT::default();
+            unsafe {
+                SendMessageW(table, LB_GETITEMRECT, Some(WPARAM(row)), Some(LPARAM(&raw mut area as isize)));
+                let _ = InvalidateRect(Some(table), Some(&area), false);
+            }
+        }
+    }
+
+    /// Whether the mouse is on the part of this row that takes it out.
+    pub fn is_removing(&self, table: HWND, row: usize) -> bool {
+        self.removing.get() == Some((table, row))
     }
 
     /// Gives a table a bar beside its rows if there are too many of them.
@@ -281,18 +341,22 @@ impl Dialog {
         let ask = |message, wparam: usize, lparam: isize| unsafe {
             SendMessageW(table, message, Some(WPARAM(wparam)), Some(LPARAM(lparam)))
         };
+        let first = ask(LB_GETTOPINDEX, 0, 0).0.max(0) as usize;
         ask(WM_SETREDRAW, 0, 0);
         ask(LB_RESETCONTENT, 0, 0);
         for row in rows {
             // What is drawn is up to the content; this is for screen readers.
             ask(LB_ADDSTRING, 0, HSTRING::from(row).as_ptr() as isize);
         }
+        // Choosing one brings it into sight.
+        ask(LB_SETTOPINDEX, first, 0);
         ask(LB_SETCURSEL, chosen.unwrap_or(usize::MAX), 0);
         ask(WM_SETREDRAW, 1, 0);
         self.arrange_table(table, unsafe { GetWindowLongPtrW(table, GWL_STYLE) } as u32 & WS_VISIBLE.0 != 0);
         unsafe {
             let _ = InvalidateRect(Some(table), None, false);
         }
+        self.follow_mouse();
     }
 
     pub fn chosen_row(&self, id: i32) -> Option<usize> {
@@ -475,8 +539,7 @@ impl Dialog {
             content.paint(self, dc);
             let focus = GetFocus();
             for (edit, frame) in &*self.fields.borrow() {
-                let border = if focus == *edit { self.look.accent() } else { theme.border };
-                self.look.frame(dc, *frame, theme.editor, border);
+                self.look.show_box(dc, *frame, theme.editor, focus == *edit);
             }
             let _ = EndPaint(self.window, &paint);
         }
@@ -608,17 +671,14 @@ impl Dialog {
 
     fn draw_field(&self, dc: HDC, mut area: RECT, control: HWND, focus: bool) {
         let theme = self.look.theme();
-        if self.look.glossy.get() {
-            let gloss = self.look.gloss();
-            let mut canvas = Canvas::new(area.right, area.bottom);
-            canvas.fill(area, &[theme.editor]);
-            let (round, line) = (Round::all(self.look.scale(6)), self.look.scale(1).max(1));
-            canvas.framed(area, round, line, if focus { gloss.accent } else { gloss.border }, &gloss.raised);
-            canvas.show(dc);
-        } else {
-            self.fill(dc, area, theme.editor);
-            self.look.frame(dc, area, theme.editor, if focus { self.look.accent() } else { theme.border });
-        }
+        let gloss = self.look.gloss();
+        let mut canvas = Canvas::new(area.right, area.bottom);
+        canvas.fill(area, &[theme.editor]);
+        let frame = if focus { gloss.accent } else { gloss::field_border(theme) };
+        // There is no room for light around it.
+        let field = gloss::Field { frame, has_glow: false, fill: &gloss.raised, shadow: 0 };
+        gloss.draw_field(&mut canvas, area, field, theme, self.look.dpi);
+        canvas.show(dc);
         area.left += self.look.scale(9);
         area.right -= self.look.scale(9);
         self.write(dc, icons::DOWN, area, self.look.small_icons, theme.muted, DT_RIGHT);
@@ -714,7 +774,8 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 let field = dialog.fields.borrow().iter().find(|(edit, _)| edit.0 as isize == lparam.0).copied();
                 match field {
                     Some((_, frame)) if code == EN_SETFOCUS || code == EN_KILLFOCUS => {
-                        let _ = InvalidateRect(Some(window), Some(&frame), false);
+                        let all = inside(frame, -dialog.look.scale(gloss::GLOW));
+                        let _ = InvalidateRect(Some(window), Some(&all), false);
                     }
                     _ => content.command(dialog, id, code),
                 }
@@ -725,6 +786,8 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 let id = if is_button { GetDlgCtrlID(focus) } else { content.default_button() };
                 return LRESULT(((DC_HASDEFID << 16) | id as u32) as isize);
             }
+            // Controls that don't use it pass it on. A page only has one thing that can be scrolled.
+            WM_MOUSEWHEEL => dialog.turn_wheel(wparam),
             WM_CLOSE => dialog.close(),
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => {
                 let focus = GetFocus();
@@ -775,19 +838,37 @@ extern "system" fn table_procedure(
         };
         match message {
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-                let mut area = RECT::default();
-                let _ = GetClientRect(table, &mut area);
-                let at = SendMessageW(table, LB_ITEMFROMPOINT, None, Some(lparam)).0;
-                let x = (lparam.0 & 0xFFFF) as i16 as i32;
-                // The upper half says whether the mouse is below the last row.
-                if at >> 16 == 0 && x >= area.right - dialog.look.scale(REMOVE_WIDTH) {
-                    // The second click of two is meant for the row that is gone.
-                    if message == WM_LBUTTONDOWN {
-                        SendMessageW(table, LB_SETCURSEL, Some(WPARAM(at as usize)), None);
+                if let Some(row) = dialog.row_to_remove(table, lparam) {
+                    // The second click of a double click is meant for the row that is gone. Windows also calls it one
+                    // when somebody takes out one row after the other.
+                    let limit = GetDoubleClickTime() as u128 / 2;
+                    let is_second = dialog.removed.get().is_some_and(|before| before.elapsed().as_millis() < limit);
+                    if message == WM_LBUTTONDOWN || !is_second {
+                        SendMessageW(table, LB_SETCURSEL, Some(WPARAM(row)), None);
                         remove();
+                        dialog.removed.set(Some(Instant::now()));
                     }
                     return LRESULT(0);
                 }
+            }
+            WM_MOUSEMOVE => {
+                dialog.mouse.set(Some((table, lparam)));
+                dialog.follow_mouse();
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: table,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut track);
+            }
+            WM_MOUSELEAVE => {
+                dialog.mouse.set(None);
+                dialog.follow_mouse();
+            }
+            WM_MOUSEWHEEL => {
+                dialog.turn_wheel(wparam);
+                return LRESULT(0);
             }
             WM_KEYDOWN if wparam.0 == VK_DELETE.0 as usize => {
                 remove();
@@ -809,7 +890,7 @@ extern "system" fn table_procedure(
             }
             WM_SHOWWINDOW => dialog.arrange_table(table, wparam.0 != 0),
             WM_BAR_MOVED => {
-                SendMessageW(table, LB_SETTOPINDEX, Some(wparam), None);
+                dialog.scroll_table(table, wparam.0);
                 return LRESULT(0);
             }
             _ => {}
@@ -841,6 +922,11 @@ extern "system" fn list_procedure(
                 return LRESULT(0);
             }
             (WM_ERASEBKGND, Some(_)) => return LRESULT(1),
+            // It would choose something else, which nobody expects of a closed list.
+            (WM_MOUSEWHEEL, Some(dialog)) => {
+                dialog.turn_wheel(wparam);
+                return LRESULT(0);
+            }
             (OPEN_LIST, Some(dialog)) => {
                 dialog.open_list(list);
                 return LRESULT(0);

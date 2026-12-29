@@ -55,6 +55,19 @@ pub const TAB_CLOSE_ALL: u16 = 92;
 pub const TAB_COPY_PATH: u16 = 93;
 pub const TAB_FOLDER: u16 = 94;
 pub const NEW_WINDOW: u16 = 95;
+/// For the panel with the files of a folder. Those with `TREE` are about the selected row.
+pub const EXPLORER: u16 = 96;
+pub const OPEN_FOLDER: u16 = 97;
+pub const CLOSE_FOLDER: u16 = 98;
+pub const CLOSE_FOLDERS: u16 = 99;
+pub const TREE_OPEN: u16 = 164;
+pub const EXPLORER_SIDE: u16 = 165;
+pub const EXPLORER_SETTINGS: u16 = 166;
+pub const TREE_NEW_FILE: u16 = 167;
+pub const TREE_NEW_FOLDER: u16 = 168;
+pub const TREE_RENAME: u16 = 169;
+pub const TREE_DELETE: u16 = 198;
+pub const FIND_FILE: u16 = 199;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;
@@ -154,6 +167,14 @@ pub fn formats(command: u16) -> bool {
         || (HEADING..=HEADING + 6).contains(&command)
 }
 
+/// Whether a command does something with a document, and so nothing while none is open.
+pub fn needs_text(command: u16) -> bool {
+    writes(command)
+        || formats(command)
+        || matches!(command, SAVE | SAVE_AS | PRINT | TAB_CLOSE | GO_TO..=DATE | PLAIN..=UNFOLD_ALL)
+        || matches!(command, UNDO..=EOL_LF | REPLACE_ONE..=FIND_CLOSE | FIND_CASE | FIND_WORD | ROW_ABOVE..=CODE_COPY)
+}
+
 /// All shortcuts, or only those that leave the text as it is.
 pub fn accelerators(writing: bool) -> Result<HACCEL> {
     let (c, s, a) = (FCONTROL, FSHIFT, FALT);
@@ -174,6 +195,7 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (c, VK_0, ZOOM_RESET),
         (c, VK_TAB, TAB_NEXT), (c | s, VK_TAB, TAB_PREVIOUS), (c, VK_NEXT, TAB_NEXT), (c, VK_PRIOR, TAB_PREVIOUS),
         (c, VK_W, TAB_CLOSE), (c, VK_F4, TAB_CLOSE),
+        (c | s, VK_B, EXPLORER), (c | s, VK_O, OPEN_FOLDER), (c | s, VK_P, FIND_FILE),
     ];
     for level in 1..=6 {
         table.push((c, VIRTUAL_KEY(VK_0.0 + level), HEADING + level));

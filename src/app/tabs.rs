@@ -1,6 +1,7 @@
 //! Several documents in one window. `App` has the state of the one in use. That of the others waits in their tabs.
 use std::ffi::CString;
 
+use mdcore::explorer::moved;
 use mdcore::tabs;
 
 use super::*;
@@ -36,6 +37,8 @@ struct Away {
     across: isize,
     folded: Vec<usize>,
     preview: Preview,
+    /// The name before, if it got another one meanwhile, and could be of another kind now.
+    name_before: Option<PathBuf>,
     /// What the preview was parsed with, if it is that of the current text.
     parsed: Option<Option<Syntax>>,
     in_preview: bool,
@@ -54,6 +57,9 @@ impl App {
     pub(super) fn open_file(&self, path: &Path) {
         // A slash at the end would make a folder look like a file that doesn't exist yet.
         let path = &path.components().collect::<PathBuf>();
+        if path.is_dir() {
+            return self.open_folder(path);
+        }
         let is_shown = match self.tab_of(path) {
             Some(tab) if self.go_to_tab(tab) => true,
             // It can't be read.
@@ -225,6 +231,7 @@ impl App {
             across: self.sci.send(SCI_GETXOFFSET, 0, 0),
             folded: self.sci.folded(),
             preview: self.viewer.put_away(),
+            name_before: None,
             parsed: is_parsed.then(|| self.syntax()),
             in_preview,
         };
@@ -282,6 +289,10 @@ impl App {
         if away.in_preview {
             self.go_to_selection();
         }
+        if away.name_before.is_some() {
+            let path = self.path.borrow().clone().unwrap_or_default();
+            self.follow_name(away.name_before.as_deref(), &path);
+        }
         if self.find.focused().is_none() {
             self.focus_document();
         }
@@ -291,7 +302,75 @@ impl App {
         }
     }
 
+    /// A file, or the folder of some, has another name now. The tabs keep all they have.
+    pub(super) fn rename_tabs(&self, from: &Path, to: &Path) {
+        for path in &mut self.settings.borrow_mut().recent {
+            if let Some(now) = moved(Path::new(path), from, to) {
+                *path = now.to_string_lossy().into_owned();
+            }
+        }
+        let count = self.tabs.borrow().len();
+        for tab in 0..count {
+            let Some(now) = self.path_of(tab).and_then(|path| moved(&path, from, to)) else { continue };
+            let folder = now.parent().map(Path::to_path_buf);
+            match &mut self.tabs.borrow_mut()[tab].state {
+                State::InUse => {}
+                State::Away(away) => {
+                    away.preview.set_base(folder);
+                    let before = away.path.replace(now);
+                    away.name_before = away.name_before.take().or(before);
+                    continue;
+                }
+                State::Unread(path) => {
+                    *path = now;
+                    continue;
+                }
+            }
+            let before = self.path.replace(Some(now.clone()));
+            self.viewer.set_base(folder);
+            self.follow_name(before.as_deref(), &now);
+        }
+        self.update_title();
+        self.show_tab();
+        self.update_status();
+    }
+
     // ---- Closing
+
+    /// The files below a path that are in tabs and on the drive, and whether each has changes that aren't saved. A tab
+    /// whose file is gone already may have the only copy of its text.
+    pub(super) fn files_in_tabs(&self, path: &Path) -> Vec<(PathBuf, bool)> {
+        let count = self.tabs.borrow().len();
+        let files = (0..count).filter_map(|tab| Some((self.path_of(tab)?, self.is_tab_modified(tab))));
+        files.filter(|(file, _)| moved(file, path, path).is_some() && !files::is_gone(file)).collect()
+    }
+
+    /// Whether a tab has the text of a file below a path that is gone.
+    pub(super) fn has_lost_files(&self, path: &Path) -> bool {
+        let mut files = (0..self.tabs.borrow().len()).filter_map(|tab| self.path_of(tab));
+        files.any(|file| moved(&file, path, path).is_some() && files::is_gone(&file))
+    }
+
+    /// Closes the tabs of those files that are gone now, and that weren't changed meanwhile. Doesn't ask.
+    pub(super) fn close_deleted(&self, before: &[(PathBuf, bool)]) {
+        let is_deleted = |tab: usize| {
+            let path = self.path_of(tab);
+            let known = before.iter().find(|(file, _)| Some(file) == path.as_ref());
+            known.is_some_and(|(file, was_modified)| {
+                (*was_modified || !self.is_tab_modified(tab)) && files::is_gone(file)
+            })
+        };
+        // As in `close_tabs`.
+        let (own, count) = (self.tab.get(), self.tabs.borrow().len());
+        for tab in (0..count).rev().filter(|tab| *tab != own) {
+            if is_deleted(tab) {
+                self.drop_tab(tab);
+            }
+        }
+        if is_deleted(self.tab.get()) {
+            self.remove_tab(self.tab.get());
+        }
+    }
 
     /// Closes all tabs, or all but one.
     pub(super) fn close_tabs(&self, keep: Option<usize>) {
@@ -308,7 +387,8 @@ impl App {
         }
     }
 
-    /// Closes a tab, unless the user wants to keep what isn't saved. After the last one there is an empty document.
+    /// Closes a tab, unless the user wants to keep what isn't saved. After the last one there is the start page, or an
+    /// empty document without the explorer.
     pub(super) fn close_tab(&self, tab: usize) {
         if self.may_discard_tabs(&[tab]) {
             self.remove_tab(tab);
@@ -326,6 +406,7 @@ impl App {
             self.show_tab();
         } else {
             self.show_text("", Encoding::Utf8, None);
+            self.set_no_file(true);
             self.focus_document();
         }
     }
@@ -366,6 +447,11 @@ impl App {
         drop(tabs);
         self.tab_bar.end_drag();
         self.tab_closed();
+        if self.is_blank() {
+            // The one that is left is only there because there always has to be one.
+            self.follow_start_page();
+            self.focus_document();
+        }
     }
 
     pub(super) fn is_tab_modified(&self, tab: usize) -> bool {
@@ -374,6 +460,11 @@ impl App {
             State::Away(away) => away.is_modified,
             State::Unread(_) => false,
         }
+    }
+
+    pub(super) fn unsaved_paths(&self) -> Vec<PathBuf> {
+        let count = self.tabs.borrow().len();
+        (0..count).filter(|&tab| self.is_tab_modified(tab)).filter_map(|tab| self.path_of(tab)).collect()
     }
 
     pub(super) fn is_any_modified(&self) -> bool {

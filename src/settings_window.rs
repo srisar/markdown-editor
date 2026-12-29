@@ -12,6 +12,7 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
+use crate::canvas::{Canvas, Round};
 use crate::dialog::{Content, Dialog, FIELD, REMOVE, REMOVE_WIDTH, Role};
 use crate::menu::Look;
 use crate::default_app;
@@ -45,19 +46,23 @@ const CHECK_ROW: i32 = 32;
 const HEADER: i32 = 28;
 const TABLE_ROW: i32 = 30;
 const TABLE_ROWS: i32 = 4;
+/// What is lit behind the cross of a row.
+const REMOVE_TILE: i32 = 22;
 const COLUMNS: [i32; 3] = [12, 176, 314];
 
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 8] = [
     ("Theme", icons::COLOURS),
     ("Toolbar", icons::TOOLBAR),
     ("Fonts", icons::TEXT_STYLE),
     ("Editor", icons::EDITOR),
     ("Markdown", icons::MARKDOWN),
     ("Minimap", icons::MINIMAP),
+    ("Explorer", icons::EXPLORER),
     ("Files", icons::FILES),
 ];
 /// The page with the table of languages.
 const FONTS_PAGE: usize = 2;
+pub const EXPLORER_PAGE: usize = 6;
 /// Control numbers. `PAGE + index` for pages; `FONT + 2 * index` for fonts, plus 1 for their sizes.
 const PAGE: i32 = 20;
 const FONT: i32 = 30;
@@ -81,8 +86,12 @@ const SCRIPT_TABLE: i32 = 29;
 const CHECK: i32 = 50;
 
 /// `SAMPLE + index` into `Accent::ALL`.
-const SAMPLE: i32 = 70;
+const SAMPLE: i32 = 90;
+/// The numbers before this one are for `CHECKS`.
 const THEME: i32 = 80;
+const _: () = assert!(CHECK as usize + CHECKS.len() <= THEME as usize);
+const EXPLORER_SIDE: i32 = 81;
+const CLICKS: i32 = 82;
 
 /// If no font is chosen for a language.
 const AUTOMATIC: &str = "Chosen by Windows";
@@ -118,7 +127,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 18] = [
+const CHECKS: [(&str, Get<bool>); 21] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -137,15 +146,21 @@ const CHECKS: [(&str, Get<bool>); 18] = [
     ("Show the minimap", |settings| &mut settings.minimap),
     ("Show a scroll bar beside the minimap", |settings| &mut settings.minimap_bar),
     ("Open the files from last time", |settings| &mut settings.reopen),
+    ("Show hidden files, .git and node_modules", |settings| &mut settings.explorer_hidden),
+    ("Open the last folder", |settings| &mut settings.explorer_reopen),
+    ("Scroll past the last line", |settings| &mut settings.scroll_past_end),
 ];
-/// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap and
-/// files.
+/// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap,
+/// files, the explorer and the editor again.
 const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
 const TOOLBAR: std::ops::Range<usize> = 13..15;
 const MAP: usize = 15;
 const REOPEN: usize = 17;
+const HIDDEN: usize = 18;
+const LAST_FOLDER: usize = 19;
+const PAST_END: usize = 20;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -261,17 +276,17 @@ fn including(choices: &[i32], value: i32) -> (Vec<i32>, usize) {
 
 /// Shows the settings until the window is closed. `families` are the installed fonts, and
 /// `defaults` the names of the fonts used for the editor, the preview and code by default. `script` is the
-/// language to choose a font for first.
+/// language to choose a font for first, and `page` the page to show first.
 pub fn show(
     owner: HWND, look: Look, settings: &Settings, families: &[String], defaults: [&str; 3],
-    script: Option<usize>, apply: &dyn Fn(&Settings),
+    script: Option<usize>, page: usize, apply: &dyn Fn(&Settings),
 ) -> Result<()> {
     let dialog = Dialog::new(owner, look, "Settings", WIDTH, HEIGHT)?;
     let mut settings = settings.clone();
     let mut first = HWND::default();
     for (index, (name, _)) in PAGES.iter().enumerate() {
         let button = dialog.button(PAGE + index as i32, name, 10, PAD - 6 + index as i32 * 36, SIDE - 20)?;
-        if index == 0 {
+        if index == page {
             first = button;
         }
     }
@@ -346,6 +361,7 @@ pub fn show(
     editor.list(&dialog, NEW_EOL, "New file line endings", &endings, (settings.new_eol == Eol::Lf) as usize)?;
     editor.section(&dialog, icons::KEYBOARD, "While writing", "What Stryk does for you as you type and copy.")?;
     editor.checks(&dialog, EDITOR, &mut settings)?;
+    editor.checks(&dialog, PAST_END..PAST_END + 1, &mut settings)?;
 
     let mut markdown = Page::new();
     let ListStyle { bullet, number } = settings.lists;
@@ -391,6 +407,18 @@ pub fn show(
     let place = MapBackground::ALL.iter().position(|(_, back)| *back == settings.minimap_background).unwrap_or(0);
     map.list(&dialog, MAP_BACKGROUND, "Background", &MAP_BACKGROUNDS, place)?;
 
+    let mut explorer = Page::new();
+    let help = "The files of a folder beside the text. Ctrl+Shift+B shows and hides it.";
+    explorer.section(&dialog, icons::EXPLORER, "Explorer", help)?;
+    let side = (settings.explorer_side == Side::Right) as usize;
+    explorer.list(&dialog, EXPLORER_SIDE, "Side", &["Left", "Right"], side)?;
+    let clicks = ["Double click", "Single click"];
+    explorer.list(&dialog, CLICKS, "Open files with", &clicks, settings.explorer_one_click as usize)?;
+    explorer.checks(&dialog, HIDDEN..HIDDEN + 1, &mut settings)?;
+    let help = "With the same folders open in it. Only if Stryk isn't started with a file.";
+    explorer.section(&dialog, icons::HISTORY, "When Stryk starts", help)?;
+    explorer.checks(&dialog, LAST_FOLDER..LAST_FOLDER + 1, &mut settings)?;
+
     let (mut files, mut openers) = (Page::new(), Vec::new());
     files.section(&dialog, icons::HISTORY, "When Stryk starts", "The tabs you had open when you closed it.")?;
     files.checks(&dialog, REOPEN..REOPEN + 1, &mut settings)?;
@@ -422,9 +450,9 @@ pub fn show(
         page: Cell::new(0),
         languages,
         openers,
-        pages: [looks, toolbar, fonts, editor, markdown, map, files],
+        pages: [looks, toolbar, fonts, editor, markdown, map, explorer, files],
     };
-    window.show_page(&dialog, 0);
+    window.show_page(&dialog, page);
     window.show_openers();
     window.show_colours(&dialog);
     window.show_script(&dialog);
@@ -645,7 +673,19 @@ impl Content for SettingsWindow<'_> {
         let words = |left, right| RECT { left, right: right - scale(8), ..row };
         dialog.write(dc, script.name, words(language, family), dialog.look.text, theme.text, DT_LEFT);
         dialog.write(dc, font, words(family, sample), dialog.look.text, theme.text, DT_LEFT);
-        dialog.write(dc, icons::CLOSE, remove, dialog.look.small_icons, theme.muted, DT_CENTER);
+        let is_hot = dialog.is_removing(item.hwndItem, item.itemID as usize);
+        if is_hot {
+            let size = scale(REMOVE_TILE);
+            let left = remove.left + (remove.right - remove.left - size) / 2;
+            let top = row.top + (row.bottom - row.top - size) / 2;
+            let whole = RECT { left: 0, top: 0, right: size, bottom: size };
+            let mut tile = Canvas::new(size, size);
+            tile.fill(whole, &[fill]);
+            tile.shape(whole, Round::all(scale(5)), &[theme.text], 40);
+            tile.show_at(dc, left, top);
+        }
+        let colour = if is_hot { theme.text } else { theme.muted };
+        dialog.write(dc, icons::CLOSE, remove, dialog.look.small_icons, colour, DT_CENTER);
         // If the font isn't there, Windows takes another one, as in the editor.
         if let Some(drawing) = &self.drawing {
             let area = RECT { top: row.top + line, bottom: row.bottom - 2 * line, ..words(sample, remove.left) };
@@ -740,6 +780,10 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.minimap_colour = MapColour::ALL[chosen].1);
         } else if let (MAP_BACKGROUND, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.minimap_background = MapBackground::ALL[chosen].1);
+        } else if let (EXPLORER_SIDE, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.explorer_side = if chosen == 0 { Side::Left } else { Side::Right });
+        } else if let (CLICKS, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.explorer_one_click = chosen == 1);
         } else if let (STYLE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.toolbar_style = STYLES[chosen].1);
             self.show_colours(dialog);

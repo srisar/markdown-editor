@@ -7,7 +7,7 @@ use crate::canvas::{Canvas, Round, mix};
 use crate::tip::Tip;
 
 /// Sizes at 96 dots per inch.
-const HEIGHT: i32 = 33;
+pub(super) const HEIGHT: i32 = 33;
 /// Above the tabs.
 const TOP: i32 = 4;
 const MARGIN: i32 = 6;
@@ -157,9 +157,11 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 }
 
 impl App {
-    /// How high the row is, or 0 without one.
+    /// How high the row is, or 0 without one. A single file only has a tab beside the explorer, and on the start page
+    /// there is nothing to show in it.
     pub(super) fn tab_bar_height(&self) -> i32 {
-        if self.tabs.borrow().len() > 1 && !self.shows_guide() { self.scale(HEIGHT) } else { 0 }
+        let has_row = self.tabs.borrow().len() > 1 || self.explorer_width() > 0;
+        if has_row && !self.shows_guide() && !self.is_blank() { self.scale(HEIGHT) } else { 0 }
     }
 
     /// Something about the tabs is different. Shows the one in use.
@@ -566,7 +568,7 @@ fn draw_tab(canvas: &mut Canvas, area: RECT, skin: &Skin, is_active: bool, scale
 }
 
 /// Opens the folder of a file, with the file selected.
-fn show_in_folder(path: &Path) -> Result<()> {
+pub(super) fn show_in_folder(path: &Path) -> Result<()> {
     unsafe {
         let mut item: *mut ITEMIDLIST = std::ptr::null_mut();
         SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None)?;
@@ -577,7 +579,7 @@ fn show_in_folder(path: &Path) -> Result<()> {
 }
 
 /// The dot of a tab that isn't saved.
-fn dot_colour(accent: u32, theme: &Theme) -> u32 {
+pub(super) fn dot_colour(accent: u32, theme: &Theme) -> u32 {
     mix(accent, theme.text, 72)
 }
 

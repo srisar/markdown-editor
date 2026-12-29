@@ -124,7 +124,7 @@ impl App {
     /// The map goes up to the toolbar, but its window starts where the text does. This is the part above, for the
     /// main window to paint.
     pub(super) fn above_map(&self) -> Option<RECT> {
-        if !self.map.is_shown.get() {
+        if !self.map.is_shown.get() || self.is_blank() {
             return None;
         }
         let mut area = RECT::default();

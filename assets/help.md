@@ -22,13 +22,43 @@ of them more room.
 | Open a file | Ctrl+O, or drop it on the window |
 | Save, or save under another name | Ctrl+S, Ctrl+Shift+S |
 | Print, also to a PDF file | Ctrl+P |
+| Open a folder | Ctrl+Shift+O, or drop it on the window |
 | Open the settings | Ctrl+, |
 
 To open files with a double click, go to **File > Settings > Files** and press the button there.
 
+## The explorer
+
+Open a folder to have its files beside the text. A click on a folder opens or closes it, and a double click on a file
+opens it in a tab. While no file is open, there is a page with hints in place of the text.
+
+| To | Press |
+| --- | --- |
+| Show or hide the explorer | Ctrl+Shift+B |
+| Find a file by its name | Ctrl+Shift+P |
+| Select a file, and open it | Up and Down, Enter |
+| Open or close a folder | Right, Left |
+| Give another name | F2; again for the ending of the name |
+| Delete | Del, which moves it to the recycle bin |
+| Go back to the text | Esc |
+
+The search looks in all folders. Type a few letters of the name, or several words: `app test` finds the names with both.
+With a slash, such as `src/app`, it looks at the folders too.
+
+Right click on a file or folder for the rest: a new file or folder, copying the path, and showing it in Windows. Below
+the last file, the same menu is about the whole folder. The button with the three dots has a menu to move the explorer
+to the other side, or to close the folder. Drag the edge of the explorer to change its width.
+
+What other programs do in the folder is shown by itself. `.git`, `node_modules` and hidden files are left out. Files
+that aren't text, such as pictures, aren't opened.
+
+**File > Settings > Explorer** can open files with a single click, show the hidden ones, and has the side and whether
+the last folder opens when Stryk starts.
+
 ## Tabs
 
-With more than one file open, each has a tab above the text. A dot in front of the name means that it isn't saved.
+With more than one file open, or with the explorer, each has a tab above the text. A dot in front of the name means that
+it isn't saved.
 
 | To | Press |
 | --- | --- |
@@ -169,6 +199,8 @@ The arrow at the right end of the first row hides or shows it. **View > Row with
 
 **Edit > Change text** also sorts lines, and removes duplicate lines, empty lines and spaces at the ends of lines. It
 changes the selected lines, or all of them if nothing is selected.
+
+The text can be scrolled until its last line is at the top. **File > Settings > Editor** switches that off.
 
 **View > Spaces and line ends** shows what can't be seen otherwise. A click on the line endings or the encoding in the
 status bar changes them.

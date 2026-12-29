@@ -117,7 +117,8 @@ pub struct State {
     pub view: View,
     /// The heading level of the line with the caret, 0 for normal text.
     pub heading: usize,
-    /// Whether text can be changed.
+    /// Whether a document is open, and whether its text can be changed.
+    pub has_text: bool,
     pub typing: bool,
     /// Whether the caret is in a table or in code of the preview.
     pub in_table: bool,
@@ -135,6 +136,8 @@ pub struct State {
     pub numbers: bool,
     pub spaces: bool,
     pub map: bool,
+    /// Whether the files of a folder are shown, or `None` where they can't be.
+    pub explorer: Option<bool>,
     pub style: ToolbarStyle,
     /// Whether icons have colours.
     pub coloured: bool,
@@ -265,7 +268,11 @@ fn right_buttons(state: &State) -> Vec<Button> {
     }
     let (icon, name) =
         if state.second { (icons::UP, "Hide the row with tools") } else { (icons::DOWN, "Show the row with tools") };
-    groups.push(("Tools", vec![button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
+    let files = Button {
+        active: state.explorer == Some(true),
+        ..button(cmd::EXPLORER, Face::Icon(icons::EXPLORER), "Explorer", "Ctrl+Shift+B", state.explorer.is_some())
+    };
+    groups.push(("Tools", vec![files, button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
     join(groups)
 }
 
@@ -617,6 +624,13 @@ impl Toolbar {
             let buttons = find_buttons(&state).into_iter().zip(places.buttons);
             shown.extend(buttons.map(|(button, area)| Button { area, ..button }));
         }
+        let mut hidden = hidden;
+        if !state.has_text {
+            let all = shown.iter_mut().chain(hidden.iter_mut().flatten());
+            for button in all.filter(|button| cmd::needs_text(button.command)) {
+                (button.enabled, button.active) = (false, false);
+            }
+        }
         self.hidden.replace(hidden.try_into().unwrap_or_default());
         self.shown.replace(shown);
     }
@@ -820,7 +834,7 @@ mod tests {
         State {
             view: View::Split,
             heading: 0,
-            typing: true,
+            has_text: true, typing: true,
             in_table: false,
             in_code: false,
             undo: false,
@@ -832,6 +846,7 @@ mod tests {
             numbers: false,
             spaces: false,
             map: false,
+            explorer: Some(false),
             style: ToolbarStyle::Glossy,
             coloured: true,
             find: Shown::Replace,
@@ -962,8 +977,8 @@ mod tests {
         }
         let toolbar = Toolbar::new(HWND::default(), state());
         toolbar.arrange(1200, &look);
-        let (view, arrow) = (toolbar.place_of(cmd::VIEW_PREVIEW).unwrap(), toolbar.place_of(cmd::TOOLBAR).unwrap());
-        assert_eq!(arrow.left - view.right, GLOSSY.between + GLOSSY.gap);
+        let (view, files) = (toolbar.place_of(cmd::VIEW_PREVIEW).unwrap(), toolbar.place_of(cmd::EXPLORER).unwrap());
+        assert_eq!(files.left - view.right, GLOSSY.between + GLOSSY.gap);
         toolbar.set_state(plain());
         toolbar.arrange(1200, &look);
         assert!(toolbar.place_of(cmd::VIEW_PREVIEW).is_none());

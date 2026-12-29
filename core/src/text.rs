@@ -24,6 +24,12 @@ const CP1252: [char; 32] = [
     '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
 ];
 
+/// Whether a file that starts like this is text, rather than a picture or a program.
+pub fn is_text(start: &[u8]) -> bool {
+    // Every other byte can be zero in UTF-16.
+    start.starts_with(b"\xFF\xFE") || start.starts_with(b"\xFE\xFF") || !start.contains(&0)
+}
+
 pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     let unicode = if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         std::str::from_utf8(rest).ok().map(|text| (text.to_string(), Encoding::Utf8Bom))

@@ -15,7 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, Result, w};
 
 use crate::canvas::Canvas;
-use crate::gloss::{Behind, EDGE, Flat, Gloss};
+use crate::commands::needs_text;
+use crate::gloss::{self, Behind, EDGE, Field, Flat, Gloss};
 use crate::icons;
 use crate::theme::{Theme, bgr};
 
@@ -81,6 +82,8 @@ pub struct Menu {
     /// The places in `items` of those that aren't of a submenu.
     own: Vec<usize>,
     has_checks: bool,
+    /// Whether no document is open, so that nothing can be done with one.
+    pub is_textless: bool,
 }
 
 pub struct Look {
@@ -109,6 +112,30 @@ impl Look {
     /// The same with another colour.
     pub fn gloss_in(&self, colour: Accent) -> Gloss {
         if self.glossy.get() { Gloss::new(self.theme(), colour) } else { Gloss::soft(self.theme(), colour) }
+    }
+
+    /// Draws a box to write in. `frame` is the colour of its frame while the keyboard writes there.
+    pub fn draw_box(&self, canvas: &mut Canvas, area: RECT, frame: Option<u32>) {
+        let theme = self.theme();
+        let room = (area.bottom - area.top - self.text_height()) / 2 - gloss::field_line(self.dpi);
+        let field = Field {
+            frame: frame.unwrap_or_else(|| gloss::field_border(theme)),
+            has_glow: frame.is_some(),
+            fill: &[theme.editor],
+            shadow: self.scale(3).min(room),
+        };
+        self.gloss().draw_field(canvas, area, field, theme, self.dpi);
+    }
+
+    /// The same on a surface that has this colour.
+    pub fn show_box(&self, dc: HDC, area: RECT, surface: u32, has_focus: bool) {
+        let around = self.scale(gloss::GLOW);
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        let mut canvas = Canvas::new(width + 2 * around, height + 2 * around);
+        canvas.fill(RECT { left: 0, top: 0, right: width + 2 * around, bottom: height + 2 * around }, &[surface]);
+        let inner = RECT { left: around, top: around, right: around + width, bottom: around + height };
+        self.draw_box(&mut canvas, inner, has_focus.then(|| self.accent()));
+        canvas.show_at(dc, area.left - around, area.top - around);
     }
 
     pub fn flat(&self) -> Flat {
@@ -185,11 +212,13 @@ impl Look {
 
 impl Menu {
     pub fn new() -> Result<Menu> {
-        Ok(Menu { handle: unsafe { CreatePopupMenu()? }, items: Vec::new(), own: Vec::new(), has_checks: false })
+        let (handle, items, own) = (unsafe { CreatePopupMenu()? }, Vec::new(), Vec::new());
+        Ok(Menu { handle, items, own, has_checks: false, is_textless: false })
     }
 
     /// `text` may hold a shortcut after a tab.
     pub fn item(&mut self, command: u16, text: &str, enabled: bool, checked: bool) {
+        let enabled = enabled && !(self.is_textless && needs_text(command));
         self.add(icons::of(command), text, MFT_OWNERDRAW, command, enabled, checked, None);
     }
 

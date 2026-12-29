@@ -258,6 +258,7 @@ impl App {
             return self.notify("That encoding can't hold every letter of this text");
         }
         self.encoding.set(encoding);
+        self.set_no_file(false);
         self.update_title();
         self.update_status();
     }
@@ -330,6 +331,9 @@ impl App {
 
     /// What the status bar says, from left to right.
     pub(super) fn status_parts(&self) -> Vec<Part> {
+        if self.is_blank() {
+            return Vec::new();
+        }
         let part = |command, text: String| Part { text, command, is_extra: false };
         let selection = self.sci.selection();
         let caret = self.sci.send(SCI_GETCURRENTPOS, 0, 0) as usize;
