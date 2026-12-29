@@ -44,6 +44,8 @@ pub fn hide_windows_bars(window: HWND) {
         match message {
             // All of the window is for its content, and nothing is painted around that.
             WM_NCCALCSIZE | WM_NCPAINT => LRESULT(0),
+            // Windows would still give the mouse to its bars where they would be.
+            WM_NCHITTEST => LRESULT(HTCLIENT as isize),
             _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
         }
     }
@@ -291,5 +293,30 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
         LRESULT(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mouse_reaches_all_of_a_window_without_the_bars_of_windows() {
+        unsafe {
+            // An empty list has no bars, unless it is told to keep them.
+            let style = WS_POPUP | WS_VSCROLL | WS_HSCROLL | WINDOW_STYLE(LBS_DISABLENOSCROLL as u32);
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("LISTBOX"), w!(""), style, 0, 0, 200, 200, None, None, None, None,
+            )
+            .unwrap();
+            let hit = SendMessageW(window, WM_NCHITTEST, None, Some(LPARAM(100 << 16 | 195)));
+            assert_eq!(hit.0, HTVSCROLL as isize, "there is a bar to hide");
+            hide_windows_bars(window);
+            for (x, y) in [(5, 5), (190, 5), (199, 100), (100, 195), (199, 199)] {
+                let hit = SendMessageW(window, WM_NCHITTEST, None, Some(LPARAM(y << 16 | x)));
+                assert_eq!(hit.0, HTCLIENT as isize, "{x}, {y}");
+            }
+            let _ = DestroyWindow(window);
+        }
     }
 }
