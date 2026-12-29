@@ -24,6 +24,7 @@ fn settings_round_trip() {
         emoji: false,
         copy_line: true,
         typewriter: true,
+        scroll_past_end: false,
         syntax: Syntax { links: false, subscript: true, superscript: true, highlight: true, alerts: false, smart: true },
         lists: ListStyle { bullet: '+', number: ')' },
         code_numbers: true,

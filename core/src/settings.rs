@@ -168,6 +168,8 @@ pub struct Settings {
     pub copy_line: bool,
     /// Keep the line with the caret in the middle.
     pub typewriter: bool,
+    /// Let the text be scrolled until its last line is at the top.
+    pub scroll_past_end: bool,
     pub syntax: Syntax,
     pub lists: ListStyle,
     /// Number the lines of code in the preview.
@@ -236,6 +238,7 @@ impl Default for Settings {
             emoji: true,
             copy_line: false,
             typewriter: false,
+            scroll_past_end: true,
             syntax: Syntax::default(),
             lists: ListStyle::default(),
             code_numbers: false,
@@ -323,6 +326,7 @@ impl Settings {
                 ("emoji", _) => read_bool(value, &mut s.emoji),
                 ("copy_line", _) => read_bool(value, &mut s.copy_line),
                 ("typewriter", _) => read_bool(value, &mut s.typewriter),
+                ("scroll_past_end", _) => read_bool(value, &mut s.scroll_past_end),
                 ("links", _) => read_bool(value, &mut s.syntax.links),
                 ("subscript", _) => read_bool(value, &mut s.syntax.subscript),
                 ("superscript", _) => read_bool(value, &mut s.syntax.superscript),
@@ -419,6 +423,7 @@ impl Settings {
             ("smart", syntax.smart),
             ("code_numbers", self.code_numbers),
             ("code_wrap", self.code_wrap),
+            ("scroll_past_end", self.scroll_past_end),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
             ("minimap", self.minimap),

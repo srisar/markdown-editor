@@ -430,18 +430,7 @@ impl Picker<'_> {
     }
 
     fn turn_wheel(&self, wparam: WPARAM) {
-        // How many rows go with a step of the wheel is a setting of Windows. All bits mean a whole page.
-        let mut rows = 3u32;
-        unsafe {
-            let _ = SystemParametersInfoW(
-                SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut rows).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            );
-        }
-        let rows = rows.min(self.rows as u32) as i32;
-        let turned = self.wheel.get() + (wparam.0 >> 16) as i16 as i32 * rows;
-        let step = WHEEL_DELTA as i32;
-        self.wheel.set(turned % step);
-        let first = self.scroll().first as i32 - turned / step;
+        let first = self.scroll().first as i32 + scroll_bar::wheel_rows(&self.wheel, wparam, self.rows as usize);
         self.scroll_to(first.max(0) as usize);
     }
 

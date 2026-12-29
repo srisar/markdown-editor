@@ -266,18 +266,8 @@ impl Explorer {
     }
 
     fn turn_wheel(&self, wparam: WPARAM) {
-        let mut rows = 3u32;
-        unsafe {
-            let _ = SystemParametersInfoW(
-                SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut rows).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            );
-        }
-        // All bits mean a whole page.
-        let rows = rows.min(self.scroll().page as u32) as i32;
-        let turned = self.wheel.get() + (wparam.0 >> 16) as i16 as i32 * rows;
-        let step = WHEEL_DELTA as i32;
-        self.wheel.set(turned % step);
-        self.scroll_to((self.scroll().first as i32 - turned / step).max(0) as usize);
+        let Scroll { first, page, .. } = self.scroll();
+        self.scroll_to((first as i32 + scroll_bar::wheel_rows(&self.wheel, wparam, page)).max(0) as usize);
     }
 
     fn set_hot_row(&self, row: Option<usize>) {

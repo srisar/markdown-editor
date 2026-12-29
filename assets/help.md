@@ -200,6 +200,8 @@ The arrow at the right end of the first row hides or shows it. **View > Row with
 **Edit > Change text** also sorts lines, and removes duplicate lines, empty lines and spaces at the ends of lines. It
 changes the selected lines, or all of them if nothing is selected.
 
+The text can be scrolled until its last line is at the top. **File > Settings > Editor** switches that off.
+
 **View > Spaces and line ends** shows what can't be seen otherwise. A click on the line endings or the encoding in the
 status bar changes them.
 

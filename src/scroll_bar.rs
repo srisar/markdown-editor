@@ -54,6 +54,21 @@ pub fn hide_windows_bars(window: HWND) {
     }
 }
 
+/// How many rows a turn of the wheel goes down in a list that shows `page` of them. `rest` keeps what wasn't enough
+/// for a row yet.
+pub fn wheel_rows(rest: &Cell<i32>, wparam: WPARAM, page: usize) -> i32 {
+    // How many rows go with a step of the wheel is a setting of Windows. All bits mean a whole page.
+    let mut rows = 3u32;
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut rows).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    let turned = rest.get() + (wparam.0 >> 16) as i16 as i32 * rows.min(page as u32) as i32;
+    rest.set(turned % WHEEL_DELTA as i32);
+    -(turned / WHEEL_DELTA as i32)
+}
+
 /// What Windows knows about a bar that isn't drawn.
 pub fn place_of(window: HWND, bar: SCROLLBAR_CONSTANTS) -> Scroll {
     let mut info = SCROLLINFO {

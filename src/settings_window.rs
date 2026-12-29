@@ -12,6 +12,7 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
+use crate::canvas::{Canvas, Round};
 use crate::dialog::{Content, Dialog, FIELD, REMOVE, REMOVE_WIDTH, Role};
 use crate::menu::Look;
 use crate::default_app;
@@ -45,6 +46,8 @@ const CHECK_ROW: i32 = 32;
 const HEADER: i32 = 28;
 const TABLE_ROW: i32 = 30;
 const TABLE_ROWS: i32 = 4;
+/// What is lit behind the cross of a row.
+const REMOVE_TILE: i32 = 22;
 const COLUMNS: [i32; 3] = [12, 176, 314];
 
 const PAGES: [(&str, &str); 8] = [
@@ -83,8 +86,10 @@ const SCRIPT_TABLE: i32 = 29;
 const CHECK: i32 = 50;
 
 /// `SAMPLE + index` into `Accent::ALL`.
-const SAMPLE: i32 = 70;
+const SAMPLE: i32 = 90;
+/// The numbers before this one are for `CHECKS`.
 const THEME: i32 = 80;
+const _: () = assert!(CHECK as usize + CHECKS.len() <= THEME as usize);
 const EXPLORER_SIDE: i32 = 81;
 const CLICKS: i32 = 82;
 
@@ -122,7 +127,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 20] = [
+const CHECKS: [(&str, Get<bool>); 21] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -143,9 +148,10 @@ const CHECKS: [(&str, Get<bool>); 20] = [
     ("Open the files from last time", |settings| &mut settings.reopen),
     ("Show hidden files, .git and node_modules", |settings| &mut settings.explorer_hidden),
     ("Open the last folder", |settings| &mut settings.explorer_reopen),
+    ("Scroll past the last line", |settings| &mut settings.scroll_past_end),
 ];
 /// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap,
-/// files and the explorer.
+/// files, the explorer and the editor again.
 const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
@@ -154,6 +160,7 @@ const MAP: usize = 15;
 const REOPEN: usize = 17;
 const HIDDEN: usize = 18;
 const LAST_FOLDER: usize = 19;
+const PAST_END: usize = 20;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -354,6 +361,7 @@ pub fn show(
     editor.list(&dialog, NEW_EOL, "New file line endings", &endings, (settings.new_eol == Eol::Lf) as usize)?;
     editor.section(&dialog, icons::KEYBOARD, "While writing", "What Stryk does for you as you type and copy.")?;
     editor.checks(&dialog, EDITOR, &mut settings)?;
+    editor.checks(&dialog, PAST_END..PAST_END + 1, &mut settings)?;
 
     let mut markdown = Page::new();
     let ListStyle { bullet, number } = settings.lists;
@@ -665,7 +673,19 @@ impl Content for SettingsWindow<'_> {
         let words = |left, right| RECT { left, right: right - scale(8), ..row };
         dialog.write(dc, script.name, words(language, family), dialog.look.text, theme.text, DT_LEFT);
         dialog.write(dc, font, words(family, sample), dialog.look.text, theme.text, DT_LEFT);
-        dialog.write(dc, icons::CLOSE, remove, dialog.look.small_icons, theme.muted, DT_CENTER);
+        let is_hot = dialog.is_removing(item.hwndItem, item.itemID as usize);
+        if is_hot {
+            let size = scale(REMOVE_TILE);
+            let left = remove.left + (remove.right - remove.left - size) / 2;
+            let top = row.top + (row.bottom - row.top - size) / 2;
+            let whole = RECT { left: 0, top: 0, right: size, bottom: size };
+            let mut tile = Canvas::new(size, size);
+            tile.fill(whole, &[fill]);
+            tile.shape(whole, Round::all(scale(5)), &[theme.text], 40);
+            tile.show_at(dc, left, top);
+        }
+        let colour = if is_hot { theme.text } else { theme.muted };
+        dialog.write(dc, icons::CLOSE, remove, dialog.look.small_icons, colour, DT_CENTER);
         // If the font isn't there, Windows takes another one, as in the editor.
         if let Some(drawing) = &self.drawing {
             let area = RECT { top: row.top + line, bottom: row.bottom - 2 * line, ..words(sample, remove.left) };

@@ -661,9 +661,9 @@ impl App {
     fn apply_editor_options(&self) {
         let wrap = if self.settings.borrow().wrap { SC_WRAP_WORD } else { SC_WRAP_NONE };
         self.sci.send(SCI_SETWRAPMODE, wrap as usize, 0);
-        let (indent, typewriter) = {
+        let (indent, typewriter, past_end) = {
             let settings = self.settings.borrow();
-            (settings.indent, settings.typewriter)
+            (settings.indent, settings.typewriter, settings.scroll_past_end)
         };
         self.sci.send(SCI_SETTABWIDTH, indent as usize, 0);
         self.set_indent(self.kind());
@@ -673,7 +673,7 @@ impl App {
         let policy = if typewriter { CARET_STRICT | CARET_EVEN } else { CARET_EVEN };
         self.sci.send(SCI_SETYCARETPOLICY, policy as usize, 0);
         // The last line can only be in the middle if there may be nothing below it.
-        self.sci.send(SCI_SETENDATLASTLINE, !typewriter as usize, 0);
+        self.sci.send(SCI_SETENDATLASTLINE, !(typewriter || past_end) as usize, 0);
         self.size_margins();
     }
 
