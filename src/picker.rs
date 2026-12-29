@@ -195,7 +195,7 @@ fn icon_left(look: &Look) -> i32 {
 
 /// The room above and below the names.
 fn edge(look: &Look) -> i32 {
-    if look.glossy.get() { look.scale(EDGE) } else { 0 }
+    look.scale(EDGE)
 }
 
 /// The colour behind the names.
@@ -564,11 +564,11 @@ impl Picker<'_> {
         let Some(index) = self.shown.borrow().get(item.itemID as usize).copied() else { return };
         let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
         let theme = self.look.theme();
-        let glossy = self.look.glossy.get();
+        let gloss = self.look.gloss();
         let row = Row {
-            fill: if selected && !glossy { self.look.flat().fill } else { surface(self.look) },
-            glass: (selected && glossy).then(|| self.look.gloss()),
-            text: if selected && glossy { self.look.gloss().on_glass } else { theme.text },
+            fill: surface(self.look),
+            glass: selected.then_some(gloss),
+            text: if selected { gloss.on_glass } else { theme.text },
         };
         if self.names.fonts.is_empty() {
             return self.draw_plain_row(item, &self.name(index), row);

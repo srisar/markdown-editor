@@ -58,12 +58,11 @@ struct Skin {
     /// Between two buttons that touch.
     divider: u32,
     name: [u32; 2],
-    /// A button under the mouse: the colour, how much of it there is, and its border.
-    hover: (u32, u32, Option<u32>),
+    /// A button under the mouse: the colour and how much of it there is, or `None` for clear glass.
+    hover: Option<(u32, u32)>,
     disabled: u32,
 }
 
-// What is on is in the gold of the logo, 0xFBD2B1, or a darker shade of it.
 const GROUPS_DARK: Skin = Skin {
     rows: [[0x363B42, 0x2B2F35]; 2],
     line: [0x15171A, 0x4A5059],
@@ -72,7 +71,7 @@ const GROUPS_DARK: Skin = Skin {
     shine: 0x474D55,
     divider: 0x30343A,
     name: [0x24272B, 0xAEB7C2],
-    hover: (0x444A53, 256, Some(0x666F7A)),
+    hover: None,
     disabled: 0x737C87,
 };
 const GROUPS_LIGHT: Skin = Skin {
@@ -83,7 +82,7 @@ const GROUPS_LIGHT: Skin = Skin {
     shine: 0xFFFFFF,
     divider: 0xF4F7FB,
     name: [0xD9E3F0, 0x3E5371],
-    hover: (0xD0E1F8, 256, Some(0x8FB0DC)),
+    hover: None,
     disabled: 0x9AA2AC,
 };
 const GLOSSY_DARK: Skin = Skin {
@@ -94,7 +93,7 @@ const GLOSSY_DARK: Skin = Skin {
     shine: 0x4A5058,
     divider: 0x22262B,
     name: [0, 0],
-    hover: (0xFFFFFF, 28, None),
+    hover: Some((0xFFFFFF, 28)),
     disabled: 0x7F8893,
 };
 const GLOSSY_LIGHT: Skin = Skin {
@@ -105,7 +104,7 @@ const GLOSSY_LIGHT: Skin = Skin {
     shine: 0xFFFFFF,
     divider: 0xC6CCD5,
     name: [0, 0],
-    hover: (0x000000, 22, None),
+    hover: Some((0x000000, 22)),
     disabled: 0x9AA2AC,
 };
 
@@ -708,20 +707,13 @@ impl Toolbar {
                     area.left += pixel;
                 }
             }
-            let (colour, border, amount) = if button.active {
-                if state.style == ToolbarStyle::Glossy {
-                    look.gloss().lay_glass(&mut canvas, area, round, false, false, look.dpi);
-                    continue;
-                }
-                (look.flat().fill, Some(look.flat().border), 256)
+            if button.active {
+                look.gloss().lay_glass(&mut canvas, area, round, false, false, look.dpi);
             } else if is_hot {
-                (skin.hover.0, skin.hover.2, skin.hover.1)
-            } else {
-                continue;
-            };
-            match border {
-                Some(border) => canvas.framed(area, round, pixel, border, &[colour]),
-                None => canvas.shape(area, round, &[colour], amount),
+                match skin.hover {
+                    Some((colour, amount)) => canvas.shape(area, round, &[colour], amount),
+                    None => canvas.glass(area, round, pixel, &gloss::clear(theme, look.dpi)),
+                }
             }
         }
         (canvas, names)
@@ -730,8 +722,7 @@ impl Toolbar {
     pub fn draw(&self, dc: HDC, width: i32, look: &Look) {
         self.arrange(width, look);
         let (canvas, names) = self.paint(width, look);
-        let is_glossy = self.state.get().style == ToolbarStyle::Glossy;
-        let lit = if is_glossy { look.gloss().on_glass } else { look.flat().text };
+        let lit = look.gloss().on_glass;
         canvas.show(dc);
         let (theme, skin) = (look.theme(), self.skin(look.theme()));
         for (name, area) in names {

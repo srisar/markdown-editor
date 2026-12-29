@@ -1,4 +1,4 @@
-//! The glossy look of menus and lists, which goes with the glossy toolbar.
+//! The glass of what is chosen, and the look of menus and lists. The glossy style has more of it than the other.
 use windows::Win32::Foundation::RECT;
 
 use mdcore::settings::Accent;
@@ -11,8 +11,9 @@ use crate::theme::{DARK as DARK_THEME, LIGHT as LIGHT_THEME, Theme};
 pub struct Gloss {
     /// The surface of a menu or an opened list.
     pub shades: [u32; 2],
-    /// A raised button or field.
+    /// A raised button or field, and one that is pressed.
     pub raised: [u32; 3],
+    pub pushed: [u32; 3],
     pub border: u32,
     /// The bright line along the top.
     pub shine: u32,
@@ -33,6 +34,7 @@ pub struct Gloss {
 pub const DARK: Gloss = Gloss {
     shades: [0x434950, 0x2A2D32],
     raised: [0x555C65, 0x3F454C, 0x373C43],
+    pushed: [0x373C43, 0x3F454C, 0x555C65],
     border: 0x14161A,
     shine: 0x5C646E,
     line: [0x1D2023, 0x4E555E],
@@ -48,6 +50,7 @@ pub const DARK: Gloss = Gloss {
 pub const LIGHT: Gloss = Gloss {
     shades: [0xFFFFFF, 0xE0E4EA],
     raised: [0xFFFFFF, 0xF1F3F6, 0xE2E6EB],
+    pushed: [0xE2E6EB, 0xF1F3F6, 0xFFFFFF],
     border: 0x9DA5B0,
     shine: 0xFFFFFF,
     line: [0xBCC3CD, 0xFFFFFF],
@@ -119,6 +122,16 @@ fn on_light(accent: Accent) -> [u32; 3] {
     }
 }
 
+/// Clear glass for what is under the mouse in the toolbar with labelled groups, which only has to be noticed.
+pub fn clear(theme: &Theme, dpi: i32) -> Glass {
+    let glass = if theme.dark {
+        Glass { tint: [0x9AA6B4, 0x5E6A78], body: [44, 84], reach: 11, light: 0xB4C0CD, rim: [96, 56] }
+    } else {
+        Glass { tint: [0x6F8196; 2], body: [28, 66], reach: 11, light: 0x64788F, rim: [90, 120] }
+    };
+    Glass { reach: (glass.reach * dpi / 96).max(1), ..glass }
+}
+
 /// Between the chosen item and the edges of its menu or list, at 96 dots per inch.
 pub const EDGE: i32 = 4;
 /// How round the chosen item is, at 96 dots per inch.
@@ -160,6 +173,40 @@ impl Gloss {
         }
     }
 
+    /// For the toolbar with labelled groups: surfaces are even, and the glass has less colour and light.
+    pub fn soft(theme: &Theme, accent: Accent) -> Gloss {
+        let [middle, edge, light] = match (accent, theme.dark) {
+            (Accent::Gold, true) => [0xC89A74, 0x55391F, 0xE2B68F],
+            (Accent::Gold, false) => [0xF0A259, 0xF0A259, 0xC07F40],
+            (_, true) => {
+                // On an even surface, the edges have to be deeper to be seen.
+                let [middle, edge, light] = on_dark(accent);
+                [middle, mix(edge, 0, 72), light]
+            }
+            (_, false) => {
+                let [tint, light, _] = on_light(accent);
+                [tint, tint, light]
+            }
+        };
+        let (body, rim) = if theme.dark { ([112, 172], [168, 84]) } else { ([34, 88], [110, 150]) };
+        let Flat { border, text, .. } = Flat::new(theme, accent);
+        let text = if theme.dark { mix(text, 0xFFFFFF, 72) } else { text };
+        Gloss {
+            shades: [theme.bar; 2],
+            raised: [theme.bar; 3],
+            pushed: [theme.hover; 3],
+            border: theme.border,
+            shine: theme.bar,
+            line: [theme.border, theme.bar],
+            muted: theme.muted,
+            faint: theme.faint,
+            glass: Glass { tint: [middle, edge], body, reach: 11, light, rim },
+            on_glass: text,
+            focus: text,
+            accent: border,
+        }
+    }
+
     /// The part of a menu's surface that starts `above` pixels from the top. The menu is `whole` pixels high.
     pub fn surface(&self, width: i32, height: i32, above: i32, whole: i32) -> Canvas {
         let mut canvas = Canvas::new(width, height);
@@ -178,10 +225,7 @@ impl Gloss {
         if button.is_glass {
             return self.lay_glass(canvas, area, round, button.pressed, button.focus, dpi);
         }
-        let mut shades = self.raised;
-        if button.pressed {
-            shades.reverse();
-        }
+        let shades = if button.pressed { self.pushed } else { self.raised };
         canvas.framed(area, round, pixel, if button.focus { self.accent } else { self.border }, &shades);
     }
 
@@ -278,6 +322,43 @@ mod tests {
         };
         let (one, two) = (light(one), light(two));
         one.max(two) / one.min(two)
+    }
+
+    fn soft() -> Vec<(&'static Theme, Gloss, Gloss)> {
+        let with = |theme: &'static Theme| {
+            Accent::ALL.map(|(_, accent)| (theme, Gloss::soft(theme, accent), Gloss::new(theme, accent)))
+        };
+        [with(&DARK_THEME), with(&LIGHT_THEME)].concat()
+    }
+
+    #[test]
+    fn soft_glass_is_glass_with_less_colour() {
+        for (theme, soft, glossy) in soft() {
+            assert_eq!(soft.surface(2, 40, 0, 40).at(1, 20), theme.bar);
+            assert!((0..2).all(|part| soft.glass.body[part] < glossy.glass.body[part]));
+            let mut canvas = Canvas::new(200, 28);
+            canvas.fill(area(200, 28), &[theme.bar]);
+            soft.lay_glass(&mut canvas, area(200, 28), Round::all(5), false, false, 96);
+            let [rim, edge, middle] = [0, 1, 14].map(|y| canvas.at(100, y));
+            assert!(rim != edge && middle != theme.bar);
+            assert!(contrast(middle, edge) >= 1.12, "{} {middle:x} {edge:x}", contrast(middle, edge));
+        }
+    }
+
+    #[test]
+    fn text_on_soft_glass_can_be_read() {
+        for (theme, soft, _) in soft() {
+            // Menus and the settings, opened lists, and the boxes of the toolbar.
+            for under in [theme.bar, theme.editor, if theme.dark { 0x30343A } else { 0xF4F7FB }] {
+                for (pressed, focus) in [(false, false), (true, false), (false, true)] {
+                    let mut canvas = Canvas::new(200, 28);
+                    canvas.fill(area(200, 28), &[under]);
+                    soft.lay_glass(&mut canvas, area(200, 28), Round::all(5), pressed, focus, 96);
+                    let least = (6..22).map(|y| contrast(canvas.at(100, y), soft.on_glass)).fold(99.0, f32::min);
+                    assert!(least >= 4.5, "{least} on {under:x}, pressed {pressed}, focus {focus}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::canvas::{Canvas, Round, inside};
-use crate::gloss::{self, Flat, Gloss};
+use crate::gloss;
 use crate::icons;
 use crate::menu::{self, Look};
 use crate::picker::{self, List, Picked};
@@ -491,31 +491,8 @@ impl Dialog {
         if let Role::Sample { accent, name, shown } = role {
             return self.draw_sample(item, accent, name, shown);
         }
-        let mut area = item.rcItem;
-        let focus = has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT);
-        if self.look.glossy.get() {
-            return self.draw_glossy_button(item, role, has(ODS_SELECTED), focus);
-        }
-        let (behind, fill, border, align) = match role {
-            Role::Page { shown, .. } => {
-                let fill = if shown { self.look.flat().fill } else { theme.bar };
-                (theme.bar, fill, fill, DT_LEFT)
-            }
-            Role::Main => (theme.editor, self.look.flat().fill, theme.border, DT_CENTER),
-            _ => (theme.editor, theme.bar, theme.border, DT_CENTER),
-        };
-        self.fill(item.hDC, area, behind);
-        let fill = if has(ODS_SELECTED) { theme.hover } else { fill };
-        self.look.frame(item.hDC, area, fill, if focus { self.look.accent() } else { border });
-        if let Role::Page { icon, .. } = role {
-            self.icon(item.hDC, icon, self.page_icon(area));
-            area.left += self.look.scale(PAGE_TEXT);
-        }
-        self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.text, theme.text, align);
-    }
-
-    fn draw_glossy_button(&self, item: &DRAWITEMSTRUCT, role: Role, pressed: bool, focus: bool) {
-        let (theme, area) = (self.look.theme(), item.rcItem);
+        let area = item.rcItem;
+        let (pressed, focus) = (has(ODS_SELECTED), has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT));
         let gloss = self.look.gloss();
         let is_page = matches!(role, Role::Page { .. });
         let is_glass = matches!(role, Role::Main | Role::Page { shown: true, .. });
@@ -533,7 +510,7 @@ impl Dialog {
             canvas
         };
         if !is_page || is_glass || pressed || focus {
-            let button = gloss::Button { is_glass, pressed, focus, round: 6 };
+            let button = gloss::Button { is_glass, pressed, focus, round: self.round() };
             gloss.draw_button(&mut canvas, area, button, self.look.dpi);
         }
         canvas.show(item.hDC);
@@ -555,32 +532,31 @@ impl Dialog {
         let (theme, scale) = (self.look.theme(), |size| self.look.scale(size));
         let has = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
         let all = item.rcItem;
-        let (gloss, flat) = (Gloss::new(theme, accent), Flat::new(theme, accent));
-        let is_glossy = self.look.glossy.get();
+        let gloss = self.look.gloss_in(accent);
         let mut canvas = Canvas::new(all.right, all.bottom);
         canvas.fill(all, &[theme.editor]);
         let (width, margin, line) = (scale(SAMPLE[0]), scale(3), scale(1).max(1));
         let left = (all.right - width) / 2;
         let button = RECT { left, top: margin, right: left + width, bottom: margin + scale(SAMPLE[1]) };
         if has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT) {
-            let frame = if is_glossy { gloss.accent } else { flat.border };
-            canvas.framed(inside(button, -margin), Round::all(scale(8)), line, frame, &[theme.editor]);
+            canvas.framed(inside(button, -margin), Round::all(scale(8)), line, gloss.accent, &[theme.editor]);
         }
         let round = Round::all(scale(5));
-        if is_glossy {
-            canvas.shape(button, round, &gloss.raised, 256);
-            gloss.lay_glass(&mut canvas, button, round, has(ODS_SELECTED), false, self.look.dpi);
-        } else {
-            canvas.framed(button, round, line, flat.border, &[flat.fill]);
-        }
+        canvas.shape(button, round, &gloss.raised, 256);
+        gloss.lay_glass(&mut canvas, button, round, has(ODS_SELECTED), false, self.look.dpi);
         canvas.show(item.hDC);
         if shown {
-            let colour = if is_glossy { gloss.on_glass } else { flat.text };
+            let colour = gloss.on_glass;
             self.write(item.hDC, icons::CHECK, button, self.look.icons, colour, DT_CENTER);
         }
         let colour = if shown { theme.text } else { theme.muted };
         let below = RECT { top: button.bottom + margin, ..all };
         self.write(item.hDC, name, below, self.look.text, colour, DT_CENTER);
+    }
+
+    /// How round buttons are.
+    fn round(&self) -> i32 {
+        if self.look.glossy.get() { 6 } else { 4 }
     }
 
     /// Where the icon is on the button of a page.
@@ -599,26 +575,20 @@ impl Dialog {
         let side = self.look.scale(18);
         let (left, top) = (area.left + self.look.scale(6), (area.top + area.bottom - side) / 2);
         let square = RECT { left, top, right: left + side, bottom: top + side };
-        let flat = self.look.flat();
-        let fill = match (on, has(CDIS_SELECTED)) {
-            (true, _) => flat.fill,
-            (false, true) => theme.hover,
-            (false, false) => theme.editor,
-        };
-        let glossy = self.look.glossy.get();
-        if glossy {
+        let gloss = self.look.gloss();
+        if on || self.look.glossy.get() {
             let mut canvas = Canvas::new(side, side);
             let whole = RECT { left: 0, top: 0, right: side, bottom: side };
             canvas.fill(whole, &[theme.editor]);
             let button = gloss::Button { is_glass: on, pressed: has(CDIS_SELECTED), focus: false, round: 4 };
-            self.look.gloss().draw_button(&mut canvas, whole, button, self.look.dpi);
+            gloss.draw_button(&mut canvas, whole, button, self.look.dpi);
             canvas.show_at(dc, left, top);
         } else {
-            self.look.frame(dc, square, fill, if on { flat.border } else { theme.faint });
+            let fill = if has(CDIS_SELECTED) { theme.hover } else { theme.editor };
+            self.look.frame(dc, square, fill, theme.faint);
         }
         if on {
-            let colour = if glossy { self.look.gloss().on_glass } else { flat.text };
-            self.write(dc, icons::CHECK, square, self.look.small_icons, colour, DT_CENTER);
+            self.write(dc, icons::CHECK, square, self.look.small_icons, gloss.on_glass, DT_CENTER);
         }
         let words = RECT { left: square.right + self.look.scale(9), ..area };
         self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.text, theme.text, DT_LEFT);
