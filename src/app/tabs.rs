@@ -604,6 +604,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_title_has_the_folder_before_the_file() {
+        assert_eq!(window_title("", Some("notes"), Some("plan.md")), "notes — plan.md — Stryk");
+        assert_eq!(window_title("● ", Some("notes"), Some("plan.md")), "● notes — plan.md — Stryk");
+        assert_eq!(window_title("● ", None, Some("plan.md")), "● plan.md — Stryk");
+        assert_eq!(window_title("", Some("notes"), None), "notes — Stryk");
+        assert_eq!(window_title("", None, None), "Stryk");
+    }
+
+    #[test]
     fn rescued_files_say_what_they_were() {
         assert_eq!(rescued_name(17, 1, Some(Path::new("C:\\notes\\plan.md"))), "recovered-17-1-plan.md");
         assert_eq!(rescued_name(17, 2, None), "recovered-17-2-Untitled.md");

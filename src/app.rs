@@ -844,11 +844,7 @@ impl App {
         let name = path.as_deref().and_then(Path::file_name).map_or("Untitled".into(), |n| n.to_string_lossy());
         let name = if self.shows_guide() { "Help".into() } else { name };
         let mark = if self.modified() { "● " } else { "" };
-        let title = match self.folder_name() {
-            _ if !self.is_blank() => format!("{mark}{name} — {NAME}"),
-            Some(folder) => format!("{folder} — {NAME}"),
-            None => NAME.to_string(),
-        };
+        let title = window_title(mark, self.folder_name().as_deref(), (!self.is_blank()).then_some(&name));
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title));
         }
@@ -2932,6 +2928,12 @@ fn save_text_on_crash() {
         }
         app.ask(&message, MB_ICONERROR);
     }));
+}
+
+/// What the title bar and the taskbar say: the open folder, the file in use, and the program.
+fn window_title(mark: &str, folder: Option<&str>, file: Option<&str>) -> String {
+    let parts: Vec<_> = [folder, file, Some(NAME)].into_iter().flatten().collect();
+    format!("{mark}{}", parts.join(" — "))
 }
 
 /// Shows the program's icon in the title bar and the taskbar, in the sizes for the screen the window is on.

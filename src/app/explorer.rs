@@ -620,8 +620,11 @@ impl App {
         panel.current.take();
         self.list_rows(None);
         if self.is_blank() {
-            // The title has the name of the folder, and the hints depend on whether there is one.
+            // The hints depend on whether there is a folder.
             self.follow_start_page();
+        } else {
+            // The title has its name.
+            self.update_title();
         }
     }
 
