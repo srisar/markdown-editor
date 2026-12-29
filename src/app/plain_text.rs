@@ -84,7 +84,7 @@ impl App {
     }
 
     /// Shows the list of what the document can be, at the button in the toolbar or in the status bar.
-    pub(super) fn choose_kind(&self, in_toolbar: bool) {
+    pub(super) fn choose_kind(&self) {
         let mut names = vec!["Markdown".to_string(), "Plain text".to_string()];
         let mut words = vec!["Markdown md".to_string(), "Plain text txt".to_string()];
         let mut kinds = vec![Kind::Markdown, Kind::Plain];
@@ -94,14 +94,10 @@ impl App {
             kinds.push(Kind::Code(language));
         }
         let chosen = kinds.iter().position(|kind| *kind == self.kind());
-        let button = cmd::MODE_MENU;
-        let place = if in_toolbar { Some(self.toolbar_place(button)) } else { self.status_place(button) };
-        let Some(area) = place else { return };
+        let Some(area) = self.status_place(cmd::MODE_MENU) else { return };
         let fonts = Vec::new();
         let list = List { title: "languages", names, fonts, sample: "", words, can_type: false, can_search: true };
-        if !in_toolbar {
-            self.set_status_hot(Some(cmd::MODE_MENU));
-        }
+        self.set_status_hot(Some(cmd::MODE_MENU));
         let picked = picker::pick(self.hwnd, area, &self.menu_look(), &list, chosen);
         self.set_status_hot(None);
         self.focus_document();
@@ -273,7 +269,7 @@ impl App {
         match command {
             cmd::MARKDOWN if !self.shows_guide() => self.set_kind(Kind::Markdown),
             cmd::PLAIN if !self.shows_guide() => self.set_kind(Kind::Plain),
-            cmd::MODE_MENU if !self.shows_guide() => self.choose_kind(false),
+            cmd::MODE_MENU if !self.shows_guide() => self.choose_kind(),
             cmd::EOL_MENU | cmd::ENCODING_MENU => {
                 let _ = self.show_status_menu(command);
             }

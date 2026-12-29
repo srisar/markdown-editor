@@ -2514,10 +2514,6 @@ impl App {
                     self.dragging_splitter.set(true);
                     unsafe { SetCapture(self.hwnd) };
                 } else if let Some(command) = self.toolbar.command_at(x, y) {
-                    if command == cmd::MODE_MENU {
-                        self.choose_kind(true);
-                        return Some(LRESULT(0));
-                    }
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
                     self.command(if closes { cmd::FIND_CLOSE } else { command });

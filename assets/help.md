@@ -146,8 +146,7 @@ The bar above a code block changes its language and copies the code.
 ## The row with tools
 
 The second row of the toolbar has the tools for the file you are in: formatting for markdown, sorting and tidying lines
-for plain text, and comments and folding for code. Its first button changes the heading in markdown, and the language in
-the others.
+for plain text, and comments and folding for code.
 
 The arrow at the right end of the first row hides or shows it. **View > Row with tools** does the same.
 

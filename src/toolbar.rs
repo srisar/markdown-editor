@@ -312,7 +312,6 @@ fn code_buttons(state: &State, language: &'static Language) -> Vec<Button> {
     ];
     lines.extend(move_buttons(state));
     let mut groups = vec![
-        ("Language", vec![button(cmd::MODE_MENU, List(language.name), "Language…", "", true)]),
         ("Lines", lines),
         ("Blocks", vec![
             button(cmd::FOLD_ALL, Icon(icons::FOLD_ALL), "Fold all", "", folds),
@@ -334,7 +333,6 @@ fn plain_buttons(state: &State) -> Vec<Button> {
     ];
     lines.extend(move_buttons(state));
     let mut groups = vec![
-        ("Type", vec![button(cmd::MODE_MENU, Face::List(Kind::Plain.name()), "Language…", "", true)]),
         ("Lines", lines),
         ("Text", vec![
             tool(cmd::UPPER, icons::UPPER, "UPPER CASE", "Ctrl+Shift+U"),
@@ -919,13 +917,8 @@ mod tests {
             names
         };
         assert_eq!(groups(state()), ["Style", "Text", "Lists", "Blocks", "Insert"]);
-        assert_eq!(groups(code("Rust")), ["Language", "Lines", "Blocks", "Go to", "Show"]);
-        assert_eq!(groups(plain()), ["Type", "Lines", "Text", "Go to", "Show"]);
-        for (state, name) in [(code("Rust"), "Rust"), (plain(), "Plain text")] {
-            let first = second_row(&state).remove(0);
-            assert_eq!(first.command, cmd::MODE_MENU);
-            assert!(matches!(first.face, Face::List(text) if text == name));
-        }
+        assert_eq!(groups(code("Rust")), ["Lines", "Blocks", "Go to", "Show"]);
+        assert_eq!(groups(plain()), ["Lines", "Text", "Go to", "Show"]);
         assert!(second_row(&State { second: false, ..plain() }).is_empty());
     }
 
