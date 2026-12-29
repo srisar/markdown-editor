@@ -1,7 +1,7 @@
 //! New files and folders, other names, and deleting. Names are typed in the tree itself.
-use mdcore::explorer::{NEW, add_new, after_removing, check_name, stem_len};
+use mdcore::explorer::{NEW, add_new, after_removing, check_name, other_part, stem_len};
 use windows::Win32::UI::Accessibility::NotifyWinEvent;
-use windows::Win32::UI::Controls::{EM_SETMARGINS, EM_SETSEL};
+use windows::Win32::UI::Controls::{EM_GETSEL, EM_SETMARGINS, EM_SETSEL};
 
 use super::*;
 use crate::file_work;
@@ -299,6 +299,8 @@ impl App {
                 match VIRTUAL_KEY(wparam.0 as u16) {
                     VK_RETURN => self.accept_name(),
                     VK_ESCAPE => self.end_naming(),
+                    // Not while it is held down, which can still be from opening the box.
+                    VK_F2 if lparam.0 >> 30 & 1 == 0 => self.select_other_part(),
                     VK_A if has_control => unsafe {
                         SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                     },
@@ -322,6 +324,19 @@ impl App {
             _ => return None,
         }
         Some(LRESULT(0))
+    }
+
+    /// Selects the ending of the name, or the name without it.
+    fn select_other_part(&self) {
+        let name = &self.explorer.name;
+        let is_folder = name.naming.borrow().as_ref().is_some_and(|naming| naming.is_folder);
+        let (mut start, mut end) = (0u32, 0u32);
+        let ask = |message, wparam, lparam| unsafe {
+            SendMessageW(name.edit, message, Some(WPARAM(wparam)), Some(LPARAM(lparam)));
+        };
+        ask(EM_GETSEL, &raw mut start as usize, &raw mut end as isize);
+        let part = other_part(&Dialog::text_of(name.edit), is_folder, start as usize..end as usize);
+        ask(EM_SETSEL, part.start, part.end as isize);
     }
 
     /// The name in the box is another one.

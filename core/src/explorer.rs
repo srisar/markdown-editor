@@ -2,6 +2,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// The name in the row of something new, until it is typed. No file can have it.
@@ -219,6 +220,12 @@ pub fn check_name(typed: &str) -> Result<String, String> {
 pub fn stem_len(name: &str, is_folder: bool) -> usize {
     let stem = name.rfind('.').filter(|&dot| dot > 0 && !is_folder).map_or(name, |dot| &name[..dot]);
     stem.encode_utf16().count()
+}
+
+/// The ending if the name before it is selected, or else that name. Without an ending, always the whole name.
+pub fn other_part(name: &str, is_folder: bool, selected: Range<usize>) -> Range<usize> {
+    let (stem, all) = (stem_len(name, is_folder), name.encode_utf16().count());
+    if selected == (0..stem) && stem + 1 < all { stem + 1..all } else { 0..stem }
 }
 
 /// Adds the row of something new: a folder at the top of `folder`, a file before the other files. Returns false if

@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use mdcore::explorer::{
-    Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, moved, next_with, parent, position, stem_len,
-    width,
+    Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, moved, next_with, other_part, parent, position,
+    stem_len, width,
 };
 use mdcore::text::is_text;
 
@@ -207,6 +207,24 @@ fn the_ending_is_not_selected() {
     assert_eq!(stem_len("v1.2", true), 4);
     // As Windows counts, where some letters are two.
     assert_eq!(stem_len("😀.md", false), 2);
+}
+
+#[test]
+fn the_name_and_its_ending_are_selected_in_turn() {
+    assert_eq!(other_part("notes.md", false, 0..5), 6..8);
+    assert_eq!(other_part("notes.md", false, 6..8), 0..5);
+    // From anything else, it begins with the name.
+    for selected in [0..8, 3..3, 8..8, 1..5] {
+        assert_eq!(other_part("notes.md", false, selected), 0..5);
+    }
+    assert_eq!(other_part("a.test.js", false, 0..6), 7..9);
+    assert_eq!(other_part("😀.md", false, 0..2), 3..5);
+    // Without an ending, there is only the name.
+    let whole = [("LICENSE", false, 7), (".gitignore", false, 10), ("v1.2", true, 4), ("", false, 0)];
+    for (name, is_folder, len) in whole {
+        assert_eq!(other_part(name, is_folder, 0..len), 0..len, "{name:?}");
+    }
+    assert_eq!(other_part("notes.", false, 0..5), 0..5);
 }
 
 #[test]

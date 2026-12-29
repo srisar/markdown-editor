@@ -61,6 +61,8 @@ folders as the tree shows.
   or below the last row, it is about the whole folder. The button for a new file uses the folder that is selected.
 - Names are typed in the tree itself. Enter accepts, Esc or a click elsewhere cancels. A name that is taken or that Windows
   doesn't allow is refused with a line below it, and the typed name stays. A new file opens at once.
+- For another name, the name is selected without its ending. F2 again selects the ending, then the name again, and so
+  on.
 - An open file that gets another name keeps its tab, its undo steps and unsaved text. So do files in a renamed folder.
 - Delete moves to the recycle bin without a question, and closes the tabs of what is gone. It asks first if one of them
   isn't saved. Where there is no recycle bin, such as on a network drive, Windows asks whether to delete for good.
