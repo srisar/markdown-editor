@@ -28,7 +28,7 @@ To open files with a double click, go to **File > Settings > Files** and press t
 
 ## Tabs
 
-With more than one file open, each has a tab above the text. A dot in front of the name means that it isn't saved.
+With more than one file open, or with the explorer, each has a tab above the text. A dot in front of the name means that it isn't saved.
 
 | To | Press |
 | --- | --- |

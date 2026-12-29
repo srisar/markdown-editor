@@ -189,7 +189,7 @@ pub struct Settings {
     pub explorer: bool,
     pub explorer_width: i32,
     pub explorer_side: Side,
-    /// Open files and folders with one click.
+    /// Open files with one click. Folders always need only one.
     pub explorer_one_click: bool,
     /// Also show what Windows calls hidden, and folders such as `.git`.
     pub explorer_hidden: bool,

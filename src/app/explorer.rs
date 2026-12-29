@@ -782,7 +782,9 @@ impl App {
                 // Windows would take the last row for a click below it.
                 let Some(row) = self.press_row(x, y) else { return Some(LRESULT(0)) };
                 // With one click, the second one of a double click would undo what the first one did.
-                let click = if self.settings.borrow().explorer_one_click { WM_LBUTTONDOWN } else { WM_LBUTTONDBLCLK };
+                let is_folder = panel.rows.borrow()[row].is_folder;
+                let needs_one = is_folder || self.settings.borrow().explorer_one_click;
+                let click = if needs_one { WM_LBUTTONDOWN } else { WM_LBUTTONDBLCLK };
                 if message == click || self.is_on_arrow(row, x) {
                     self.use_row(row);
                 }

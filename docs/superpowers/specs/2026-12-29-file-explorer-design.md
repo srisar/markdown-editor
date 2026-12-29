@@ -18,7 +18,8 @@ Not in this step: searching inside all files, marks for Git, several folders at 
 
 ### The panel
 
-- It is beside the text, from the toolbar's lower edge to the status bar. The row of tabs is only above the text.
+- It is beside the text, from the toolbar's lower edge to the status bar. The row of tabs is only above the text. While
+  the panel is there, a single file has a tab, too.
 - The user chooses the left or the right side. Left is the default.
 - Dragging its inner edge changes the width. The text always keeps at least 320 px; in a narrower window the panel gets
   narrower first, and is then left out until there is room again.
@@ -40,9 +41,9 @@ Not in this step: searching inside all files, marks for Git, several folders at 
 ### The tree
 
 - Folders first, then files, each by name as Windows sorts them (`file2` before `file10`).
-- A click selects. A **double click** opens a file in a tab, or goes to its tab. It also opens and closes a folder. The
-  arrow of a folder needs only one click.
-- With the setting **Open files with: single click**, one click does what the double click does.
+- A click on a folder opens or closes it. A click on a file selects it, and a **double click** opens it in a tab, or
+  goes to its tab.
+- With the setting **Open files with: single click**, one click opens a file, too.
 - The file in the tab in use has the glass of what is chosen. The selected row has a faint fill in the
   same colour. Going to another tab marks its file, and opens the folders above it.
 - A file that isn't saved has a dot, as its tab does.
