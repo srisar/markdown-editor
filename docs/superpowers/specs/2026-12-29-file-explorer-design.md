@@ -57,7 +57,8 @@ folders as the tree shows.
 
 ### Changing files
 
-- A right click offers: open, new file, new folder, rename, delete, copy path, show in folder.
+- A right click offers: open, new file, new folder, rename, delete, copy path, show in folder. On the name at the top,
+  or below the last row, it is about the whole folder. The button for a new file uses the folder that is selected.
 - Names are typed in the tree itself. Enter accepts, Esc or a click elsewhere cancels. A name that is taken or that Windows
   doesn't allow is refused with a line below it, and the typed name stays. A new file opens at once.
 - An open file that gets another name keeps its tab, its undo steps and unsaved text. So do files in a renamed folder.

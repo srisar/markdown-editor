@@ -1,6 +1,7 @@
 //! Several documents in one window. `App` has the state of the one in use. That of the others waits in their tabs.
 use std::ffi::CString;
 
+use mdcore::explorer::moved;
 use mdcore::tabs;
 
 use super::*;
@@ -36,6 +37,8 @@ struct Away {
     across: isize,
     folded: Vec<usize>,
     preview: Preview,
+    /// The name before, if it got another one meanwhile, and could be of another kind now.
+    name_before: Option<PathBuf>,
     /// What the preview was parsed with, if it is that of the current text.
     parsed: Option<Option<Syntax>>,
     in_preview: bool,
@@ -228,6 +231,7 @@ impl App {
             across: self.sci.send(SCI_GETXOFFSET, 0, 0),
             folded: self.sci.folded(),
             preview: self.viewer.put_away(),
+            name_before: None,
             parsed: is_parsed.then(|| self.syntax()),
             in_preview,
         };
@@ -285,6 +289,10 @@ impl App {
         if away.in_preview {
             self.go_to_selection();
         }
+        if away.name_before.is_some() {
+            let path = self.path.borrow().clone().unwrap_or_default();
+            self.follow_name(away.name_before.as_deref(), &path);
+        }
         if self.find.focused().is_none() {
             self.focus_document();
         }
@@ -294,7 +302,57 @@ impl App {
         }
     }
 
+    /// A file, or the folder of some, has another name now. The tabs keep all they have.
+    pub(super) fn rename_tabs(&self, from: &Path, to: &Path) {
+        for path in &mut self.settings.borrow_mut().recent {
+            if let Some(now) = moved(Path::new(path), from, to) {
+                *path = now.to_string_lossy().into_owned();
+            }
+        }
+        let count = self.tabs.borrow().len();
+        for tab in 0..count {
+            let Some(now) = self.path_of(tab).and_then(|path| moved(&path, from, to)) else { continue };
+            let folder = now.parent().map(Path::to_path_buf);
+            match &mut self.tabs.borrow_mut()[tab].state {
+                State::InUse => {}
+                State::Away(away) => {
+                    away.preview.set_base(folder);
+                    let before = away.path.replace(now);
+                    away.name_before = away.name_before.take().or(before);
+                    continue;
+                }
+                State::Unread(path) => {
+                    *path = now;
+                    continue;
+                }
+            }
+            let before = self.path.replace(Some(now.clone()));
+            self.viewer.set_base(folder);
+            self.follow_name(before.as_deref(), &now);
+        }
+        self.update_title();
+        self.show_tab();
+        self.update_status();
+    }
+
     // ---- Closing
+
+    /// Closes the tabs of a file, or of those in a folder, that are gone now. Doesn't ask.
+    pub(super) fn close_deleted(&self, path: &Path) {
+        let is_deleted = |tab: usize| {
+            self.path_of(tab).is_some_and(|file| moved(&file, path, path).is_some() && files::is_gone(&file))
+        };
+        // As in `close_tabs`.
+        let (own, count) = (self.tab.get(), self.tabs.borrow().len());
+        for tab in (0..count).rev().filter(|tab| *tab != own) {
+            if is_deleted(tab) {
+                self.drop_tab(tab);
+            }
+        }
+        if is_deleted(self.tab.get()) {
+            self.remove_tab(self.tab.get());
+        }
+    }
 
     /// Closes all tabs, or all but one.
     pub(super) fn close_tabs(&self, keep: Option<usize>) {

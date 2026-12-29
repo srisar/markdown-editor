@@ -177,6 +177,12 @@ pub struct Shown {
     across: HashMap<usize, f32>,
 }
 
+impl Shown {
+    pub fn set_base(&mut self, base: Option<PathBuf>) {
+        self.base = base;
+    }
+}
+
 struct State {
     hwnd: HWND,
     /// The target of `gfx`, if that is the window.
@@ -1686,6 +1692,18 @@ impl Viewer {
     /// Shows what was put away.
     pub fn show(&self, shown: Shown) {
         self.update(|state| state.show(shown));
+    }
+
+    /// The file is in a folder with another name now.
+    pub fn set_base(&self, base: Option<PathBuf>) {
+        self.update(|state| {
+            if state.base != base {
+                state.base = base;
+                // Those that are on their way are looked for again.
+                state.pictures.retain(|_, picture| matches!(picture, Picture::Ready { .. }));
+                state.relayout();
+            }
+        });
     }
 
     /// Starts afresh for another file.

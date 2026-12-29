@@ -138,6 +138,8 @@ icons! {
     PYTHON = "\u{ED01}";
     TYPESCRIPT = "\u{F5F1}";
     OTHER_SIDE = "\u{EB31}";
+    NEW_FILE = "\u{EAA0}";
+    NEW_FOLDER = "\u{EAAB}";
 }
 
 /// The icon of a command in a menu.
@@ -232,6 +234,10 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::CLOSE_FOLDER => CLOSE,
         cmd::CLOSE_FOLDERS => FOLD_ALL,
         cmd::TREE_OPEN => OPEN,
+        cmd::TREE_NEW_FILE => NEW_FILE,
+        cmd::TREE_NEW_FOLDER => NEW_FOLDER,
+        cmd::TREE_RENAME => EDITOR,
+        cmd::TREE_DELETE => DELETE,
         cmd::EXPLORER_SIDE => OTHER_SIDE,
         cmd::EXPLORER_SETTINGS => SETTINGS,
         cmd::MARKDOWN => MARKDOWN,
@@ -254,7 +260,7 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         GO_TO | SORT | SORT_BACK => [0x0B6E63, 0x5CCFB4],
         TEXT_TOOLS | UPPER | LOWER | MARKDOWN | PRINT => [0x0A55B8, 0x6CAEFF],
         DATE | KEYBOARD => [0x1C7430, 0x7FD08A],
-        FILES | FOLDER | FOLDER_OPEN | JAVASCRIPT => [0xA86A00, 0xF2C14E],
+        FILES | FOLDER | FOLDER_OPEN | NEW_FOLDER | JAVASCRIPT => [0xA86A00, 0xF2C14E],
         CSS | PYTHON | TYPESCRIPT => [0x0A55B8, 0x6CAEFF],
         HTML => [0xB3421B, 0xFF9D7A],
         FILE_CODE => [0x6A37C2, 0xC3A2FF],

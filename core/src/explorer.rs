@@ -4,6 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+/// The name in the row of something new, until it is typed. No file can have it.
+pub const NEW: &str = "?";
+
 /// Something in a folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -81,6 +84,27 @@ impl Tree {
         self.open.remove(folder);
     }
 
+    /// Something has another name now. An open folder stays open, with all that is known of it.
+    pub fn rename(&mut self, from: &Path, to: &Path) {
+        let entries = from.parent().and_then(|folder| self.read.get_mut(folder));
+        let mut entries = entries.into_iter().flatten();
+        if let Some(entry) = entries.find(|entry| Some(entry.name.as_os_str()) == from.file_name()) {
+            entry.name = to.file_name().unwrap_or_default().to_os_string();
+        }
+        let follow = |path: PathBuf| moved(&path, from, to).unwrap_or(path);
+        self.read = self.read.drain().map(|(folder, entries)| (follow(folder), entries)).collect();
+        self.open = self.open.drain().map(follow).collect();
+    }
+
+    /// Something is gone, and what was in it, too.
+    pub fn remove(&mut self, path: &Path) {
+        if let Some(entries) = path.parent().and_then(|folder| self.read.get_mut(folder)) {
+            entries.retain(|entry| Some(entry.name.as_os_str()) != path.file_name());
+        }
+        self.read.retain(|folder, _| !folder.starts_with(path));
+        self.open.retain(|folder| !folder.starts_with(path));
+    }
+
     pub fn close_all(&mut self) {
         self.open.clear();
     }
@@ -156,6 +180,70 @@ impl Tree {
 /// Windows doesn't tell small letters from large ones.
 fn is_same(one: &OsStr, other: &OsStr) -> bool {
     one == other || one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
+}
+
+/// Where something is after `from` was renamed to `to`. `None` if it wasn't in there.
+pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    let mut goes_on = |part: &OsStr| parts.next().is_some_and(|own| is_same(own.as_os_str(), part));
+    let is_in = from.components().all(|part| goes_on(part.as_os_str()));
+    let rest = parts.as_path();
+    is_in.then(|| if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
+}
+
+/// The name as Windows will keep it, or why there can't be one like this.
+pub fn check_name(typed: &str) -> Result<String, String> {
+    // Windows leaves out dots and spaces at the end.
+    let name = typed.trim_start().trim_end_matches(|letter: char| letter == '.' || letter.is_whitespace());
+    if name.is_empty() {
+        return Err("Type a name".into());
+    }
+    if let Some(letter) = name.chars().find(|letter| "<>:\"/\\|?*".contains(*letter)) {
+        return Err(format!("A name can't have {letter} in it"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("A name can only have letters, digits and signs".into());
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    let is_port = |port| stem.strip_prefix(port).is_some_and(|number| matches!(number.as_bytes(), [b'1'..=b'9']));
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || is_port("COM") || is_port("LPT") {
+        return Err(format!("Windows keeps the name {stem} for itself"));
+    }
+    if name.encode_utf16().count() > 255 {
+        return Err("This name is too long".into());
+    }
+    Ok(name.to_string())
+}
+
+/// How much of a name is selected when it is changed, in the units of Windows. The ending of a file mostly stays.
+pub fn stem_len(name: &str, is_folder: bool) -> usize {
+    let stem = name.rfind('.').filter(|&dot| dot > 0 && !is_folder).map_or(name, |dot| &name[..dot]);
+    stem.encode_utf16().count()
+}
+
+/// Adds the row of something new: a folder at the top of `folder`, a file before the other files. Returns false if
+/// that folder can't be seen, or is closed.
+pub fn add_new(rows: &mut Vec<Row>, root: &Path, folder: &Path, is_folder: bool) -> bool {
+    let (start, depth) = if folder == root {
+        (0, 0)
+    } else {
+        match position(rows, folder) {
+            Some(row) if rows[row].is_open => (row + 1, rows[row].depth + 1),
+            _ => return false,
+        }
+    };
+    let is_behind = |row: &Row| row.depth < depth || is_folder || row.depth == depth && !row.is_folder;
+    let place = rows[start..].iter().position(is_behind).map_or(rows.len(), |place| start + place);
+    rows.insert(place, Row { path: folder.join(NEW), depth, is_folder, is_open: false });
+    true
+}
+
+/// The row to select when one is deleted: the next in its folder, or else the one before, or the folder.
+pub fn after_removing(rows: &[Row], row: usize) -> Option<usize> {
+    let depth = rows[row].depth;
+    let next = (row + 1..rows.len()).find(|&other| rows[other].depth <= depth);
+    let near = next.filter(|&next| rows[next].depth == depth);
+    near.or_else(|| rows[..row].iter().rposition(|other| other.depth <= depth))
 }
 
 /// The row of the folder that a row is in.

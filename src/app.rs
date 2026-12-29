@@ -372,7 +372,7 @@ pub fn run() -> Result<()> {
                 app.dropped(HDROP(message.wParam.0 as _));
                 continue;
             }
-            let is_elsewhere = app.find.is_field(message.hwnd) || app.explorer.list == message.hwnd;
+            let is_elsewhere = app.find.is_field(message.hwnd) || app.explorer.is_part(message.hwnd);
             let accelerators = if is_elsewhere { searching } else { accelerators };
             if app.find_key(&message)
                 || TranslateAcceleratorW(hwnd, accelerators, &message) != 0
@@ -2002,6 +2002,8 @@ impl App {
 
     /// Shows the menu of a toolbar button, and then others that the mouse or the arrow keys go to from there.
     fn show_menu(&self, which: u16) -> Result<()> {
+        // Its commands are for the document.
+        self.end_naming();
         let menus = [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU, cmd::APPEARANCE_MENU, cmd::HELP_MENU];
         let bar = MenuBar::new(menus.map(|command| (command, self.toolbar_place(command))).to_vec());
         let mut which = which;
@@ -2582,6 +2584,7 @@ impl App {
                 self.set_status_hot(None);
             }
             WM_LBUTTONDOWN => {
+                self.end_naming();
                 let (x, y) = point();
                 if self.on_splitter(x, y) {
                     self.dragging_splitter.set(true);

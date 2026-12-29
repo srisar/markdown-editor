@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use mdcore::explorer::{Entry, Found, Row, Tree, next_with, parent, position, width};
+use mdcore::explorer::{
+    Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, moved, next_with, parent, position, stem_len,
+    width,
+};
 use mdcore::text::is_text;
 
 fn file(name: &str) -> Entry {
@@ -171,4 +174,127 @@ fn programs_and_pictures_are_not_text() {
     assert!(is_text(b"") && is_text(b"fn main() {}\r\n\t") && is_text("Zoë".as_bytes()) && is_text(b"Zo\xEB"));
     assert!(is_text(b"\xFF\xFEa\0") && is_text(b"\xFE\xFF\0a"));
     assert!(!is_text(b"MZ\x90\0\x03\0") && !is_text(b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR"));
+}
+
+#[test]
+fn names_that_windows_takes() {
+    for name in ["notes.md", ".gitignore", "a b", "Zoë", "日本", "con-man.txt", "COM10", "a.b.c"] {
+        assert_eq!(check_name(name).as_deref(), Ok(name));
+    }
+    // Windows would leave these out without a word.
+    assert_eq!(check_name("  notes.md ").as_deref(), Ok("notes.md"));
+    assert_eq!(check_name("notes. .").as_deref(), Ok("notes"));
+    for name in ["", "  ", ".", "..", ". ."] {
+        assert_eq!(check_name(name).unwrap_err(), "Type a name", "{name:?}");
+    }
+    for name in ["a/b", "a\\b", "a:b", "a*", "a?", "\"a", "<a", "a>", "a|b"] {
+        assert!(check_name(name).unwrap_err().starts_with("A name can't have "), "{name:?}");
+    }
+    assert!(check_name("a\tb").is_err());
+    for name in ["con", "NUL", "aux.txt", "Com1", "lpt9.a.b", "CON .txt"] {
+        assert!(check_name(name).unwrap_err().starts_with("Windows keeps the name"), "{name:?}");
+    }
+    assert!(check_name(&"x".repeat(255)).is_ok());
+    assert_eq!(check_name(&"x".repeat(256)).unwrap_err(), "This name is too long");
+}
+
+#[test]
+fn the_ending_is_not_selected() {
+    assert_eq!(stem_len("notes.md", false), 5);
+    assert_eq!(stem_len("a.b.c", false), 3);
+    assert_eq!(stem_len(".gitignore", false), 10);
+    assert_eq!(stem_len("LICENSE", false), 7);
+    assert_eq!(stem_len("v1.2", true), 4);
+    // As Windows counts, where some letters are two.
+    assert_eq!(stem_len("😀.md", false), 2);
+}
+
+#[test]
+fn something_new_has_a_row_in_its_folder() {
+    let mut tree = tree();
+    tree.open(&at("src"));
+    let with = |folder: &Path, is_folder| {
+        let mut rows = tree.rows();
+        add_new(&mut rows, &root(), folder, is_folder).then(|| position(&rows, &folder.join(NEW)).unwrap())
+    };
+    // docs, src, src/old, src/main.rs, README.md
+    assert_eq!(with(&root(), true), Some(0));
+    assert_eq!(with(&root(), false), Some(4));
+    assert_eq!(with(&at("src"), true), Some(2));
+    assert_eq!(with(&at("src"), false), Some(3));
+    // Closed, or not there.
+    assert_eq!(with(&at("docs"), false), None);
+    assert_eq!(with(&at("none"), false), None);
+    let mut rows = tree.rows();
+    add_new(&mut rows, &root(), &at("src"), false);
+    assert_eq!((rows[3].depth, rows[3].is_folder, rows.len()), (1, false, 6));
+    let mut rows = Vec::new();
+    assert!(add_new(&mut rows, &root(), &root(), false));
+    assert_eq!((rows[0].depth, rows.len()), (0, 1));
+}
+
+#[test]
+fn a_new_file_comes_after_the_last_open_folder() {
+    let mut tree = Tree::new(root());
+    tree.fill(&root(), vec![folder("src")]);
+    tree.fill(&at("src"), vec![file("a.rs")]);
+    tree.open(&at("src"));
+    let mut rows = tree.rows();
+    assert!(add_new(&mut rows, &root(), &root(), false));
+    assert_eq!(rows.iter().map(|row| row.depth).collect::<Vec<_>>(), [0, 1, 0]);
+}
+
+#[test]
+fn a_renamed_folder_stays_open_with_all_in_it() {
+    let mut tree = tree();
+    tree.open(&at("src"));
+    tree.open(&at("src/old"));
+    tree.fill(&at("src/old"), vec![file("a.rs")]);
+    tree.rename(&at("src"), &at("code"));
+    assert_eq!(shown(&tree), ["+docs", "-code", "  -old", "    a.rs", "  main.rs", "README.md"]);
+    assert_eq!(tree.open_folders(), [at("code"), at("code/old")]);
+    assert!(!tree.was_read(&at("src")));
+    tree.rename(&at("README.md"), &at("Readme.md"));
+    assert_eq!(shown(&tree).last().unwrap(), "Readme.md");
+}
+
+#[test]
+fn what_is_deleted_leaves_the_tree() {
+    let mut tree = tree();
+    tree.open(&at("src"));
+    tree.fill(&at("src/old"), vec![]);
+    tree.remove(&at("src"));
+    assert_eq!(shown(&tree), ["+docs", "README.md"]);
+    assert!(!tree.was_read(&at("src")) && !tree.was_read(&at("src/old")));
+    assert_eq!(tree.open_folders(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn paths_follow_a_new_name() {
+    let (from, to) = (at("src"), at("code"));
+    assert_eq!(moved(&at("src"), &from, &to), Some(at("code")));
+    assert_eq!(moved(&at("src/old/a.rs"), &from, &to), Some(at("code/old/a.rs")));
+    assert_eq!(moved(&at("SRC/Main.rs"), &from, &to), Some(at("code/Main.rs")));
+    for other in [root(), at("src2"), at("docs/src"), at("sr")] {
+        assert_eq!(moved(&other, &from, &to), None, "{other:?}");
+    }
+}
+
+#[test]
+fn after_deleting_the_next_one_is_selected() {
+    let mut tree = tree();
+    tree.open(&at("src"));
+    let rows = tree.rows();
+    // docs, src, src/old, src/main.rs, README.md
+    let next = |row| after_removing(&rows, row).map(|row: usize| rows[row].name().into_owned());
+    assert_eq!(next(0).as_deref(), Some("src"));
+    assert_eq!(next(1).as_deref(), Some("README.md"));
+    assert_eq!(next(2).as_deref(), Some("main.rs"));
+    // The last one gives way to the one before it, or else to its folder.
+    assert_eq!(next(3).as_deref(), Some("old"));
+    assert_eq!(next(4).as_deref(), Some("src"));
+    tree.fill(&at("src"), vec![file("main.rs")]);
+    let rows = tree.rows();
+    assert_eq!(after_removing(&rows, 2), Some(1));
+    assert_eq!(after_removing(&rows[..1], 0), None);
 }
