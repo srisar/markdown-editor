@@ -165,6 +165,8 @@ struct State {
     look: Cell<Option<(&'static Theme, u32)>>,
     /// Where the mouse took the bar, and what was first on the screen then.
     drag: Cell<Option<(i32, usize)>>,
+    /// The mark on the thumb that the mouse was pressed at, until it moves away from there.
+    pressed: Cell<Option<usize>>,
     is_hot: Cell<bool>,
     /// How much of its right side is for the mouse of its parent, such as to drag an edge there.
     left_free: Cell<i32>,
@@ -200,6 +202,7 @@ impl ScrollBar {
                 scroll: Cell::default(),
                 look: Cell::default(),
                 drag: Cell::default(),
+                pressed: Cell::default(),
                 is_hot: Cell::default(),
                 left_free: Cell::default(),
                 marks: RefCell::default(),
@@ -302,13 +305,13 @@ impl State {
         let Some(scroll) = self.scroll.get() else { return };
         let Some((start, long)) = scroll.thumb(way, least) else { return };
         let mut first = scroll.first;
-        if !(start..start + long).contains(&at) {
-            if let Some(mark) = self.marks.borrow().at(at, way, scroll.lines, self.dpi()) {
-                let (mark, bar) = (WPARAM(mark), LPARAM(self.hwnd.0 as isize));
-                // It is on its way when this is done, as the answer can be other marks.
-                let _ = unsafe { PostMessageW(Some(self.target), WM_MARK_PRESSED, mark, bar) };
-                return;
-            }
+        let mark = self.marks.borrow().at(at, way, scroll.lines, self.dpi());
+        if (start..start + long).contains(&at) {
+            // It can also be the start of a drag.
+            self.pressed.set(mark);
+        } else if let Some(mark) = mark {
+            return self.go_to(mark);
+        } else {
             first = scroll.first_for_thumb(at - long / 2, way, least);
             self.scroll_to(first);
         }
@@ -317,8 +320,19 @@ impl State {
         unsafe { SetCapture(self.hwnd) };
     }
 
+    /// Tells that a mark was clicked, once this is done, as the answer can be other marks.
+    fn go_to(&self, mark: usize) {
+        let _ = unsafe {
+            PostMessageW(Some(self.target), WM_MARK_PRESSED, WPARAM(mark), LPARAM(self.hwnd.0 as isize))
+        };
+    }
+
     fn mouse_moved(&self, at: i32) {
         if let (Some((from, first)), Some(scroll)) = (self.drag.get(), self.scroll.get()) {
+            if self.pressed.get().is_some() && (at - from).abs() <= NEAR * self.dpi() / 96 {
+                return;
+            }
+            self.pressed.set(None);
             let (way, least) = self.way();
             return self.scroll_to(scroll.thumb_moved(first, at - from, way, least));
         }
@@ -374,10 +388,14 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 state.redraw();
             }
             WM_LBUTTONUP => {
+                if let Some(mark) = state.pressed.take() {
+                    state.go_to(mark);
+                }
                 let _ = ReleaseCapture();
             }
             WM_CAPTURECHANGED => {
                 state.drag.set(None);
+                state.pressed.set(None);
                 state.redraw();
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {

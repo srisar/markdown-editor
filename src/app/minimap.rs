@@ -32,6 +32,8 @@ pub(super) struct Minimap {
     pub hwnd: HWND,
     is_shown: Cell<bool>,
     drag: Cell<Option<Drag>>,
+    /// The mark in the box or on the bar that the mouse was pressed at, until it moves away from there.
+    pressed: Cell<Option<usize>>,
     /// Whether the mouse is over it.
     is_hot: Cell<bool>,
     /// Whether the text was changed, and the picture waits for more to come.
@@ -320,11 +322,18 @@ impl App {
                 self.map.is_hot.set(false);
                 self.map.redraw();
             }
-            WM_LBUTTONUP => unsafe {
-                let _ = ReleaseCapture();
-            },
+            WM_LBUTTONUP => {
+                let pressed = self.map.pressed.take();
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if let Some(mark) = pressed {
+                    self.go_to_match(mark);
+                }
+            }
             WM_CAPTURECHANGED => {
                 self.map.drag.set(None);
+                self.map.pressed.set(None);
                 self.map.redraw();
             }
             WM_MOUSEWHEEL => return Some(unsafe { SendMessageW(self.sci.hwnd, message, Some(wparam), Some(lparam)) }),
@@ -338,40 +347,46 @@ impl App {
         let scroll = self.map_scroll();
         let (height, least, row) = (self.map.size().1, self.scale(LEAST), self.row_height());
         let is_bar = self.map_parts()[1].contains(&x);
-        if let Some(mark) = self.mark_at(&scroll, is_bar, y) {
-            return self.go_to_match(mark);
-        }
-        if is_bar {
-            let Some((at, long)) = scroll.thumb(height, least) else { return };
-            if !(at..at + long).contains(&y) {
-                self.scroll_to(scroll.first_for_thumb(y - long / 2, height, least));
-            }
+        let thumb = scroll.thumb(height, least);
+        let is_held = if is_bar {
+            let Some((at, long)) = thumb else { return };
+            (at..at + long).contains(&y)
         } else {
             let shown = scroll.shown();
-            if !(shown.start as i32 * row..shown.end as i32 * row).contains(&y) {
-                self.scroll_to(scroll.first_around(y as f32 / row as f32));
-            }
+            (shown.start as i32 * row..shown.end as i32 * row).contains(&y)
+        };
+        let mark = self.mark_at(&scroll, is_bar, y);
+        if is_held {
+            // It can also be the start of a drag.
+            self.map.pressed.set(mark);
+        } else if let Some(mark) = mark {
+            return self.go_to_match(mark);
+        } else if let (true, Some((_, long))) = (is_bar, thumb) {
+            self.scroll_to(scroll.first_for_thumb(y - long / 2, height, least));
+        } else {
+            self.scroll_to(scroll.first_around(y as f32 / row as f32));
         }
         self.map.drag.set(Some(Drag { is_bar, y, first: self.map_scroll().first }));
     }
 
-    /// The mark at the mouse. The box and the thin bar are above the marks, as they can be dragged.
+    /// The mark at the mouse.
     fn mark_at(&self, scroll: &Scroll, is_bar: bool, y: i32) -> Option<usize> {
         let (marks, height) = (self.map.marks.borrow(), self.map.size().1);
         if is_bar {
-            let (at, long) = scroll.thumb(height, self.scale(LEAST))?;
-            let is_free = !(at..at + long).contains(&y);
-            return is_free.then(|| marks.at(y, height, scroll.lines, self.scale(96))).flatten();
+            return marks.at(y, height, scroll.lines, self.scale(96));
         }
-        let (row, shown) = (self.row_height(), scroll.shown());
-        let is_free = !(shown.start as i32 * row..shown.end as i32 * row).contains(&y);
+        let row = self.row_height();
         let place = scroll.top() as f64 + (y - row / 2) as f64 / row as f64;
-        is_free.then(|| nearest(&marks.rows, place, self.scale(NEAR) as f64 / row as f64)).flatten()
+        nearest(&marks.rows, place, self.scale(NEAR) as f64 / row as f64)
     }
 
     fn drag_map(&self, y: i32) {
         let Some(drag) = self.map.drag.get() else { return };
         let (scroll, by) = (self.map_scroll(), y - drag.y);
+        if self.map.pressed.get().is_some() && by.abs() <= self.scale(NEAR) {
+            return;
+        }
+        self.map.pressed.set(None);
         let first = if drag.is_bar {
             scroll.thumb_moved(drag.first, by, self.map.size().1, self.scale(LEAST))
         } else {
