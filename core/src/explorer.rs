@@ -85,6 +85,24 @@ impl Tree {
         self.open.clear();
     }
 
+    /// The open folders, to open them again another time. Leaves out those that are gone.
+    pub fn open_folders(&self) -> Vec<PathBuf> {
+        let is_there = |folder: &PathBuf| {
+            let entries = folder.parent().and_then(|above| self.read.get(above));
+            // Without having looked there, it can't be told.
+            entries.is_none_or(|all| all.iter().any(|entry| Some(entry.name.as_os_str()) == folder.file_name()))
+        };
+        let mut folders: Vec<_> = self.open.iter().filter(|folder| is_there(folder)).cloned().collect();
+        folders.sort();
+        folders
+    }
+
+    /// Folders that can be seen and are open, but that weren't read yet.
+    pub fn unread(&self) -> Vec<PathBuf> {
+        let rows = self.rows().into_iter();
+        rows.filter(|row| row.is_open && !self.was_read(&row.path)).map(|row| row.path).collect()
+    }
+
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         self.add_rows(&self.root, 0, &mut rows);

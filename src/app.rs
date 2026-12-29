@@ -425,6 +425,9 @@ impl App {
                 self.open_file(file);
             }
             self.drop_first_if_empty();
+            if reopens && files.is_empty() {
+                self.reopen_folder();
+            }
         }
         self.update_title();
 
@@ -478,7 +481,8 @@ impl App {
 
     /// From where to where the text and the tabs go, beside the files of a folder.
     fn text_area(&self) -> std::ops::Range<i32> {
-        self.explorer_width()..self.client().right
+        let (panel, right) = (self.explorer_width(), self.client().right);
+        if self.is_explorer_right() { 0..right - panel } else { panel..right }
     }
 
     /// Left edge of the divider between editor and preview.
@@ -498,8 +502,8 @@ impl App {
     fn arrange(&self) {
         let client = self.client();
         let (top, tabs) = (self.top(), self.tab_bar_height());
-        let (left, before) = (self.text_area().start, self.tab_bar.size().0);
-        let width = client.right - left;
+        let (area, before) = (self.text_area(), self.tab_bar.size().0);
+        let (left, width) = (area.start, area.end - area.start);
         self.arrange_explorer(top - tabs, client.bottom - self.scale(STATUS));
         unsafe {
             let shown = if tabs > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
@@ -517,7 +521,7 @@ impl App {
             View::Split => {
                 let divider = self.splitter_x();
                 let right = divider + self.scale(SPLITTER);
-                (Some((left, divider - left)), Some((right, (client.right - right).max(0))))
+                (Some((left, divider - left)), Some((right, (area.end - right).max(0))))
             }
         };
         // Without wrapping, there is room for a bar below, even while all lines are short.
@@ -688,7 +692,8 @@ impl App {
         (size + settings.zoom).max(2) as f32 / size as f32
     }
 
-    fn show_settings(&self) {
+    /// `page` is the one to show first.
+    fn show_settings(&self, page: usize) {
         let field = self.find.focused();
         let shown = viewer::font_families("").and_then(|families| {
             let settings = self.settings.borrow().clone();
@@ -696,7 +701,7 @@ impl App {
             // The language that is in the text is probably the one that needs another font.
             let script = self.sci.with_text(scripts::first_in);
             let apply = |settings: &Settings| self.apply_settings(settings);
-            settings_window::show(self.hwnd, self.menu_look(), &settings, &families, defaults, script, &apply)
+            settings_window::show(self.hwnd, self.menu_look(), &settings, &families, defaults, script, page, &apply)
         });
         match field {
             Some(field) => self.find.focus(field),
@@ -747,10 +752,13 @@ impl App {
         self.update_status();
         let places = |settings: &Settings| {
             let map = (settings.minimap, settings.minimap_width, settings.minimap_bar, settings.minimap_side);
-            (settings.toolbar, settings.toolbar_style, settings.wrap, map)
+            (settings.toolbar, settings.toolbar_style, settings.wrap, map, settings.explorer_side)
         };
         if places(&before) != places(settings) {
             self.arrange();
+        }
+        if before.explorer_hidden != settings.explorer_hidden {
+            self.follow_hidden_setting();
         }
         if before.accent() != settings.accent() {
             self.redraw();
@@ -1333,6 +1341,7 @@ impl App {
         }
         if guide.is_none() {
             (settings.open, settings.front) = self.open_files();
+            self.keep_folder(&mut settings);
         }
         if let Some(folder) = &self.config {
             // Losing settings is not worth interrupting anyone for.
@@ -1346,6 +1355,9 @@ impl App {
             let mut all = saved.map_or(own.clone(), |saved| own.merged(&self.saved.borrow(), &saved));
             if guide.is_none() {
                 (all.open, all.front) = (own.open.clone(), own.front);
+                if self.has_folder() {
+                    (all.explorer, all.folder, all.folders) = (own.explorer, own.folder.clone(), own.folders.clone());
+                }
             }
             let _ = files::save(&folder.join("settings.txt"), all.serialize().as_bytes());
             self.saved.replace(own);
@@ -2220,7 +2232,9 @@ impl App {
             cmd::HELP => self.open_guide(),
             cmd::UPDATES => self.show_window("look for updates", updates::show),
             cmd::ABOUT => self.show_window("show the window", about::show),
-            cmd::SETTINGS => self.show_settings(),
+            cmd::SETTINGS => self.show_settings(0),
+            cmd::EXPLORER_SETTINGS => self.show_settings(settings_window::EXPLORER_PAGE),
+            cmd::EXPLORER_SIDE => self.switch_explorer_side(),
             cmd::EXIT => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },

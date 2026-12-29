@@ -12,10 +12,11 @@ use crate::gloss::{Behind, Button, EDGE, ROUND};
 use crate::picker::name_window;
 use crate::tip::Tip;
 
-/// Sizes at 96 dots per inch: how wide the panel is, the least of it, and what is left for the text.
-const WIDTH: i32 = 240;
+/// Sizes at 96 dots per inch: the least width of the panel, what is left for the text, and how much of the inner edge
+/// can be dragged.
 const LEAST: i32 = 140;
 const TEXT: i32 = 320;
+const GRIP: i32 = 4;
 const ROW: i32 = 24;
 /// How much further in the files of a folder are than the folder.
 const STEP: i32 = 14;
@@ -34,6 +35,8 @@ enum Part {
     More,
     /// The button for opening a folder, while there is none.
     Open,
+    /// The edge towards the text, for the width.
+    Edge,
 }
 
 pub(super) struct Explorer {
@@ -60,6 +63,8 @@ pub(super) struct Explorer {
     hot_row: Cell<Option<usize>>,
     hot: Cell<Option<Part>>,
     pressed: Cell<Option<Part>>,
+    /// How far from the edge the mouse took it.
+    grip: Cell<i32>,
     /// Whether the list had the keyboard when another window came to the front.
     had_focus: Cell<bool>,
     /// Whether the keyboard goes to the list as soon as it has rows.
@@ -113,6 +118,7 @@ impl Explorer {
                 hot_row: Cell::default(),
                 hot: Cell::default(),
                 pressed: Cell::default(),
+                grip: Cell::default(),
                 had_focus: Cell::default(),
                 wants_focus: Cell::default(),
                 wheel: Cell::default(),
@@ -309,7 +315,12 @@ impl App {
         if !self.explorer.is_shown.get() || self.shows_guide() {
             return 0;
         }
-        tree::width(self.scale(WIDTH), self.client().right, self.scale(LEAST), self.scale(TEXT))
+        let wanted = self.scale(self.settings.borrow().explorer_width);
+        tree::width(wanted, self.client().right, self.scale(LEAST), self.scale(TEXT))
+    }
+
+    pub(super) fn is_explorer_right(&self) -> bool {
+        self.settings.borrow().explorer_side == Side::Right
     }
 
     /// Whether it is shown, or `None` where there can't be one.
@@ -334,9 +345,10 @@ impl App {
             }
             return;
         }
+        let left = if self.is_explorer_right() { self.client().right - width } else { 0 };
         let flags = SWP_NOZORDER | SWP_NOACTIVATE;
         unsafe {
-            let _ = SetWindowPos(panel.hwnd, None, 0, top, width, (bottom - top).max(0), flags | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(panel.hwnd, None, left, top, width, (bottom - top).max(0), flags | SWP_SHOWWINDOW);
         }
         self.arrange_rows();
     }
@@ -346,16 +358,20 @@ impl App {
         let (panel, (width, height)) = (&self.explorer, self.explorer.size());
         let is_empty = panel.rows.borrow().is_empty();
         let gap = self.scale(EDGE);
-        let (top, right) = (self.scale(HEADER) + gap, width - self.scale(1).max(1));
+        let (top, pixel) = (self.scale(HEADER) + gap, self.scale(1).max(1));
+        // The line along the text stays free, and the scroll bar also leaves the place for dragging.
+        let (left, right, bar_right) =
+            if self.is_explorer_right() { (pixel, width, width) } else { (0, width - pixel, width - self.scale(GRIP)) };
         let height = (height - top - gap).max(0);
         let shown = if is_empty { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
-        let place = |width: i32| unsafe {
-            let _ = SetWindowPos(panel.list, None, 0, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE | shown);
+        let place = |right: i32| unsafe {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | shown;
+            let _ = SetWindowPos(panel.list, None, left, top, right - left, height, flags);
         };
         let is_long = panel.rows.borrow().len() as i32 * self.scale(ROW) > height && !is_empty;
-        let bar = self.scale(scroll_bar::ROOM);
-        place(if is_long { right - bar } else { right });
-        panel.bar.place(is_long.then_some(RECT { left: right - bar, top, right, bottom: top + height }));
+        let bar = RECT { left: bar_right - self.scale(scroll_bar::ROOM), top, right: bar_right, bottom: top + height };
+        place(if is_long { bar.left } else { right });
+        panel.bar.place(is_long.then_some(bar));
         // In a higher window, more of the first rows can be seen.
         panel.scroll_to(panel.scroll().first);
         panel.redraw();
@@ -386,6 +402,33 @@ impl App {
 
     pub(super) fn switch_explorer(&self) {
         self.show_explorer(!self.explorer.is_shown.get());
+    }
+
+    pub(super) fn switch_explorer_side(&self) {
+        let side = if self.is_explorer_right() { Side::Left } else { Side::Right };
+        self.settings.borrow_mut().explorer_side = side;
+        self.arrange();
+    }
+
+    /// Follows the mouse with the inner edge. `x` is a place in the panel.
+    fn drag_edge(&self, x: i32) {
+        let width = self.from_outer_edge(x) + self.explorer.grip.get();
+        let (least, most) = (self.scale(LEAST), self.client().right - self.scale(TEXT));
+        let dots = unsafe { GetDpiForWindow(self.hwnd) } as i32;
+        let wanted = (width.clamp(least, most.max(least)) * 96 + dots / 2) / dots;
+        if self.settings.borrow().explorer_width != wanted {
+            self.settings.borrow_mut().explorer_width = wanted;
+            self.arrange();
+        }
+    }
+
+    /// How far a place in the panel is from the edge of the window.
+    fn from_outer_edge(&self, x: i32) -> i32 {
+        if self.is_explorer_right() { self.explorer.size().0 - x } else { x }
+    }
+
+    fn is_on_edge(&self, x: i32) -> bool {
+        self.from_outer_edge(x) >= self.explorer.size().0 - self.scale(GRIP)
     }
 
     // ---- Folders
@@ -421,10 +464,64 @@ impl App {
     pub(super) fn close_folder(&self) {
         self.set_tree(None);
         self.show_explorer(false);
+        // It was closed on purpose, so it doesn't come back.
+        let mut settings = self.settings.borrow_mut();
+        (settings.folder, settings.folders) = Default::default();
     }
 
-    fn set_tree(&self, tree: Option<Tree>) {
+    /// Opens the folder from last time, with the same folders open in it.
+    pub(super) fn reopen_folder(&self) {
+        let (folder, folders, is_shown) = {
+            let settings = self.settings.borrow();
+            (PathBuf::from(&settings.folder), settings.folders.clone(), settings.explorer)
+        };
+        if folder.as_os_str().is_empty() {
+            return;
+        }
+        let mut tree = Tree::new(folder.clone());
+        for folder in &folders {
+            tree.open(Path::new(folder));
+        }
+        self.set_tree(Some(tree));
+        self.read_folder(folder);
+        if is_shown {
+            // The start puts everything into its place later.
+            self.explorer.is_shown.set(true);
+            let _ = name_window(self.explorer.list, "Files");
+        }
+    }
+
+    /// Puts the folder into the settings, for the next time. Without one, what is there stays, as this window may have
+    /// been opened only for a file.
+    pub(super) fn keep_folder(&self, settings: &mut Settings) {
+        let tree = self.explorer.tree.borrow();
+        let Some(tree) = tree.as_ref() else { return };
+        let name = |path: &Path| path.to_string_lossy().into_owned();
+        settings.explorer = self.explorer.is_shown.get();
+        settings.folder = name(tree.root());
+        settings.folders = tree.open_folders().iter().map(|folder| name(folder)).collect();
+    }
+
+    /// The setting for hidden files is different.
+    pub(super) fn follow_hidden_setting(&self) {
+        let unread = match self.explorer.tree.borrow_mut().as_mut() {
+            Some(tree) => {
+                tree.shows_hidden = self.settings.borrow().explorer_hidden;
+                tree.unread()
+            }
+            None => return,
+        };
+        self.list_rows(None);
+        for folder in unread {
+            self.read_folder(folder);
+        }
+    }
+
+    fn set_tree(&self, mut tree: Option<Tree>) {
         let panel = &self.explorer;
+        if let Some(tree) = &mut tree {
+            tree.shows_hidden = self.settings.borrow().explorer_hidden;
+        }
         panel.number.set(panel.number.get() + 1);
         panel.tree.replace(tree);
         panel.trouble.take();
@@ -453,9 +550,17 @@ impl App {
         }
         let mut is_other = true;
         let mut trouble = None;
+        let mut unread = Vec::new();
         if let Some(tree) = panel.tree.borrow_mut().as_mut() {
             match read.entries {
-                Ok(entries) => is_other = tree.fill(&read.folder, entries),
+                Ok(entries) => {
+                    is_other = tree.fill(&read.folder, entries);
+                    if is_other {
+                        // Those in other folders were asked for already.
+                        unread = tree.unread();
+                        unread.retain(|folder| folder.parent() == Some(&read.folder));
+                    }
+                }
                 Err(error) => {
                     trouble = Some(format!("Can't read {}: {error}", read.folder.display()));
                     tree.close(&read.folder);
@@ -474,6 +579,9 @@ impl App {
         }
         if is_other {
             self.list_rows(None);
+        }
+        for folder in unread {
+            self.read_folder(folder);
         }
         let wanted = panel.wanted.take();
         if let Some(path) = wanted {
@@ -622,9 +730,19 @@ impl App {
                 // Windows would take the last row for a click below it.
                 let Some(row) = panel.row_at(x, y) else { return Some(LRESULT(0)) };
                 self.select_row(row);
-                if message == WM_LBUTTONDBLCLK || self.is_on_arrow(row, x) {
+                // With one click, the second one of a double click would undo what the first one did.
+                let click = if self.settings.borrow().explorer_one_click { WM_LBUTTONDOWN } else { WM_LBUTTONDBLCLK };
+                if message == click || self.is_on_arrow(row, x) {
                     self.use_row(row);
                 }
+            }
+            WM_NCHITTEST => {
+                let mut at = POINT { x, y };
+                unsafe {
+                    let _ = ScreenToClient(panel.hwnd, &mut at);
+                }
+                // There the mouse is for the panel.
+                return self.is_on_edge(at.x).then_some(LRESULT(HTTRANSPARENT as isize));
             }
             // The list would follow the mouse while the button is down.
             WM_LBUTTONUP => {}
@@ -738,6 +856,19 @@ impl App {
                 return Some(LRESULT(brush.0 as isize));
             },
             WM_BAR_MOVED => panel.scroll_to(wparam.0),
+            WM_SETCURSOR => {
+                let mut at = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut at);
+                    let _ = ScreenToClient(panel.hwnd, &mut at);
+                    if wparam.0 != panel.hwnd.0 as usize || !self.is_on_edge(at.x) {
+                        return None;
+                    }
+                    SetCursor(LoadCursorW(None, IDC_SIZEWE).ok());
+                }
+                return Some(LRESULT(1));
+            }
+            WM_MOUSEMOVE if panel.pressed.get() == Some(Part::Edge) => self.drag_edge(x),
             WM_MOUSEMOVE => {
                 self.set_hot_part(self.explorer_part_at(x, y));
                 track_leaving(panel.hwnd);
@@ -747,6 +878,7 @@ impl App {
                 Some(Part::More) => self.show_explorer_menu(),
                 part => {
                     panel.pressed.set(part);
+                    panel.grip.set(panel.size().0 - self.from_outer_edge(x));
                     unsafe { SetCapture(panel.hwnd) };
                     panel.redraw();
                 }
@@ -755,6 +887,9 @@ impl App {
                 let pressed = panel.pressed.take();
                 unsafe {
                     let _ = ReleaseCapture();
+                }
+                if pressed == Some(Part::Edge) {
+                    self.sync_viewer();
                 }
                 if pressed == Some(Part::Open) && self.explorer_part_at(x, y) == pressed {
                     self.choose_folder();
@@ -801,7 +936,9 @@ impl App {
 
     fn explorer_part_at(&self, x: i32, y: i32) -> Option<Part> {
         let is_in = |area: RECT| (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
-        if self.needs_folder() {
+        if self.is_on_edge(x) {
+            Some(Part::Edge)
+        } else if self.needs_folder() {
             is_in(self.open_button()).then_some(Part::Open)
         } else if is_in(self.more_button()) {
             Some(Part::More)
@@ -821,9 +958,13 @@ impl App {
         }
         let Ok(mut menu) = Menu::new() else { return };
         menu.item(cmd::CLOSE_FOLDERS, "Close all folders", true, false);
+        let side = if self.is_explorer_right() { "Move to the left side" } else { "Move to the right side" };
+        menu.item(cmd::EXPLORER_SIDE, side, true, false);
         menu.separator();
         menu.item(cmd::OPEN_FOLDER, "Open another folder…\tCtrl+Shift+O", true, false);
         menu.item(cmd::CLOSE_FOLDER, "Close the folder", true, false);
+        menu.separator();
+        menu.item(cmd::EXPLORER_SETTINGS, "Explorer settings…", true, false);
         let area = self.more_button();
         let mut at = POINT { x: area.left, y: area.bottom + self.scale(2) };
         unsafe {
@@ -889,7 +1030,9 @@ impl App {
         let whole = RECT { left: 0, top: 0, right: width, bottom: height };
         let mut canvas = Canvas::new(width, height);
         canvas.fill(whole, &[back(&look)]);
-        canvas.fill(RECT { left: width - pixel, ..whole }, &[theme.border]);
+        let is_right = self.is_explorer_right();
+        let edge = if is_right { RECT { right: pixel, ..whole } } else { RECT { left: width - pixel, ..whole } };
+        canvas.fill(edge, &[theme.border]);
         let needs_folder = self.needs_folder();
         let (more, open) = (self.more_button(), self.open_button());
         if needs_folder {
@@ -897,7 +1040,7 @@ impl App {
             let button = Button { is_glass: false, pressed, focus: panel.hot.get() == Some(Part::Open), round: ROUND };
             gloss.draw_button(&mut canvas, open, button, look.dpi);
         } else {
-            canvas.fill(RECT { top: header - pixel, bottom: header, right: width - pixel, ..whole }, &[theme.border]);
+            canvas.fill(RECT { top: header - pixel, bottom: header, ..whole }, &[theme.border]);
             if panel.hot.get() == Some(Part::More) {
                 canvas.shape(more, Round::all(look.scale(ROUND)), &[hover(&look)], 256);
             }

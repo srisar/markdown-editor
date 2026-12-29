@@ -34,7 +34,8 @@ Not in this step: searching inside all files, marks for Git, several folders at 
   Files dropped with it open in tabs.
 - Another folder takes the place of the one before. Open tabs stay.
 - When Stryk starts without a file, it opens the last folder again, with the same folders open in it. A setting turns
-  that off. A double click on a file in Windows doesn't bring the folder along.
+  that off. A double click on a file in Windows doesn't bring the folder along, or forget it. A panel that was hidden
+  stays hidden, and a folder that was closed doesn't come back.
 
 ### The tree
 

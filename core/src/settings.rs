@@ -56,7 +56,7 @@ impl Accent {
     ];
 }
 
-/// Where the minimap is.
+/// Where the minimap or the explorer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,
@@ -185,6 +185,19 @@ pub struct Settings {
     /// These files, in their order, and which of them was in front.
     pub open: Vec<String>,
     pub front: usize,
+    /// Whether the panel with the last folder was shown.
+    pub explorer: bool,
+    pub explorer_width: i32,
+    pub explorer_side: Side,
+    /// Open files and folders with one click.
+    pub explorer_one_click: bool,
+    /// Also show what Windows calls hidden, and folders such as `.git`.
+    pub explorer_hidden: bool,
+    /// Open the last folder again.
+    pub explorer_reopen: bool,
+    /// This folder, or nothing, and the folders in it that are open.
+    pub folder: String,
+    pub folders: Vec<String>,
 }
 
 pub const MAX_RECENT: usize = 10;
@@ -233,6 +246,14 @@ impl Default for Settings {
             reopen: false,
             open: Vec::new(),
             front: 0,
+            explorer: true,
+            explorer_width: 240,
+            explorer_side: Side::Left,
+            explorer_one_click: false,
+            explorer_hidden: false,
+            explorer_reopen: true,
+            folder: String::new(),
+            folders: Vec::new(),
         }
     }
 }
@@ -333,12 +354,24 @@ impl Settings {
                 ("reopen", _) => read_bool(value, &mut s.reopen),
                 ("open", _) => s.open.push(value.to_string()),
                 ("front", _) => s.front = value.parse().unwrap_or(0),
+                ("explorer", _) => read_bool(value, &mut s.explorer),
+                ("explorer_width", _) => read_number(value, 140, 2000, &mut s.explorer_width),
+                ("explorer_side", "left") => s.explorer_side = Side::Left,
+                ("explorer_side", "right") => s.explorer_side = Side::Right,
+                ("explorer_one_click", _) => read_bool(value, &mut s.explorer_one_click),
+                ("explorer_hidden", _) => read_bool(value, &mut s.explorer_hidden),
+                ("explorer_reopen", _) => read_bool(value, &mut s.explorer_reopen),
+                ("folder", _) => s.folder = value.to_string(),
+                ("folder_open", _) => s.folders.push(value.to_string()),
                 ("recent", _) if s.recent.len() < MAX_RECENT => s.recent.push(value.to_string()),
                 _ => {}
             }
         }
         if !s.reopen {
             (s.open, s.front) = (Vec::new(), 0);
+        }
+        if !s.explorer_reopen {
+            (s.folder, s.folders) = (String::new(), Vec::new());
         }
         s
     }
@@ -391,6 +424,10 @@ impl Settings {
             ("minimap", self.minimap),
             ("minimap_bar", self.minimap_bar),
             ("coloured_icons", self.coloured_icons),
+            ("explorer", self.explorer),
+            ("explorer_one_click", self.explorer_one_click),
+            ("explorer_hidden", self.explorer_hidden),
+            ("explorer_reopen", self.explorer_reopen),
         ] {
             out += &format!("{key}={}\n", on as u8);
         }
@@ -404,10 +441,12 @@ impl Settings {
         out += &format!(
             "minimap_width={}\nminimap_side={}\nminimap_colour={}\nminimap_background={}\n",
             self.minimap_width,
-            if self.minimap_side == Side::Left { "left" } else { "right" },
+            side_name(self.minimap_side),
             name_of(self.minimap_colour, &MapColour::ALL),
             name_of(self.minimap_background, &MapBackground::ALL),
         );
+        let side = side_name(self.explorer_side);
+        out += &format!("explorer_width={}\nexplorer_side={side}\n", self.explorer_width);
         out += &format!(
             "bullet={}\nnumber={}\ncode_indent={}\ncode_language={}\n",
             self.lists.bullet, self.lists.number, self.code_indent, self.code_language,
@@ -424,6 +463,12 @@ impl Settings {
                 out += &format!("open={path}\n");
             }
             out += &format!("reopen=1\nfront={}\n", self.front);
+        }
+        if self.explorer_reopen && !self.folder.is_empty() {
+            out += &format!("folder={}\n", self.folder);
+            for path in &self.folders {
+                out += &format!("folder_open={path}\n");
+            }
         }
         out
     }
@@ -483,6 +528,10 @@ fn read_name<T: Copy>(name: &str, all: &[(&str, T)], target: &mut T) {
 
 fn name_of<'a, T: PartialEq>(value: T, all: &[(&'a str, T)]) -> &'a str {
     all.iter().find(|(_, other)| *other == value).map_or("", |(name, _)| name)
+}
+
+fn side_name(side: Side) -> &'static str {
+    if side == Side::Left { "left" } else { "right" }
 }
 
 fn read_bool(value: &str, target: &mut bool) {

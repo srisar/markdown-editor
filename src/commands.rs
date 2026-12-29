@@ -55,12 +55,14 @@ pub const TAB_CLOSE_ALL: u16 = 92;
 pub const TAB_COPY_PATH: u16 = 93;
 pub const TAB_FOLDER: u16 = 94;
 pub const NEW_WINDOW: u16 = 95;
-/// For the panel with the files of a folder. The last one is about the selected row.
+/// For the panel with the files of a folder. `TREE_OPEN` is about the selected row.
 pub const EXPLORER: u16 = 96;
 pub const OPEN_FOLDER: u16 = 97;
 pub const CLOSE_FOLDER: u16 = 98;
 pub const CLOSE_FOLDERS: u16 = 99;
 pub const TREE_OPEN: u16 = 164;
+pub const EXPLORER_SIDE: u16 = 165;
+pub const EXPLORER_SETTINGS: u16 = 166;
 pub const NEW: u16 = 100;
 pub const OPEN: u16 = 101;
 pub const SAVE: u16 = 102;

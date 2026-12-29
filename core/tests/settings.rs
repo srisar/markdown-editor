@@ -47,6 +47,14 @@ fn settings_round_trip() {
         reopen: true,
         open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
         front: 1,
+        explorer: false,
+        explorer_width: 300,
+        explorer_side: Side::Right,
+        explorer_one_click: true,
+        explorer_hidden: true,
+        explorer_reopen: true,
+        folder: r"D:\a=b\é".into(),
+        folders: vec![r"D:\a=b\é\src".into(), r"D:\a=b\é\src\app".into()],
     };
     assert_eq!(Settings::parse(&s.serialize()), s);
 }
@@ -106,6 +114,35 @@ fn the_minimap_has_limits() {
         assert_eq!(s.minimap_colour, colour);
         assert!(s.serialize().contains(&format!("minimap_colour={name}\n")));
     }
+}
+
+#[test]
+fn the_explorer_has_limits() {
+    let s = Settings::parse("explorer_width=5\nexplorer_side=top\nexplorer_one_click=2");
+    assert_eq!((s.explorer_width, s.explorer_side, s.explorer_one_click), (140, Side::Left, false));
+    assert_eq!(Settings::parse("explorer_width=99999").explorer_width, 2000);
+}
+
+#[test]
+fn without_opening_the_last_folder_it_is_not_kept() {
+    let folders = vec!["D:/secret/plans".into()];
+    let s = Settings { explorer_reopen: false, folder: "D:/secret".into(), folders, ..Settings::default() };
+    assert!(!s.serialize().contains("secret"));
+    let s = Settings::parse("folder=D:/a\nfolder_open=D:/a/b\nexplorer_reopen=0");
+    assert_eq!((s.folder.as_str(), s.folders.len()), ("", 0));
+}
+
+#[test]
+fn the_folder_of_another_window_stays() {
+    let before = Settings { folder: "D:/a".into(), folders: vec!["D:/a/b".into()], ..Settings::default() };
+    let theirs = Settings { folder: "D:/c".into(), folders: vec!["D:/c/d".into()], ..before.clone() };
+    // This window had no folder of its own.
+    let all = before.merged(&before, &theirs);
+    assert_eq!((&all.folder, &all.folders), (&theirs.folder, &theirs.folders));
+    // This one closed it.
+    let closed = Settings { folder: String::new(), folders: Vec::new(), ..before.clone() };
+    let all = closed.merged(&before, &before);
+    assert_eq!((all.folder.as_str(), all.folders.len()), ("", 0));
 }
 
 #[test]

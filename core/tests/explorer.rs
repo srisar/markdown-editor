@@ -123,6 +123,28 @@ fn rows_know_their_folder() {
 }
 
 #[test]
+fn folders_that_are_open_from_last_time_are_read_one_after_another() {
+    let mut tree = Tree::new(root());
+    let (src, app) = (root().join("src"), root().join("src").join("app"));
+    for folder in [&src, &app, &root().join("gone")] {
+        tree.open(folder);
+    }
+    assert_eq!(tree.unread(), Vec::<PathBuf>::new(), "the root isn't there yet");
+    // Until it is read, nobody can say what is gone.
+    assert_eq!(tree.open_folders().len(), 3);
+    tree.fill(&root(), vec![folder("src"), folder("docs"), file("a.md")]);
+    assert_eq!(tree.unread(), [src.clone()]);
+    tree.fill(&src, vec![folder("app")]);
+    assert_eq!(tree.unread(), [app.clone()]);
+    tree.fill(&app, vec![file("b.md")]);
+    assert_eq!(tree.unread(), Vec::<PathBuf>::new());
+    assert_eq!(tree.open_folders(), [src.clone(), app.clone()]);
+    // In a closed folder, it stays open, but doesn't have to be read.
+    tree.close(&src);
+    assert_eq!((tree.unread().len(), tree.open_folders()), (0, vec![app]));
+}
+
+#[test]
 fn a_letter_goes_from_name_to_name() {
     let mut tree = Tree::new(root());
     tree.fill(&root(), vec![folder("app"), file("Äpfel"), file("b.md"), file("App.tsx"), file("éa")]);

@@ -137,6 +137,7 @@ icons! {
     JAVASCRIPT = "\u{EF0C}";
     PYTHON = "\u{ED01}";
     TYPESCRIPT = "\u{F5F1}";
+    OTHER_SIDE = "\u{EB31}";
 }
 
 /// The icon of a command in a menu.
@@ -231,6 +232,8 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::CLOSE_FOLDER => CLOSE,
         cmd::CLOSE_FOLDERS => FOLD_ALL,
         cmd::TREE_OPEN => OPEN,
+        cmd::EXPLORER_SIDE => OTHER_SIDE,
+        cmd::EXPLORER_SETTINGS => SETTINGS,
         cmd::MARKDOWN => MARKDOWN,
         cmd::PLAIN => PLAIN,
         // In the order of the kinds of alerts.
