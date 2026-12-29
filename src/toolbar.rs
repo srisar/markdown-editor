@@ -117,7 +117,8 @@ pub struct State {
     pub view: View,
     /// The heading level of the line with the caret, 0 for normal text.
     pub heading: usize,
-    /// Whether text can be changed.
+    /// Whether a document is open, and whether its text can be changed.
+    pub has_text: bool,
     pub typing: bool,
     /// Whether the caret is in a table or in code of the preview.
     pub in_table: bool,
@@ -623,6 +624,13 @@ impl Toolbar {
             let buttons = find_buttons(&state).into_iter().zip(places.buttons);
             shown.extend(buttons.map(|(button, area)| Button { area, ..button }));
         }
+        let mut hidden = hidden;
+        if !state.has_text {
+            let all = shown.iter_mut().chain(hidden.iter_mut().flatten());
+            for button in all.filter(|button| cmd::needs_text(button.command)) {
+                (button.enabled, button.active) = (false, false);
+            }
+        }
         self.hidden.replace(hidden.try_into().unwrap_or_default());
         self.shown.replace(shown);
     }
@@ -826,7 +834,7 @@ mod tests {
         State {
             view: View::Split,
             heading: 0,
-            typing: true,
+            has_text: true, typing: true,
             in_table: false,
             in_code: false,
             undo: false,

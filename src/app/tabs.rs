@@ -369,7 +369,8 @@ impl App {
         }
     }
 
-    /// Closes a tab, unless the user wants to keep what isn't saved. After the last one there is an empty document.
+    /// Closes a tab, unless the user wants to keep what isn't saved. After the last one there is the start page, or an
+    /// empty document without the explorer.
     pub(super) fn close_tab(&self, tab: usize) {
         if self.may_discard_tabs(&[tab]) {
             self.remove_tab(tab);
@@ -387,6 +388,7 @@ impl App {
             self.show_tab();
         } else {
             self.show_text("", Encoding::Utf8, None);
+            self.set_no_file(true);
             self.focus_document();
         }
     }

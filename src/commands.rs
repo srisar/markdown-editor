@@ -167,6 +167,14 @@ pub fn formats(command: u16) -> bool {
         || (HEADING..=HEADING + 6).contains(&command)
 }
 
+/// Whether a command does something with a document, and so nothing while none is open.
+pub fn needs_text(command: u16) -> bool {
+    writes(command)
+        || formats(command)
+        || matches!(command, SAVE | SAVE_AS | PRINT | TAB_CLOSE | GO_TO..=DATE | PLAIN..=UNFOLD_ALL)
+        || matches!(command, UNDO..=EOL_LF | REPLACE_ONE..=FIND_CLOSE | FIND_CASE | FIND_WORD | ROW_ABOVE..=CODE_COPY)
+}
+
 /// All shortcuts, or only those that leave the text as it is.
 pub fn accelerators(writing: bool) -> Result<HACCEL> {
     let (c, s, a) = (FCONTROL, FSHIFT, FALT);

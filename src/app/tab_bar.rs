@@ -157,10 +157,11 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 }
 
 impl App {
-    /// How high the row is, or 0 without one. A single file only has a tab beside the explorer.
+    /// How high the row is, or 0 without one. A single file only has a tab beside the explorer, and on the start page
+    /// there is nothing to show in it.
     pub(super) fn tab_bar_height(&self) -> i32 {
         let has_row = self.tabs.borrow().len() > 1 || self.explorer_width() > 0;
-        if has_row && !self.shows_guide() { self.scale(HEIGHT) } else { 0 }
+        if has_row && !self.shows_guide() && !self.is_blank() { self.scale(HEIGHT) } else { 0 }
     }
 
     /// Something about the tabs is different. Shows the one in use.

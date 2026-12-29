@@ -44,6 +44,7 @@ mod minimap;
 mod plain_text;
 mod preview_editing;
 mod source;
+mod start_page;
 mod tab_bar;
 mod table_editing;
 mod tabs;
@@ -158,6 +159,9 @@ pub struct App {
     tab: Cell<usize>,
     tab_bar: tab_bar::TabBar,
     explorer: explorer::Explorer,
+    /// Whether the document is only there because there always has to be one, and nobody asked for it.
+    no_file: Cell<bool>,
+    start_page: start_page::StartPage,
     path: RefCell<Option<PathBuf>>,
     encoding: Cell<Encoding>,
     /// Whether another encoding was chosen since the file was saved.
@@ -288,6 +292,7 @@ pub fn run() -> Result<()> {
         let state = toolbar::State {
             view: settings.view,
             heading: 0,
+            has_text: true,
             typing: settings.view != View::Preview,
             in_table: false,
             in_code: false,
@@ -324,6 +329,8 @@ pub fn run() -> Result<()> {
             tab: Cell::new(0),
             tab_bar: tab_bar::TabBar::new(hwnd, instance)?,
             explorer: explorer::Explorer::new(hwnd, instance)?,
+            no_file: Cell::new(true),
+            start_page: Default::default(),
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
@@ -545,6 +552,7 @@ impl App {
         }
         let height = (client.bottom - top - self.scale(STATUS)).max(0);
         let (editor, preview) = match self.view() {
+            _ if self.is_blank() => (None, None),
             View::Editor => (Some((left, width)), None),
             View::Preview => (None, Some((left, width))),
             View::Split => {
@@ -608,7 +616,14 @@ impl App {
         }
     }
 
+    /// Gives the keyboard to the text, or to the files while none of them is open.
     fn focus_document(&self) {
+        if self.is_blank() {
+            if !self.focus_files() {
+                let _ = unsafe { SetFocus(Some(self.hwnd)) };
+            }
+            return;
+        }
         let window = if self.view() == View::Preview || self.in_preview() { self.viewer.hwnd } else { self.sci.hwnd };
         unsafe {
             let _ = SetFocus(Some(window));
@@ -803,8 +818,13 @@ impl App {
         let name = path.as_deref().and_then(Path::file_name).map_or("Untitled".into(), |n| n.to_string_lossy());
         let name = if self.shows_guide() { "Help".into() } else { name };
         let mark = if self.modified() { "● " } else { "" };
+        let title = match self.folder_name() {
+            _ if !self.is_blank() => format!("{mark}{name} — {NAME}"),
+            Some(folder) => format!("{folder} — {NAME}"),
+            None => NAME.to_string(),
+        };
         unsafe {
-            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{mark}{name} — {NAME}")));
+            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title));
         }
         self.tab_bar.redraw();
         self.follow_tabs_later();
@@ -816,7 +836,7 @@ impl App {
 
     /// Whether the caret is where text can be typed.
     fn can_type(&self) -> bool {
-        !self.shows_guide() && (self.view() != View::Preview || self.in_preview())
+        !self.shows_guide() && !self.is_blank() && (self.view() != View::Preview || self.in_preview())
     }
 
     /// Opens the guide in a window of its own, or goes to that if it is open.
@@ -862,6 +882,7 @@ impl App {
         let state = toolbar::State {
             view: self.view(),
             heading,
+            has_text: !self.is_blank(),
             typing: self.can_type(),
             in_table: self.in_table(),
             in_code: self.in_code(),
@@ -933,7 +954,9 @@ impl App {
             }
             fill(area(0, status, client.right, client.bottom), theme.bar);
             fill(area(0, status, client.right, status + pixel), theme.border);
-            if self.view() == View::Split {
+            if self.is_blank() {
+                self.draw_start_page(dc, &look);
+            } else if self.view() == View::Split {
                 let x = self.splitter_x();
                 fill(area(x, bar, x + self.scale(SPLITTER), status), theme.bar);
             }
@@ -1133,6 +1156,9 @@ impl App {
         self.size_margins();
         self.update_title();
         self.update_status();
+        if path.is_some() {
+            self.set_no_file(false);
+        }
     }
 
     fn open(&self) {
@@ -1327,6 +1353,8 @@ impl App {
             if let Some(folder) = others.iter().find(|path| path.is_dir()) {
                 self.open_folder(folder);
             }
+        } else if self.is_blank() {
+            self.notify("Open the text first that the picture should go into");
         } else if self.is_plain() {
             self.notify("Pictures can only go into markdown");
         } else if self.in_code() || (self.view() == View::Preview && !self.in_preview()) {
@@ -2039,6 +2067,7 @@ impl App {
 
     fn menu_of(&self, which: u16) -> Result<Menu> {
         let mut menu = Menu::new()?;
+        menu.is_textless = self.is_blank();
         let in_table = self.in_table();
         // Whether text can be changed, whole paragraphs, and lines of the source.
         let editing = self.can_type();
@@ -2110,7 +2139,8 @@ impl App {
                 menu.item(cmd::COMMENT, "Comment lines\tCtrl+/", lines && self.has_comments(), false);
                 let mut endings = Menu::new()?;
                 self.add_line_endings(&mut endings);
-                menu.submenu(icons::LINE_ENDS, "Line endings", endings, self.view() != View::Preview);
+                let has_endings = self.view() != View::Preview && !self.is_blank();
+                menu.submenu(icons::LINE_ENDS, "Line endings", endings, has_endings);
                 menu.separator();
                 menu.item(cmd::FIND, "Find…\tCtrl+F", true, false);
                 menu.item(cmd::FIND_NEXT, "Find next\tF3", true, false);
@@ -2221,7 +2251,7 @@ impl App {
         if self.shows_guide() && (cmd::writes(command) || command == cmd::SETTINGS) {
             return;
         }
-        if self.is_plain() && cmd::formats(command) {
+        if self.is_plain() && cmd::formats(command) || self.is_blank() && cmd::needs_text(command) {
             return;
         }
         if command == cmd::TABLE_SIZE {
@@ -2243,8 +2273,12 @@ impl App {
                 }
             }
             cmd::NEW => {
-                self.add_tab();
-                self.show_text("", Encoding::Utf8, None);
+                // Behind the start page there is an empty one.
+                if !self.is_blank() {
+                    self.add_tab();
+                    self.show_text("", Encoding::Utf8, None);
+                }
+                self.set_no_file(false);
                 self.focus_document();
             }
             cmd::TAB_NEXT => self.go_to_neighbour(true),
@@ -2396,6 +2430,10 @@ impl App {
                 self.leave_preview();
             }
             SCN_MODIFIED => {
+                if self.sci.len() > 0 && !self.is_blank() {
+                    // Without the explorer, one can simply begin to write.
+                    self.no_file.set(false);
+                }
                 self.viewer_leads.set(self.in_preview());
                 self.text_changed();
                 self.map_typed();
@@ -2449,6 +2487,7 @@ impl App {
     fn on_splitter(&self, x: i32, y: i32) -> bool {
         let (left, client) = (self.splitter_x(), self.client());
         self.view() == View::Split
+            && !self.is_blank()
             && (left..left + self.scale(SPLITTER)).contains(&x)
             && y >= self.top()
             && y < client.bottom - self.scale(STATUS)
@@ -2583,6 +2622,7 @@ impl App {
                 } else {
                     self.set_hot(self.toolbar.button_at(x, y));
                     self.set_status_hot(self.status_at(x, y));
+                    self.set_start_hot(self.start_hint_at(x, y));
                     let mut track = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -2597,6 +2637,7 @@ impl App {
             WM_MOUSELEAVE => {
                 self.set_hot(None);
                 self.set_status_hot(None);
+                self.set_start_hot(None);
             }
             WM_LBUTTONDOWN => {
                 self.end_naming();
@@ -2608,7 +2649,7 @@ impl App {
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
                     self.command(if closes { cmd::FIND_CLOSE } else { command });
-                } else if let Some(command) = self.status_at(x, y) {
+                } else if let Some(command) = self.status_at(x, y).or_else(|| self.start_hint_at(x, y)) {
                     self.command(command);
                 }
             }

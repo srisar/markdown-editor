@@ -94,6 +94,14 @@ whose file is gone stays, as today.
 While a folder is open, Windows doesn't let other programs rename the folders above it. The folder itself and all in it
 can be renamed.
 
+### When no file is open
+
+While the explorer is shown, closing the last tab leaves no empty document behind, and neither does starting without
+a file. In place of the text there is a page with what one can do next: find a file, make a new one, open a file or a
+folder, and some shortcuts that are good to know. Those that do something can be clicked. The logo is in the bottom
+right corner. Small windows show less of it. There is no tab, the title has the name of the folder, and commands for a
+text are disabled. The keyboard goes to the files. Without the explorer, there is an empty document as before.
+
 ### Settings
 
 A page **Explorer**: side, open files with a double or a single click, show hidden files and skipped folders, open the last

@@ -213,6 +213,11 @@ impl Explorer {
         }
     }
 
+    /// Whether the files get the keyboard as soon as there are some.
+    pub fn want_focus(&self, wants: bool) {
+        self.wants_focus.set(wants);
+    }
+
     fn selected(&self) -> Option<usize> {
         usize::try_from(self.ask(LB_GETCURSEL, 0, 0)).ok().filter(|&row| row < self.rows.borrow().len())
     }
@@ -389,6 +394,24 @@ impl App {
         (!self.shows_guide()).then(|| self.explorer.is_shown.get())
     }
 
+    /// Gives the keyboard to the files if there are any in sight, or else as soon as there are some. Returns false if
+    /// not.
+    pub(super) fn focus_files(&self) -> bool {
+        let has_rows = self.explorer_width() > 0 && !self.explorer.rows.borrow().is_empty();
+        if has_rows {
+            self.explorer.focus();
+        }
+        self.explorer.want_focus(!has_rows);
+        has_rows
+    }
+
+    /// What the opened folder is called.
+    pub(super) fn folder_name(&self) -> Option<String> {
+        let tree = self.explorer.tree.borrow();
+        let root = tree.as_ref()?.root();
+        Some(root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned())
+    }
+
     pub(super) fn has_folder(&self) -> bool {
         self.explorer.tree.borrow().is_some()
     }
@@ -448,8 +471,11 @@ impl App {
             if is_shown {
                 let _ = name_window(self.explorer.list, "Files");
             }
-            self.arrange();
-            self.update_status();
+            self.follow_start_page();
+            if self.no_file.get() {
+                // What had the keyboard may be out of sight now.
+                self.focus_document();
+            }
         }
         if !is_shown {
             return;
@@ -596,6 +622,10 @@ impl App {
         // The file in use is to be found in the new one, too.
         panel.current.take();
         self.list_rows(None);
+        if self.is_blank() {
+            // The title has the name of the folder, and the hints depend on whether there is one.
+            self.follow_start_page();
+        }
     }
 
     pub(super) fn close_folders(&self) {

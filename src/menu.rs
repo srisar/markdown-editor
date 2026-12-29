@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, Result, w};
 
 use crate::canvas::Canvas;
+use crate::commands::needs_text;
 use crate::gloss::{self, Behind, EDGE, Field, Flat, Gloss};
 use crate::icons;
 use crate::theme::{Theme, bgr};
@@ -81,6 +82,8 @@ pub struct Menu {
     /// The places in `items` of those that aren't of a submenu.
     own: Vec<usize>,
     has_checks: bool,
+    /// Whether no document is open, so that nothing can be done with one.
+    pub is_textless: bool,
 }
 
 pub struct Look {
@@ -209,11 +212,13 @@ impl Look {
 
 impl Menu {
     pub fn new() -> Result<Menu> {
-        Ok(Menu { handle: unsafe { CreatePopupMenu()? }, items: Vec::new(), own: Vec::new(), has_checks: false })
+        let (handle, items, own) = (unsafe { CreatePopupMenu()? }, Vec::new(), Vec::new());
+        Ok(Menu { handle, items, own, has_checks: false, is_textless: false })
     }
 
     /// `text` may hold a shortcut after a tab.
     pub fn item(&mut self, command: u16, text: &str, enabled: bool, checked: bool) {
+        let enabled = enabled && !(self.is_textless && needs_text(command));
         self.add(icons::of(command), text, MFT_OWNERDRAW, command, enabled, checked, None);
     }
 
