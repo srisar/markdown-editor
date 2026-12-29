@@ -59,6 +59,10 @@ impl App {
         let is_root = panel.tree.borrow().as_ref().is_some_and(|tree| tree.root() == read.folder);
         match read.entries {
             Ok(entries) => {
+                if is_root {
+                    // Not before, as one that can't be read is of no use there.
+                    self.settings.borrow_mut().add_recent_folder(&read.folder.to_string_lossy());
+                }
                 // The folder is there again.
                 let is_back = is_root && !panel.trouble.take().is_empty();
                 let (mut is_other, mut unread) = (false, Vec::new());

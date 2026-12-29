@@ -32,6 +32,13 @@ The test about cancelling is for running on its own: `cargo test cancelling -- -
 - **Help > Check for updates** asks GitHub for the last release of this repository.
 - `src/default_app.rs` and `installer/stryk.iss` tell Windows the same about the files the program opens. A test
   compares them.
+- What is opened in Windows starts the program again, and that one looks for a window: `hand_over` in `src/instance.rs`.
+  First it asks all windows whether they have it open. If the saved settings want a new window, an empty one is used
+  before that. Otherwise it is the window that has the folder of the file, or the one used last. Programs up to version
+  0.25 only ask that one, which starts a newer program for them.
+- "Open with Stryk" in the right-click menu of Windows is a plain entry in the registry. The short menu of Windows 11
+  only takes entries from programs with a signed package. `RightClickMenu` = `off` in `Software\Stryk` tells the next
+  setup that the user has switched it off.
 - Up to version 0.5.0 the program was called Markdown Editor. The installer's `AppId` and the file types
   `MarkdownEditor.Document` and `MarkdownEditor.Text` stay as they are, because Windows finds older copies and the
   user's chosen program by them. `read_settings` in `src/files.rs` still finds the settings from back then.

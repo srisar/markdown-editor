@@ -58,7 +58,8 @@ impl App {
         // A slash at the end would make a folder look like a file that doesn't exist yet.
         let path = &path.components().collect::<PathBuf>();
         if path.is_dir() {
-            return self.open_folder(path);
+            // One that is open already stays as it is.
+            return if self.is_open_folder(path) { self.show_explorer(true) } else { self.open_folder(path) };
         }
         let is_shown = match self.tab_of(path) {
             Some(tab) if self.go_to_tab(tab) => true,
@@ -101,6 +102,21 @@ impl App {
         }
     }
 
+    /// Whether all of these files and folders are open here.
+    pub(super) fn has_all(&self, paths: &[PathBuf]) -> bool {
+        let is_waiting = |path| self.waiting.borrow().contains(path);
+        let tabs = self.paths();
+        // Another program waits for the answer.
+        let has_tab = |path| files::position(&tabs, path, false).is_some();
+        paths.iter().all(|path| is_waiting(path) || self.is_open_folder(path) || has_tab(path))
+    }
+
+    /// Whether there is nothing in this window, and nothing on its way.
+    pub(super) fn is_empty_window(&self) -> bool {
+        let has_one_tab = self.tabs.borrow().len() == 1;
+        !self.has_folder() && has_one_tab && self.is_untouched() && self.waiting.borrow().is_empty()
+    }
+
     /// Whether the document can give way to another. The guide does, too.
     fn is_untouched(&self) -> bool {
         let is_empty = self.path.borrow().is_none() && !self.modified() && self.sci.len() == 0;
@@ -109,7 +125,7 @@ impl App {
 
     /// The tab that has a file.
     pub(super) fn tab_of(&self, path: &Path) -> Option<usize> {
-        files::position(&self.paths(), path)
+        files::position(&self.paths(), path, true)
     }
 
     /// Starts a document beside the one in use. `show_text` has to come next.
@@ -304,10 +320,14 @@ impl App {
 
     /// A file, or the folder of some, has another name now. The tabs keep all they have.
     pub(super) fn rename_tabs(&self, from: &Path, to: &Path) {
-        for path in &mut self.settings.borrow_mut().recent {
-            if let Some(now) = moved(Path::new(path), from, to) {
-                *path = now.to_string_lossy().into_owned();
+        {
+            let settings = &mut *self.settings.borrow_mut();
+            for path in settings.recent.iter_mut().chain(&mut settings.recent_folders) {
+                if let Some(now) = moved(Path::new(path), from, to) {
+                    *path = now.to_string_lossy().into_owned();
+                }
             }
+            settings.remove_doubles();
         }
         let count = self.tabs.borrow().len();
         for tab in 0..count {
@@ -518,6 +538,7 @@ impl App {
             let settings = self.settings.borrow();
             (settings.open.clone(), settings.front)
         };
+        self.had_files.set(self.had_files.get() || !files.is_empty());
         let unread = |file: String| Tab { text: self.sci.new_text(), state: State::Unread(file.into()) };
         self.tabs.borrow_mut().extend(files.into_iter().map(unread));
         self.tabs_changed();

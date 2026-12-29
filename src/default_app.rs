@@ -18,6 +18,8 @@ const MARKDOWN: &str = "MarkdownEditor.Document";
 const TEXT: &str = "MarkdownEditor.Text";
 const CAPABILITIES: &str = r"Software\Stryk\Capabilities";
 const REGISTERED: &str = r"Software\RegisteredApplications";
+/// Says that the user doesn't want the entry in the right-click menu, so that a setup doesn't bring it back.
+const MENU_SWITCH: &str = "RightClickMenu";
 
 /// What the registry has to say for the program at `exe`: keys, names and values.
 fn entries(exe: &Path) -> Vec<(String, &'static str, String)> {
@@ -43,7 +45,70 @@ fn entries(exe: &Path) -> Vec<(String, &'static str, String)> {
         entries.push((format!(r"{CAPABILITIES}\FileAssociations"), ending, kind.to_string()));
         entries.push((format!(r"Software\Classes\{ending}\OpenWithProgids"), kind, String::new()));
     }
+    // With this, "Choose another app" has the program for every file.
+    let key = format!(r"Software\Classes\Applications\{EXE}");
+    entries.push((key.clone(), "FriendlyAppName", APP.to_string()));
+    entries.push((format!(r"{key}\shell\open\command"), "", format!("\"{exe}\" \"%1\"")));
     entries
+}
+
+/// The entries in the right-click menus of every file and folder. `base` is "Software", or another place for tests.
+fn menu_keys(base: &str) -> [String; 2] {
+    ["*", "Directory"].map(|kind| format!(r"{base}\Classes\{kind}\shell\{APP}"))
+}
+
+fn menu_entries(base: &str, exe: &Path) -> Vec<(String, &'static str, String)> {
+    let exe = exe.display();
+    let entries = |key: String| {
+        [
+            (key.clone(), "", format!("Open with {APP}")),
+            (key.clone(), "Icon", format!("{exe},0")),
+            // Or a double click on a folder, or on a file that no program opens, could open it here.
+            (key.clone(), "NeverDefault", String::new()),
+            (format!(r"{key}\command"), "", format!("\"{exe}\" \"%1\"")),
+        ]
+    };
+    menu_keys(base).into_iter().flat_map(entries).collect()
+}
+
+fn is_in_menu(base: &str) -> bool {
+    menu_keys(base).iter().all(|key| {
+        let command = read(&format!(r"{key}\command"), "");
+        command.as_deref().and_then(program).is_some_and(|exe| exe.is_file())
+    })
+}
+
+fn write_menu(base: &str, exe: &Path, on: bool) -> Result<()> {
+    let switch = format!(r"{base}\{APP}");
+    if on {
+        for (key, name, value) in menu_entries(base, exe) {
+            write(&key, name, &value)?;
+        }
+        return remove(unsafe {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(switch), &HSTRING::from(MENU_SWITCH))
+        });
+    }
+    write(&switch, MENU_SWITCH, "off")?;
+    for key in menu_keys(base) {
+        remove(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key)) })?;
+    }
+    Ok(())
+}
+
+/// What wasn't there doesn't have to be removed.
+fn remove(result: WIN32_ERROR) -> Result<()> {
+    if result == ERROR_FILE_NOT_FOUND { Ok(()) } else { result.ok() }
+}
+
+/// Whether the right-click menus of files and folders in Windows have "Open with Stryk".
+pub fn in_menu() -> bool {
+    is_in_menu("Software")
+}
+
+pub fn set_in_menu(on: bool) -> Result<()> {
+    write_menu("Software", &installed()?, on)?;
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    Ok(())
 }
 
 /// Writes text into the registry of the current user.
@@ -77,15 +142,19 @@ fn program(command: &str) -> Option<PathBuf> {
     Some(PathBuf::from(command.strip_prefix('"')?.split_once('"')?.0))
 }
 
+/// The program that opens files. Another copy that is there already stays the one, such as an installed one. One with
+/// the old name doesn't.
+fn installed() -> Result<PathBuf> {
+    let command = read(&format!(r"Software\Classes\{MARKDOWN}\shell\open\command"), "");
+    match command.as_deref().and_then(program).filter(|exe| exe.ends_with(EXE) && exe.is_file()) {
+        Some(exe) => Ok(exe),
+        None => std::env::current_exe().map_err(Error::from),
+    }
+}
+
 /// Tells Windows which files the program opens, and shows the page where the user can choose it for them.
 pub fn choose(owner: HWND) -> Result<()> {
-    // Another copy that is there already stays the one, such as an installed one. One with the old name doesn't.
-    let command = read(&format!(r"Software\Classes\{MARKDOWN}\shell\open\command"), "");
-    let exe = match command.as_deref().and_then(program).filter(|exe| exe.ends_with(EXE) && exe.is_file()) {
-        Some(exe) => exe,
-        None => std::env::current_exe().map_err(Error::from)?,
-    };
-    for (key, name, value) in entries(&exe) {
+    for (key, name, value) in entries(&installed()?) {
         write(&key, name, &value)?;
     }
     remove_old_name();
@@ -138,10 +207,12 @@ mod tests {
     fn the_installer_writes_the_same() {
         let script = include_str!("../installer/stryk.iss");
         let quoted = |text: &str| text.replace('"', "\"\"");
-        for (key, name, value) in entries(Path::new(r"{app}\{#AppExe}")) {
+        let exe = Path::new(r"{app}\{#AppExe}");
+        for (key, name, value) in entries(exe).into_iter().chain(menu_entries("Software", exe)) {
             let line = script.lines().find(|line| {
                 let line = line.replace("{#FileType}", MARKDOWN).replace("{#TextType}", TEXT);
                 let line = line.replace("{#Capabilities}", CAPABILITIES).replace("{#AppName}", APP);
+                let line = line.replace(r"Applications\{#AppExe}", &format!(r"Applications\{EXE}"));
                 let has_name = if name.is_empty() {
                     !line.contains("ValueName:")
                 } else {
@@ -162,6 +233,39 @@ mod tests {
         assert_eq!((read(&key, "Name").as_deref(), read(&key, "Other")), (Some("Größe"), None));
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&key)) }.ok().unwrap();
         assert_eq!(read(&key, "Name"), None);
+    }
+
+    #[test]
+    fn the_right_click_menu_can_be_switched() {
+        // In a place of its own, as the menu of this computer is the user's.
+        let base = format!(r"Software\Stryk test menu {}", std::process::id());
+        let exe = std::env::current_exe().unwrap();
+        assert!(!is_in_menu(&base));
+        write_menu(&base, &exe, true).unwrap();
+        assert!(is_in_menu(&base));
+        let keys = ["*", "Directory"].map(|kind| format!(r"{base}\Classes\{kind}\shell\Stryk"));
+        for key in &keys {
+            assert_eq!(read(key, "").as_deref(), Some("Open with Stryk"));
+            assert_eq!(read(&format!(r"{key}\command"), ""), Some(format!("\"{}\" \"%1\"", exe.display())));
+            // Without this, a double click on a folder, or on a file that no program opens, could open it here.
+            assert_eq!(read(key, "NeverDefault").as_deref(), Some(""));
+        }
+        assert_eq!(read(&format!(r"{base}\Stryk"), "RightClickMenu"), None);
+
+        // The next setup has to know that it isn't wanted.
+        write_menu(&base, &exe, false).unwrap();
+        assert!(!is_in_menu(&base));
+        assert_eq!(keys.map(|key| read(&key, "")), [None, None]);
+        assert_eq!(read(&format!(r"{base}\Stryk"), "RightClickMenu").as_deref(), Some("off"));
+        // Twice does no harm.
+        write_menu(&base, &exe, false).unwrap();
+        write_menu(&base, &exe, true).unwrap();
+        assert_eq!(read(&format!(r"{base}\Stryk"), "RightClickMenu"), None);
+
+        // The entry of a program that is gone does nothing.
+        write_menu(&base, Path::new(r"C:\gone\stryk.exe"), true).unwrap();
+        assert!(!is_in_menu(&base));
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&base)) }.ok().unwrap();
     }
 
     #[test]

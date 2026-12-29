@@ -70,7 +70,11 @@ Needs Windows 10 (version 1703 or later) or Windows 11, 64-bit.
 It installs for you only, so it needs no administrator rights. To update, run a newer setup; your settings stay. To
 remove it, use **Settings > Apps** in Windows.
 
-To open `.md` files with a double click, start the program, go to **File > Settings > Files** and choose it there.
+To open `.md` files with a double click, start the program, go to **File > Settings > Windows** and choose it there.
+
+Any other file, or a folder, opens with a right click and **Open with Stryk**. In Windows 11 that is below **Show more options**, or use Shift and a right click. The same page of the settings takes it out of the menu.
+
+A folder opens in a window of its own. A file opens in the window that has its folder, or else in the one you used last. **File > Settings > Files** can change both.
 
 ## Using it
 

@@ -88,6 +88,29 @@ Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueN
 Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "{#FileType}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".txt"; ValueData: "{#TextType}"
 Root: HKA; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: string; ValueName: "{#TextType}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+; The right-click menus of every file and folder. The first line of each removes it with the program, also if it was
+; switched on later.
+Root: HKA; Subkey: "Software\Classes\*\shell\{#AppName}"; Flags: dontcreatekey uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\*\shell\{#AppName}"; ValueType: string; ValueData: "Open with {#AppName}"; Check: IsMenuWanted
+Root: HKA; Subkey: "Software\Classes\*\shell\{#AppName}"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe},0"; Check: IsMenuWanted
+Root: HKA; Subkey: "Software\Classes\*\shell\{#AppName}"; ValueType: string; ValueName: "NeverDefault"; ValueData: ""; Check: IsMenuWanted
+Root: HKA; Subkey: "Software\Classes\*\shell\{#AppName}\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Check: IsMenuWanted
+Root: HKA; Subkey: "Software\Classes\Directory\shell\{#AppName}"; Flags: dontcreatekey uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Directory\shell\{#AppName}"; ValueType: string; ValueData: "Open with {#AppName}"; Check: IsMenuWanted
+Root: HKA; Subkey: "Software\Classes\Directory\shell\{#AppName}"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe},0"; Check: IsMenuWanted
+Root: HKA; Subkey: "Software\Classes\Directory\shell\{#AppName}"; ValueType: string; ValueName: "NeverDefault"; ValueData: ""; Check: IsMenuWanted
+Root: HKA; Subkey: "Software\Classes\Directory\shell\{#AppName}\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Check: IsMenuWanted
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// Not if the user has switched it off in Stryk's settings, see src/default_app.rs.
+function IsMenuWanted: Boolean;
+var
+  Switch: String;
+begin
+  Result := not (RegQueryStringValue(HKA, 'Software\Stryk', 'RightClickMenu', Switch) and (Switch = 'off'));
+end;

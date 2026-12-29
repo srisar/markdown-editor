@@ -50,7 +50,7 @@ const TABLE_ROWS: i32 = 4;
 const REMOVE_TILE: i32 = 22;
 const COLUMNS: [i32; 3] = [12, 176, 314];
 
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 9] = [
     ("Theme", icons::COLOURS),
     ("Toolbar", icons::TOOLBAR),
     ("Fonts", icons::TEXT_STYLE),
@@ -59,6 +59,7 @@ const PAGES: [(&str, &str); 8] = [
     ("Minimap", icons::MINIMAP),
     ("Explorer", icons::EXPLORER),
     ("Files", icons::FILES),
+    ("Windows", icons::WINDOW),
 ];
 /// The page with the table of languages.
 const FONTS_PAGE: usize = 2;
@@ -80,6 +81,10 @@ const STYLE: i32 = 46;
 const DEFAULT_APP: i32 = 47;
 const SCRIPT: i32 = 48;
 const SCRIPT_FONT: i32 = 49;
+const IN_MENU: i32 = 83;
+const FILES_IN: i32 = 84;
+const FOLDERS_IN: i32 = 85;
+const PLACES: [&str; 2] = ["The window I used last", "A new window"];
 /// Not next to the others, which are followed by `CHECKS`.
 const SCRIPT_TABLE: i32 = 29;
 /// `CHECK + index` into `CHECKS`.
@@ -89,6 +94,7 @@ const CHECK: i32 = 50;
 const SAMPLE: i32 = 90;
 /// The numbers before this one are for `CHECKS`.
 const THEME: i32 = 80;
+const _: () = assert!(PAGE as usize + PAGES.len() <= SCRIPT_TABLE as usize);
 const _: () = assert!(CHECK as usize + CHECKS.len() <= THEME as usize);
 const EXPLORER_SIDE: i32 = 81;
 const CLICKS: i32 = 82;
@@ -419,20 +425,31 @@ pub fn show(
     explorer.section(&dialog, icons::HISTORY, "When Stryk starts", help)?;
     explorer.checks(&dialog, LAST_FOLDER..LAST_FOLDER + 1, &mut settings)?;
 
-    let (mut files, mut openers) = (Page::new(), Vec::new());
+    let mut files = Page::new();
     files.section(&dialog, icons::HISTORY, "When Stryk starts", "The tabs you had open when you closed it.")?;
     files.checks(&dialog, REOPEN..REOPEN + 1, &mut settings)?;
+    let help = "With a double click or a right click. An empty window is used before a new one.";
+    files.section(&dialog, icons::NEW_WINDOW, "When you open something in Windows", help)?;
+    files.list(&dialog, FILES_IN, "Show files in", &PLACES, settings.files_in_new_window as usize)?;
+    files.list(&dialog, FOLDERS_IN, "Show folders in", &PLACES, settings.folders_in_new_window as usize)?;
+
+    let (mut system, mut openers) = (Page::new(), Vec::new());
     let help = "What Windows uses when you double click a file.";
-    files.section(&dialog, icons::WINDOW, "Programs that open your files", help)?;
+    system.section(&dialog, icons::FILES, "Programs that open your files", help)?;
     for ending in default_app::ENDINGS {
-        let top = files.row(&dialog, &format!("{ending} files"))?;
+        let top = system.row(&dialog, &format!("{ending} files"))?;
         openers.push(dialog.label("", LEFT + NAME, top, INNER - NAME)?);
-        files.top = top + CHECK_ROW;
+        system.top = top + CHECK_ROW;
     }
-    files.controls.extend(&openers);
+    system.controls.extend(&openers);
     let help = "Windows lets only you change this. Pick Stryk there for each kind of file.";
-    files.section(&dialog, icons::SETTINGS, "Open them with Stryk", help)?;
-    files.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, files.top, 220)?);
+    system.section(&dialog, icons::SETTINGS, "Open them with Stryk", help)?;
+    system.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, system.top, 220)?);
+    system.top += ROW;
+    let help = "For files and folders. In Windows 11, use Show more options or Shift + right click.";
+    system.section(&dialog, icons::MOUSE, "Right-click menu in Windows", help)?;
+    let (name, on) = ("Open with Stryk", default_app::in_menu());
+    system.controls.push(dialog.check_box(IN_MENU, name, on, LEFT - 6, system.top, INNER + 6)?);
     for id in [SCRIPT, LANGUAGE] {
         dialog.add_search(id, "languages");
     }
@@ -450,7 +467,7 @@ pub fn show(
         page: Cell::new(0),
         languages,
         openers,
-        pages: [looks, toolbar, fonts, editor, markdown, map, explorer, files],
+        pages: [looks, toolbar, fonts, editor, markdown, map, explorer, files, system],
     };
     window.show_page(&dialog, page);
     window.show_openers();
@@ -708,8 +725,9 @@ impl Content for SettingsWindow<'_> {
         }
     }
 
-    fn activated(&self, _dialog: &Dialog) {
+    fn activated(&self, dialog: &Dialog) {
         self.show_openers();
+        dialog.set_checked(IN_MENU, default_app::in_menu());
     }
 
     fn default_button(&self) -> i32 {
@@ -740,6 +758,12 @@ impl Content for SettingsWindow<'_> {
         } else if id == DEFAULT_APP {
             if let Err(error) = default_app::choose(dialog.window()) {
                 let text = HSTRING::from(format!("Can't show the settings of Windows: {error}"));
+                unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Stryk"), MB_ICONWARNING) };
+            }
+        } else if id == IN_MENU {
+            if let Err(error) = default_app::set_in_menu(dialog.is_checked(id)) {
+                dialog.set_checked(id, default_app::in_menu());
+                let text = HSTRING::from(format!("Can't change the menu of Windows: {error}"));
                 unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Stryk"), MB_ICONWARNING) };
             }
         } else if id == SCRIPT_FONT {
@@ -784,6 +808,10 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.explorer_side = if chosen == 0 { Side::Left } else { Side::Right });
         } else if let (CLICKS, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.explorer_one_click = chosen == 1);
+        } else if let (FILES_IN, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.files_in_new_window = chosen == 1);
+        } else if let (FOLDERS_IN, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.folders_in_new_window = chosen == 1);
         } else if let (STYLE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.toolbar_style = STYLES[chosen].1);
             self.show_colours(dialog);

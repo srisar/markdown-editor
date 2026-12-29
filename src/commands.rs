@@ -151,6 +151,8 @@ pub const CODE_LANGUAGE: u16 = 196;
 pub const CODE_COPY: u16 = 197;
 /// `RECENT + index`.
 pub const RECENT: u16 = 200;
+/// `RECENT_FOLDER + index`.
+pub const RECENT_FOLDER: u16 = 220;
 /// `TAB + index`, only in the list of tabs.
 pub const TAB: u16 = 300;
 
