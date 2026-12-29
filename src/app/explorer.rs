@@ -921,10 +921,16 @@ impl App {
 
     fn set_hot_part(&self, part: Option<Part>) {
         let panel = &self.explorer;
-        if panel.hot.replace(part) == part {
+        let before = panel.hot.replace(part);
+        if before == part {
             return;
         }
-        panel.redraw();
+        // Only the buttons look different below the mouse.
+        if [before, part].iter().any(|part| matches!(part, Some(Part::More | Part::Open))) {
+            unsafe {
+                let _ = InvalidateRect(Some(panel.hwnd), None, false);
+            }
+        }
         let header = RECT { left: 0, top: 0, right: self.more_button().left, bottom: self.scale(HEADER) };
         match (part, panel.tree.borrow().as_ref()) {
             (Some(Part::Name), Some(tree)) => panel.tip.show(0, header, &tree.root().to_string_lossy()),
@@ -1059,7 +1065,11 @@ impl App {
         }
         unsafe {
             let mut paint = PAINTSTRUCT::default();
-            let dc = BeginPaint(panel.hwnd, &mut paint);
+            let screen = BeginPaint(panel.hwnd, &mut paint);
+            // In one go, so that the background never shows without the text.
+            let dc = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, width.max(1), height.max(1));
+            let before = SelectObject(dc, bitmap.into());
             canvas.show(dc);
             let side = look.scale(PAD);
             let middle = DT_CENTER | DT_WORDBREAK;
@@ -1084,6 +1094,10 @@ impl App {
                     write(dc, "This folder is empty", look.text, area, theme.muted, middle);
                 }
             }
+            let _ = BitBlt(screen, 0, 0, width, height, Some(dc), 0, 0, SRCCOPY);
+            SelectObject(dc, before);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
             let _ = EndPaint(panel.hwnd, &paint);
         }
     }
