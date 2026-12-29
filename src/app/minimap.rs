@@ -32,7 +32,7 @@ pub(super) struct Minimap {
     pub hwnd: HWND,
     is_shown: Cell<bool>,
     drag: Cell<Option<Drag>>,
-    /// The mark in the box or on the bar that the mouse was pressed at, until it moves away from there.
+    /// The mark that the mouse was pressed at, until it moves away from there.
     pressed: Cell<Option<usize>>,
     /// Whether the mouse is over it.
     is_hot: Cell<bool>,
@@ -231,17 +231,29 @@ impl App {
         let first_of = |line| self.sci.send(SCI_VISIBLEFROMDOCLINE, line, 0).max(0) as usize;
         let line = self.sci.line_at(at);
         let (first, next) = (first_of(line), first_of(line + 1));
-        if next <= first + 1 {
+        if next == first {
+            // It is in something folded, which has its first line above.
+            return first.saturating_sub(1);
+        }
+        if next == first + 1 {
             return first;
         }
         let range = self.sci.line_range(line);
         first + row_of(range.len(), next - first, at.saturating_sub(range.start))
     }
 
-    /// Scrolls so that this place is in the middle.
+    /// Scrolls so that the caret, which is at this place, is in the middle.
     pub(super) fn scroll_around(&self, at: usize) {
-        let page = self.sci.send(SCI_LINESONSCREEN, 0, 0).max(0) as usize;
-        self.scroll_to(self.row_on_screen(at).saturating_sub(page / 2));
+        let page = self.sci.send(SCI_LINESONSCREEN, 0, 0).max(1);
+        let height = self.sci.send(SCI_TEXTHEIGHT, 0, 0).max(1);
+        // How many rows it is below the first one. A long line is divided exactly here, unlike in `row_on_screen`.
+        let below = || self.sci.send(SCI_POINTYFROMPOSITION, 0, at as isize).div_euclid(height);
+        let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
+        self.scroll_to((first + below() - page / 2).max(0) as usize);
+        if !(0..page).contains(&below()) {
+            // Lines above it were only wrapped now, as they came into sight.
+            self.sci.send(SCI_SCROLLCARET, 0, 0);
+        }
     }
 
     /// How far the editor is scrolled to the side.
@@ -355,18 +367,17 @@ impl App {
             let shown = scroll.shown();
             (shown.start as i32 * row..shown.end as i32 * row).contains(&y)
         };
-        let mark = self.mark_at(&scroll, is_bar, y);
-        if is_held {
-            // It can also be the start of a drag.
-            self.map.pressed.set(mark);
-        } else if let Some(mark) = mark {
-            return self.go_to_match(mark);
-        } else if let (true, Some((_, long))) = (is_bar, thumb) {
-            self.scroll_to(scroll.first_for_thumb(y - long / 2, height, least));
-        } else {
-            self.scroll_to(scroll.first_around(y as f32 / row as f32));
+        let first = match thumb {
+            _ if is_held => scroll.first,
+            Some((_, long)) if is_bar => scroll.first_for_thumb(y - long / 2, height, least),
+            _ => scroll.first_around(y as f32 / row as f32),
+        };
+        // A click on a mark goes there, but it can also be the start of a drag.
+        self.map.pressed.set(self.mark_at(&scroll, is_bar, y));
+        if !is_held && self.map.pressed.get().is_none() {
+            self.scroll_to(first);
         }
-        self.map.drag.set(Some(Drag { is_bar, y, first: self.map_scroll().first }));
+        self.map.drag.set(Some(Drag { is_bar, y, first }));
     }
 
     /// The mark at the mouse.

@@ -129,10 +129,14 @@ impl App {
 
     /// Goes to the match whose mark beside the text was clicked.
     pub(super) fn go_to_match(&self, index: usize) {
+        let Some(mut found) = self.find.matches.borrow().get(index).cloned() else { return };
         if self.find.stale.get() {
+            // There may be others before it now, so it is the one that is nearest to that place.
             self.look_up();
+            let matches = self.find.matches.borrow();
+            let Some(nearest) = matches.iter().min_by_key(|range| range.start.abs_diff(found.start)) else { return };
+            found = nearest.clone();
         }
-        let Some(found) = self.find.matches.borrow().get(index).cloned() else { return };
         self.select_found(found.clone());
         self.scroll_around(found.start);
     }

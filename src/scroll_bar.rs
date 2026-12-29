@@ -165,7 +165,7 @@ struct State {
     look: Cell<Option<(&'static Theme, u32)>>,
     /// Where the mouse took the bar, and what was first on the screen then.
     drag: Cell<Option<(i32, usize)>>,
-    /// The mark on the thumb that the mouse was pressed at, until it moves away from there.
+    /// The mark that the mouse was pressed at, until it moves away from there.
     pressed: Cell<Option<usize>>,
     is_hot: Cell<bool>,
     /// How much of its right side is for the mouse of its parent, such as to drag an edge there.
@@ -305,15 +305,13 @@ impl State {
         let Some(scroll) = self.scroll.get() else { return };
         let Some((start, long)) = scroll.thumb(way, least) else { return };
         let mut first = scroll.first;
-        let mark = self.marks.borrow().at(at, way, scroll.lines, self.dpi());
-        if (start..start + long).contains(&at) {
-            // It can also be the start of a drag.
-            self.pressed.set(mark);
-        } else if let Some(mark) = mark {
-            return self.go_to(mark);
-        } else {
+        // A click on a mark goes there, but it can also be the start of a drag.
+        self.pressed.set(self.marks.borrow().at(at, way, scroll.lines, self.dpi()));
+        if !(start..start + long).contains(&at) {
             first = scroll.first_for_thumb(at - long / 2, way, least);
-            self.scroll_to(first);
+            if self.pressed.get().is_none() {
+                self.scroll_to(first);
+            }
         }
         self.drag.set(Some((at, first)));
         self.redraw();
