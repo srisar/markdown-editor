@@ -170,7 +170,8 @@ impl Explorer {
     pub fn redraw(&self) {
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
-            let _ = InvalidateRect(Some(self.list), None, false);
+            // The rows paint themselves, but what is below them is only painted when it is erased.
+            let _ = InvalidateRect(Some(self.list), None, true);
         }
     }
 
