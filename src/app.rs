@@ -54,7 +54,7 @@ use crate::code_colours::FOLD_MARGIN;
 use crate::commands as cmd;
 use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
-use crate::find_bar::{FindBar, Shown};
+use crate::find_bar::{FindBar, Shown, WM_FIELD_PAINTED};
 use crate::folder;
 use crate::icons;
 use crate::instance::{self, Family};
@@ -93,6 +93,7 @@ const WM_FOLLOW_TABS: u32 = WM_APP + 5;
 const WM_FOLDER_CHANGED: u32 = WM_APP + 6;
 /// `lparam` is a `Box<folder::Walked>`.
 const WM_FOLDER_WALKED: u32 = WM_APP + 7;
+// `WM_APP + 8` is `WM_FIELD_PAINTED`.
 /// How long to wait for others that start at the same time, in milliseconds.
 const WAIT_FOR_OTHERS: u32 = 5000;
 
@@ -2642,6 +2643,7 @@ impl App {
             WM_PARSED => self.parsed(*unsafe { Box::from_raw(lparam.0 as *mut Parsed) }),
             WM_FOLDER_READ => self.folder_was_read(*unsafe { Box::from_raw(lparam.0 as *mut folder::Read) }),
             WM_FOLDER_CHANGED => self.folder_changed(*unsafe { Box::from_raw(lparam.0 as *mut folder::Changed) }),
+            WM_FIELD_PAINTED => self.find.draw_hint(HWND(wparam.0 as _), &self.menu_look()),
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),

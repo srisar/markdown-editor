@@ -8,10 +8,11 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, Result, w};
 
 use crate::dialog::Dialog;
 use crate::menu::Look;
+use crate::picker::{name_window, paint_cue};
 use crate::theme::bgr;
 
 /// Sizes at 96 dots per inch.
@@ -141,21 +142,24 @@ pub struct FindBar {
     background: Cell<HBRUSH>,
 }
 
+/// What the two fields are for.
+const HINTS: [&str; 2] = ["Find", "Replace with"];
+
 impl FindBar {
     pub fn new(owner: HWND, instance: HINSTANCE) -> Result<FindBar> {
-        let field = |hint: PCWSTR| unsafe {
+        let field = |hint: &str| unsafe {
             let style = WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
             let class = w!("EDIT");
             let none = WINDOW_EX_STYLE(0);
             let edit =
                 CreateWindowExW(none, class, None, style, 0, 0, 0, 0, Some(owner), None, Some(instance), None)?;
-            SendMessageW(edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(hint.0 as isize)));
+            let _ = name_window(edit, hint);
             let _ = SetWindowSubclass(edit, Some(field_procedure), 1, 0);
             Result::Ok(edit)
         };
         Ok(FindBar {
-            needle: field(w!("Find"))?,
-            replacement: field(w!("Replace with"))?,
+            needle: field(HINTS[0])?,
+            replacement: field(HINTS[1])?,
             shown: Cell::default(),
             case: Cell::default(),
             word: Cell::default(),
@@ -263,6 +267,11 @@ impl FindBar {
         }
     }
 
+    /// Writes what a field is for while it is empty.
+    pub fn draw_hint(&self, field: HWND, look: &Look) {
+        paint_cue(field, HINTS[(field == self.replacement) as usize], look);
+    }
+
     /// Answers `WM_CTLCOLOREDIT` for a field.
     pub fn colours(&self, dc: HDC, look: &Look) -> LRESULT {
         unsafe {
@@ -301,8 +310,7 @@ impl FindBar {
     pub fn draw(&self, dc: HDC, places: &Places, look: &Look) {
         let (theme, focus) = (look.theme(), self.focused());
         let frame = |field: HWND, area| {
-            let border = if focus == Some(field) { look.accent() } else { theme.border };
-            look.frame(dc, area, theme.editor, border);
+            look.show_box(dc, area, theme.bar, focus == Some(field));
         };
         frame(self.needle, places.needle);
         if self.shown.get() == Shown::Replace {
@@ -323,7 +331,10 @@ impl FindBar {
     }
 }
 
-/// Lets the window show its own menu for a right click.
+/// The field with the handle in `wparam` was painted.
+pub const WM_FIELD_PAINTED: u32 = WM_APP + 8;
+
+/// Lets the window show its own menu for a right click, and write in an empty field.
 extern "system" fn field_procedure(
     edit: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
 ) -> LRESULT {
@@ -333,7 +344,13 @@ extern "system" fn field_procedure(
         {
             return SendMessageW(owner, message, Some(WPARAM(edit.0 as usize)), Some(lparam));
         }
-        DefSubclassProc(edit, message, wparam, lparam)
+        let done = DefSubclassProc(edit, message, wparam, lparam);
+        if message == WM_PAINT
+            && let Ok(owner) = GetParent(edit)
+        {
+            SendMessageW(owner, WM_FIELD_PAINTED, Some(WPARAM(edit.0 as usize)), None);
+        }
+        done
     }
 }
 

@@ -475,8 +475,7 @@ impl Dialog {
             content.paint(self, dc);
             let focus = GetFocus();
             for (edit, frame) in &*self.fields.borrow() {
-                let border = if focus == *edit { self.look.accent() } else { theme.border };
-                self.look.frame(dc, *frame, theme.editor, border);
+                self.look.show_box(dc, *frame, theme.editor, focus == *edit);
             }
             let _ = EndPaint(self.window, &paint);
         }
@@ -608,17 +607,14 @@ impl Dialog {
 
     fn draw_field(&self, dc: HDC, mut area: RECT, control: HWND, focus: bool) {
         let theme = self.look.theme();
-        if self.look.glossy.get() {
-            let gloss = self.look.gloss();
-            let mut canvas = Canvas::new(area.right, area.bottom);
-            canvas.fill(area, &[theme.editor]);
-            let (round, line) = (Round::all(self.look.scale(6)), self.look.scale(1).max(1));
-            canvas.framed(area, round, line, if focus { gloss.accent } else { gloss.border }, &gloss.raised);
-            canvas.show(dc);
-        } else {
-            self.fill(dc, area, theme.editor);
-            self.look.frame(dc, area, theme.editor, if focus { self.look.accent() } else { theme.border });
-        }
+        let gloss = self.look.gloss();
+        let mut canvas = Canvas::new(area.right, area.bottom);
+        canvas.fill(area, &[theme.editor]);
+        let frame = if focus { gloss.accent } else { gloss::field_border(theme) };
+        // There is no room for light around it.
+        let field = gloss::Field { frame, has_glow: false, fill: &gloss.raised, shadow: 0 };
+        gloss.draw_field(&mut canvas, area, field, theme, self.look.dpi);
+        canvas.show(dc);
         area.left += self.look.scale(9);
         area.right -= self.look.scale(9);
         self.write(dc, icons::DOWN, area, self.look.small_icons, theme.muted, DT_RIGHT);
@@ -714,7 +710,8 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 let field = dialog.fields.borrow().iter().find(|(edit, _)| edit.0 as isize == lparam.0).copied();
                 match field {
                     Some((_, frame)) if code == EN_SETFOCUS || code == EN_KILLFOCUS => {
-                        let _ = InvalidateRect(Some(window), Some(&frame), false);
+                        let all = inside(frame, -dialog.look.scale(gloss::GLOW));
+                        let _ = InvalidateRect(Some(window), Some(&all), false);
                     }
                     _ => content.command(dialog, id, code),
                 }

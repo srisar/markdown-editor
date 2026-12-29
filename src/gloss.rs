@@ -3,7 +3,7 @@ use windows::Win32::Foundation::RECT;
 
 use mdcore::settings::Accent;
 
-use crate::canvas::{Canvas, Glass, Round, mix};
+use crate::canvas::{Canvas, Glass, Round, inside, mix};
 use crate::theme::{DARK as DARK_THEME, LIGHT as LIGHT_THEME, Theme};
 
 /// Colours. Several shades go from top to bottom.
@@ -156,6 +156,31 @@ pub struct Button {
     pub round: i32,
 }
 
+/// How far the light around a field with the focus reaches, and how round a field is, at 96 dots per inch.
+pub const GLOW: i32 = 3;
+pub const FIELD_ROUND: i32 = 6;
+
+/// A field to write in, or one that opens a list.
+#[derive(Clone, Copy)]
+pub struct Field<'a> {
+    pub frame: u32,
+    /// Whether there is light around it, as it has the focus.
+    pub has_glow: bool,
+    pub fill: &'a [u32],
+    /// How many pixels the shadow along its upper edge has. It must not reach the text.
+    pub shadow: i32,
+}
+
+/// The frame of a field without the focus. It has to be seen on every surface.
+pub fn field_border(theme: &Theme) -> u32 {
+    mix(theme.border, theme.faint, 192)
+}
+
+/// How wide the frame of a field is, in pixels.
+pub fn field_line(dpi: i32) -> i32 {
+    ((3 * dpi + 96) / 192).max(1)
+}
+
 impl Gloss {
     pub fn new(theme: &Theme, accent: Accent) -> Gloss {
         let all = if theme.dark { DARK } else { LIGHT };
@@ -227,6 +252,34 @@ impl Gloss {
         }
         let shades = if button.pressed { self.pushed } else { self.raised };
         canvas.framed(area, round, pixel, if button.focus { self.accent } else { self.border }, &shades);
+    }
+
+    /// Draws a field that is let into the surface.
+    pub fn draw_field(&self, canvas: &mut Canvas, area: RECT, field: Field, theme: &Theme, dpi: i32) {
+        let (line, radius) = (field_line(dpi), FIELD_ROUND * dpi / 96);
+        if field.has_glow {
+            // The shapes lie on each other, so there is the most light at the frame.
+            let steps = (GLOW * dpi / 96).max(1);
+            for step in 1..=steps {
+                canvas.shape(inside(area, -step), Round::all(radius + step), &[field.frame], (96 / steps) as u32);
+            }
+        } else if self.shades[0] != self.shades[1] {
+            // An edge of something glossy catches the light.
+            let pixel = (dpi / 96).max(1);
+            let below = RECT { top: area.top + pixel, bottom: area.bottom + pixel, ..area };
+            canvas.shape(below, Round::all(radius), &[self.shine], 80);
+        }
+        canvas.framed(area, Round::all(radius), line, field.frame, field.fill);
+        let area = inside(area, line);
+        for row in 0..field.shadow {
+            let left = (field.shadow - row) * if theme.dark { 110 } else { 34 } / field.shadow;
+            let fill = [mix(field.fill[0], 0, left as u32)];
+            canvas.shape(RECT { top: area.top + row, ..area }, Round::all(radius - line), &fill, 256);
+        }
+        if field.shadow > 0 {
+            let below = RECT { top: area.top + field.shadow, ..area };
+            canvas.shape(below, Round::all(radius - line), field.fill, 256);
+        }
     }
 
     /// Lays the glass over an area. With the focus, its rim stands out.
@@ -415,6 +468,40 @@ mod tests {
         assert_eq!(column(false, false, true), [DARK.accent, raised[0], raised[2]]);
         assert_eq!(column(true, false, true)[0], DARK.focus);
         assert_ne!(column(true, true, false), column(true, false, false));
+    }
+
+    #[test]
+    fn a_field_can_be_seen_and_shows_where_the_keyboard_is() {
+        for theme in [&DARK_THEME, &LIGHT_THEME] {
+            for (gloss, dpi, line) in [
+                (Gloss::new(theme, Accent::Blue), 96, 2), (Gloss::soft(theme, Accent::Gold), 144, 2),
+                (Gloss::new(theme, Accent::Rose), 192, 3), (Gloss::soft(theme, Accent::Teal), 288, 5),
+            ] {
+                let draw = |focus| {
+                    let mut canvas = Canvas::new(200, 130);
+                    canvas.fill(area(200, 130), &[theme.bar]);
+                    let frame = if focus { gloss.accent } else { field_border(theme) };
+                    let field = Field { frame, has_glow: focus, fill: &[theme.editor], shadow: 3 };
+                    gloss.draw_field(&mut canvas, inside(area(200, 130), 20), field, theme, dpi);
+                    canvas
+                };
+                let (rest, focus) = (draw(false), draw(true));
+                let border = field_border(theme);
+                assert!(contrast(border, theme.editor) >= 2.0 && contrast(border, theme.bar) >= 1.7, "{border:x}");
+                let across = |canvas: &Canvas, x| canvas.at(x, 65);
+                for x in 20..20 + line {
+                    assert_eq!([across(&rest, x), across(&focus, x)], [border, gloss.accent], "{dpi}");
+                }
+                assert_eq!([across(&rest, 20 + line), across(&focus, 20 + line)], [theme.editor; 2]);
+                // It is let into the surface: there is a shadow along the top, but none behind the text.
+                assert_ne!(rest.at(100, 20 + line), theme.editor);
+                assert_eq!(rest.at(100, 20 + line + 3), theme.editor);
+                // The light around it gets weaker with the distance.
+                let away = |x| contrast(across(&focus, x), theme.bar);
+                assert!(away(19) > away(18) && away(18) > 1.0, "{dpi}");
+                assert_eq!([across(&rest, 19), across(&focus, 5)], [theme.bar; 2]);
+            }
+        }
     }
 
     #[test]

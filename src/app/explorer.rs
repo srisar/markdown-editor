@@ -1209,8 +1209,7 @@ impl App {
                 }
             }
             if is_finding {
-                let border = if panel.has_focus() { gloss.accent } else { theme.border };
-                canvas.framed(self.find_frame(), Round::all(look.scale(ROUND)), pixel, border, &[theme.editor]);
+                look.draw_box(&mut canvas, self.find_frame(), panel.has_focus().then_some(gloss.accent));
             }
         }
         unsafe {
@@ -1285,9 +1284,7 @@ impl App {
         let round = Round::all(look.scale(ROUND));
         if is_naming {
             let border = if panel.name.is_refused() { theme.alerts[4] } else { gloss.accent };
-            let pixel = look.scale(1).max(1);
-            let frame = name_frame(row, width, height, &look);
-            canvas.framed(frame, Round::all(look.scale(4)), pixel, border, &[theme.editor]);
+            look.draw_box(&mut canvas, name_frame(row, width, height, &look), Some(border));
         } else if is_current {
             gloss.draw_behind(&mut canvas, whole, Behind::Chosen, look.dpi);
             if is_selected && has_focus {

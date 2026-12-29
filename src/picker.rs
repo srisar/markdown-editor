@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::canvas::{Canvas, Round};
+use crate::canvas::Canvas;
 use crate::gloss::{Behind, EDGE, Gloss};
 use crate::icons;
 use crate::menu::{self, Look, round};
@@ -28,12 +28,11 @@ use crate::viewer::colour;
 
 /// Sizes at 96 dots per inch.
 const WIDTH: i32 = 320;
-const SEARCH: i32 = 38;
+const SEARCH: i32 = 44;
 const ROW: i32 = 32;
 const ROWS: i32 = 11;
 const PAD: i32 = 12;
-/// The part with the search box in the glossy look, and the space around the box.
-const GLOSSY_SEARCH: i32 = 44;
+/// The space around the search box.
 const AROUND: i32 = 7;
 /// The thin bar for scrolling: the room for it, how wide it is, and its least height.
 const LEAST: i32 = 24;
@@ -197,12 +196,12 @@ fn header(look: &Look, names: &List) -> i32 {
     if !names.can_search {
         return 1;
     }
-    look.scale(if look.glossy.get() { GLOSSY_SEARCH } else { SEARCH })
+    look.scale(SEARCH)
 }
 
 /// Where the icon for searching starts.
 fn icon_left(look: &Look) -> i32 {
-    look.scale(if look.glossy.get() { AROUND + 8 } else { PAD })
+    look.scale(AROUND + 8)
 }
 
 /// The room above and below the names.
@@ -539,20 +538,14 @@ impl Picker<'_> {
         };
         if !self.names.can_search {
             // The names start at the border.
-        } else if look.glossy.get() {
+        } else {
             let gloss = look.gloss();
-            canvas.fill(top, &[gloss.shades[0], surface(look)]);
+            canvas.fill(top, &[gloss.shades[0], if look.glossy.get() { surface(look) } else { gloss.shades[1] }]);
             canvas.fill(RECT { top: header - 2 * pixel, bottom: header - pixel, ..client }, &gloss.line[..1]);
             canvas.fill(RECT { top: header - pixel, ..top }, &gloss.line[1..]);
-            // The box is let into the surface, so it has a bright line below.
-            let (side, round) = (look.scale(AROUND), Round::all(look.scale(6)));
+            let side = look.scale(AROUND);
             let area = RECT { left: side, top: side, right: client.right - side, bottom: header - side - pixel };
-            let below = RECT { top: area.top + pixel, bottom: area.bottom + pixel, ..area };
-            canvas.shape(below, round, &[gloss.shine], 256);
-            canvas.framed(area, round, pixel, gloss.accent, &[theme.editor]);
-        } else {
-            canvas.fill(top, &[theme.editor]);
-            canvas.fill(RECT { top: header - 1, ..top }, &[theme.border]);
+            look.draw_box(&mut canvas, area, Some(gloss.accent));
         }
         for edge in [
             RECT { bottom: 1, ..client },
