@@ -22,7 +22,7 @@ use crate::theme;
 use crate::viewer;
 
 const WIDTH: i32 = 640;
-const HEIGHT: i32 = 510;
+const HEIGHT: i32 = 524;
 const SIDE: i32 = 156;
 const PAD: i32 = 20;
 const ROW: i32 = 40;
@@ -80,6 +80,7 @@ const STYLE: i32 = 46;
 const DEFAULT_APP: i32 = 47;
 const SCRIPT: i32 = 48;
 const SCRIPT_FONT: i32 = 49;
+const IN_MENU: i32 = 83;
 /// Not next to the others, which are followed by `CHECKS`.
 const SCRIPT_TABLE: i32 = 29;
 /// `CHECK + index` into `CHECKS`.
@@ -433,6 +434,11 @@ pub fn show(
     let help = "Windows lets only you change this. Pick Stryk there for each kind of file.";
     files.section(&dialog, icons::SETTINGS, "Open them with Stryk", help)?;
     files.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, files.top, 220)?);
+    files.top += ROW;
+    let help = "For every file. Windows 11 has it below Show more options, or use Shift + right click.";
+    files.section(&dialog, icons::MOUSE, "Right-click menu of files in Windows", help)?;
+    let (name, on) = ("Open with Stryk", default_app::in_menu());
+    files.controls.push(dialog.check_box(IN_MENU, name, on, LEFT - 6, files.top, INNER + 6)?);
     for id in [SCRIPT, LANGUAGE] {
         dialog.add_search(id, "languages");
     }
@@ -740,6 +746,11 @@ impl Content for SettingsWindow<'_> {
         } else if id == DEFAULT_APP {
             if let Err(error) = default_app::choose(dialog.window()) {
                 let text = HSTRING::from(format!("Can't show the settings of Windows: {error}"));
+                unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Stryk"), MB_ICONWARNING) };
+            }
+        } else if id == IN_MENU {
+            if let Err(error) = default_app::set_in_menu(dialog.is_checked(id)) {
+                let text = HSTRING::from(format!("Can't change the menu of Windows: {error}"));
                 unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Stryk"), MB_ICONWARNING) };
             }
         } else if id == SCRIPT_FONT {

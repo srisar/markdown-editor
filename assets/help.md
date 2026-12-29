@@ -72,6 +72,9 @@ If there are more tabs than fit, turn the mouse wheel over them, or click the ar
 
 **File > Settings > Files** has a setting to open the files from last time when Stryk starts.
 
+There you can also add **Open with Stryk** to the menu that Windows shows when you right click on a file, or take it
+away. In Windows 11 it is below **Show more options**. Shift and a right click shows that menu at once.
+
 ## The minimap
 
 Without a preview beside it, the text has a small picture of itself at its right edge, in place of the scroll bar. The box

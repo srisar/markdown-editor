@@ -118,6 +118,7 @@ icons! {
     KEYBOARD = "\u{EBD6}";
     INDENT = "\u{EB92}";
     WINDOW = "\u{EFE6}";
+    MOUSE = "\u{EAF9}";
     COMMENT = "\u{F588}";
     PARTNER = "\u{EBCD}";
     FOLDING = "\u{FAFA}";
@@ -265,7 +266,7 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         HTML => [0xB3421B, 0xFF9D7A],
         FILE_CODE => [0x6A37C2, 0xC3A2FF],
         INDENT => [0x0B6E63, 0x5CCFB4],
-        WINDOW => [0x6A37C2, 0xC3A2FF],
+        WINDOW | MOUSE => [0x6A37C2, 0xC3A2FF],
         FIND | REPLACE | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
         ROW_ABOVE | ROW_BELOW | COLUMN_BEFORE | COLUMN_AFTER => [0x0B6E63, 0x5CCFB4],
         UPDATES | BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],
