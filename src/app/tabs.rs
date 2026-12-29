@@ -380,7 +380,7 @@ impl App {
                 (*was_modified || !self.is_tab_modified(tab)) && files::is_gone(file)
             })
         };
-        // As in `close_tabs`.
+        // As in `remove_tabs`.
         let (own, count) = (self.tab.get(), self.tabs.borrow().len());
         for tab in (0..count).rev().filter(|tab| *tab != own) {
             if is_deleted(tab) {
@@ -396,14 +396,19 @@ impl App {
     pub(super) fn close_tabs(&self, keep: Option<usize>) {
         let others: Vec<_> = (0..self.tabs.borrow().len()).filter(|tab| Some(*tab) != keep).collect();
         if self.may_discard_tabs(&others) {
-            let own = self.tab.get();
-            // From the end, so that the others keep their places. The one in use is last, so that no other is shown.
-            for tab in others.into_iter().rev().filter(|tab| *tab != own) {
-                self.drop_tab(tab);
-            }
-            if Some(own) != keep {
-                self.remove_tab(self.tab.get());
-            }
+            self.remove_tabs(keep);
+        }
+    }
+
+    /// The same without asking. What isn't saved is lost.
+    pub(super) fn remove_tabs(&self, keep: Option<usize>) {
+        let (own, count) = (self.tab.get(), self.tabs.borrow().len());
+        // From the end, so that the others keep their places. The one in use is last, so that no other is shown.
+        for tab in (0..count).rev().filter(|tab| *tab != own && Some(*tab) != keep) {
+            self.drop_tab(tab);
+        }
+        if Some(own) != keep {
+            self.remove_tab(self.tab.get());
         }
     }
 

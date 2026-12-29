@@ -548,9 +548,14 @@ impl App {
         self.show_explorer(true);
     }
 
+    /// Closes the folder and all files, unless the user wants to keep what isn't saved.
     pub(super) fn close_folder(&self) {
+        if !self.may_discard_all() {
+            return;
+        }
         self.set_tree(None);
         self.show_explorer(false);
+        self.remove_tabs(None);
         // It was closed on purpose, so it doesn't come back.
         let mut settings = self.settings.borrow_mut();
         (settings.folder, settings.folders) = Default::default();
