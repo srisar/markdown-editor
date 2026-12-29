@@ -72,17 +72,23 @@ impl Family {
         let refuses = |window: &HWND| unsafe {
             !GetPropW(*window, REFUSES).is_invalid() && !IsHungAppWindow(*window).as_bool()
         };
-        let windows: Vec<_> = self.windows().filter(refuses).collect();
-        let is_taken = |why| windows.iter().any(|window| ask(*window, why, paths));
-        if is_taken(IF_OPEN) {
-            return true;
+        let mut windows: Vec<_> = self.windows().filter(refuses).collect();
+        // One that doesn't answer isn't asked again: that would take as long once more.
+        let mut silent = Vec::new();
+        for window in &windows {
+            match ask(*window, IF_OPEN, paths) {
+                TAKEN => return true,
+                0 => silent.push(*window),
+                _ => {}
+            }
         }
         if wants_own {
-            return is_taken(IF_EMPTY);
+            windows.retain(|window| !silent.contains(window));
+            return windows.iter().any(|window| ask(*window, IF_EMPTY, paths) == TAKEN);
         }
         let file = paths.first().filter(|_| !has_folder);
         let window = file.and_then(|file| self.with_folder_of(file)).or_else(|| self.last_used());
-        window.is_some_and(|window| ask(window, ANY, paths))
+        window.is_some_and(|window| !silent.contains(&window) && ask(window, ANY, paths) == TAKEN)
     }
 
     /// Where the windows are.
@@ -116,8 +122,8 @@ impl Family {
     }
 }
 
-/// Whether the window takes the paths. Then it is shown.
-fn ask(window: HWND, why: usize, paths: &[PathBuf]) -> bool {
+/// What the window answers. If it takes the paths, it is shown.
+fn ask(window: HWND, why: usize, paths: &[PathBuf]) -> isize {
     let text = pack(paths);
     let data = COPYDATASTRUCT {
         dwData: PATHS,
@@ -130,8 +136,8 @@ fn ask(window: HWND, why: usize, paths: &[PathBuf]) -> bool {
             window, WM_COPYDATA, WPARAM(why), LPARAM(&raw const data as isize), SMTO_ABORTIFHUNG, PATIENCE,
             Some(&mut answer),
         );
-        if answer == 0 || answer as isize == REFUSED {
-            return false;
+        if answer as isize != TAKEN {
+            return answer as isize;
         }
         if IsIconic(window).as_bool() {
             let _ = ShowWindowAsync(window, SW_RESTORE);
@@ -139,7 +145,7 @@ fn ask(window: HWND, why: usize, paths: &[PathBuf]) -> bool {
         // This program was just started by the user, and so it may do that. A dialog comes with its window.
         let _ = SetForegroundWindow(GetLastActivePopup(window));
     }
-    true
+    TAKEN
 }
 
 /// FNV-1a, which stays the same in every version of the program.
