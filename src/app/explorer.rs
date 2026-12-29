@@ -440,9 +440,10 @@ impl App {
         let gap = self.scale(EDGE);
         let top = self.tab_row_height() + gap + self.place_find_box();
         let pixel = self.scale(1).max(1);
-        // The line along the text stays free, and the scroll bar also leaves the place for dragging.
-        let (left, right, bar_right) =
-            if self.is_explorer_right() { (pixel, width, width) } else { (0, width - pixel, width - self.scale(GRIP)) };
+        // The line along the text stays free. Between it and the scroll bar, the edge can be dragged.
+        let is_right = self.is_explorer_right();
+        let (left, right) = if is_right { (pixel, width) } else { (0, width - pixel) };
+        panel.bar.leave_free(if is_right { 0 } else { self.scale(GRIP) - pixel });
         let height = (height - top - gap).max(0);
         let shown = if is_empty { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
         let place = |right: i32| unsafe {
@@ -450,7 +451,7 @@ impl App {
             let _ = SetWindowPos(panel.list, None, left, top, right - left, height, flags);
         };
         let is_long = panel.rows.borrow().len() as i32 * self.scale(ROW) > height && !is_empty;
-        let bar = RECT { left: bar_right - self.scale(scroll_bar::ROOM), top, right: bar_right, bottom: top + height };
+        let bar = RECT { left: right - self.scale(scroll_bar::ROOM), top, right, bottom: top + height };
         place(if is_long { bar.left } else { right });
         panel.bar.place(is_long.then_some(bar));
         // In a higher window, more of the first rows can be seen.

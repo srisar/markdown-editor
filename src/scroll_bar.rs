@@ -104,6 +104,8 @@ struct State {
     /// Where the mouse took the bar, and what was first on the screen then.
     drag: Cell<Option<(i32, usize)>>,
     is_hot: Cell<bool>,
+    /// How much of its right side is for the mouse of its parent, such as to drag an edge there.
+    left_free: Cell<i32>,
 }
 
 impl ScrollBar {
@@ -136,6 +138,7 @@ impl ScrollBar {
                 look: Cell::default(),
                 drag: Cell::default(),
                 is_hot: Cell::default(),
+                left_free: Cell::default(),
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::ptr::from_ref(&*state) as isize);
             Ok(ScrollBar { state })
@@ -158,6 +161,11 @@ impl ScrollBar {
                 self.state.hwnd, None, left, top, right - left, bottom - top, SWP_NOZORDER | SWP_NOACTIVATE | shown,
             );
         }
+    }
+
+    /// Leaves the mouse on this much of its right side to its parent.
+    pub fn leave_free(&self, width: i32) {
+        self.state.left_free.set(width);
     }
 
     /// Whether this bar sent `WM_BAR_MOVED`.
@@ -186,6 +194,15 @@ impl State {
             let _ = GetClientRect(self.hwnd, &mut client);
         }
         client
+    }
+
+    /// Whether this place on the screen is in the part for its parent.
+    fn is_free(&self, place: LPARAM) -> bool {
+        let mut at = POINT { x: place.0 as i16 as i32, y: (place.0 >> 16) as i16 as i32 };
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut at);
+        }
+        at.x >= self.client().right - self.left_free.get()
     }
 
     fn dpi(&self) -> i32 {
@@ -269,6 +286,7 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
         let at = || if state.is_across { lparam.0 as i16 as i32 } else { (lparam.0 >> 16) as i16 as i32 };
         match message {
             WM_ERASEBKGND => return LRESULT(1),
+            WM_NCHITTEST if state.is_free(lparam) => return LRESULT(HTTRANSPARENT as isize),
             WM_PAINT => state.paint(),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => state.press(at()),
             WM_MOUSEMOVE => state.mouse_moved(at()),
