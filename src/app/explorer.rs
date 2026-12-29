@@ -1073,14 +1073,9 @@ impl App {
         }
     }
 
-    /// Where the name of the folder and the buttons are. On a shelf, they are in line with the names of the tabs.
-    fn name_room(&self) -> std::ops::Range<i32> {
-        if Skin::of(&self.menu_look()).has_shelf { self.tab_room() } else { 0..self.tab_row_height() }
-    }
-
     fn more_button(&self) -> RECT {
         let (size, right) = (self.scale(MORE), self.explorer.size().0 - self.scale(6));
-        let room = self.name_room();
+        let room = self.tab_room();
         let top = (room.start + room.end - size) / 2;
         RECT { left: right - size, top, right, bottom: top + size }
     }
@@ -1243,21 +1238,16 @@ impl App {
             gloss.draw_button(&mut canvas, open, button, look.dpi);
         } else {
             let top = RECT { bottom: header, ..whole };
-            if skin.has_shelf {
-                draw_row(&mut canvas, top, skin, |size| look.scale(size));
-                canvas.fill(RECT { top: 0, bottom: self.tab_room().end, ..edge }, &[skin.border]);
-            } else {
-                canvas.fill(RECT { top: header - pixel, ..top }, &[theme.border]);
-            }
+            draw_row(&mut canvas, top, skin, |size| look.scale(size));
+            canvas.fill(RECT { top: 0, bottom: self.tab_room().end, ..edge }, &[skin.border]);
             for (part, area) in [(Part::Find, find), (Part::New, new), (Part::More, more)] {
                 let is_on = part == Part::Find && is_finding;
                 let round = Round::all(look.scale(ROUND));
                 if is_on {
-                    let behind = if skin.has_shelf { mix(skin.back[0], skin.back[1], 128) } else { back(&look) };
+                    let behind = mix(skin.back[0], skin.back[1], 128);
                     canvas.shape(area, round, &[mix(behind, gloss.accent, 60)], 256);
                 } else if panel.hot.get() == Some(part) {
-                    let (fill, amount) = if skin.has_shelf { skin.hover } else { (hover(&look), 256) };
-                    canvas.shape(area, round, &[fill], amount);
+                    canvas.shape(area, round, &[skin.hover.0], skin.hover.1);
                 }
             }
             if is_finding {
@@ -1285,7 +1275,7 @@ impl App {
                 write(dc, text, look.text, area, theme.muted, middle);
                 write(dc, OPEN_LABEL, look.text, open, theme.text, DT_CENTER | line);
             } else if let Some(tree) = panel.tree.borrow().as_ref() {
-                let room = self.name_room();
+                let room = self.tab_room();
                 let area = RECT { left: side, top: room.start, right: find.left - look.scale(4), bottom: room.end };
                 let root = tree.root();
                 let name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy();

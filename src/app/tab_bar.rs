@@ -6,7 +6,7 @@ use super::*;
 use crate::canvas::{Canvas, Round, mix};
 use crate::tip::Tip;
 
-/// Sizes at 96 dots per inch. Below this height, there can be a shelf.
+/// Sizes at 96 dots per inch. The shelf is below this height.
 const HEIGHT: i32 = 33;
 /// The strip that the tab in use stands on.
 const SHELF: i32 = 2;
@@ -52,30 +52,30 @@ struct Drag {
 pub(super) struct Skin {
     pub back: [u32; 2],
     line: u32,
-    /// The tab in use, which joins the text below it, or the shelf.
+    /// The tab in use, which joins the shelf: a strip in its colour below all tabs and the name of the folder.
     tab: [u32; 2],
     pub border: u32,
     /// How much a button under the mouse differs from the row.
     pub hover: (u32, u32),
-    /// Whether a strip in the colour of the tab in use goes below all tabs, and also below the name of the folder.
-    pub has_shelf: bool,
+    /// How much light falls on the upper edge of a tab.
+    shine: u32,
 }
 
 const GROUPS_DARK: Skin = Skin {
-    back: [0x24272B; 2],
-    line: 0x15171A,
-    tab: [0x1C1E21; 2],
-    border: 0x3A3F46,
+    back: [0x292D32, 0x202327],
+    line: 0x121416,
+    tab: [0x3D434A, 0x32373D],
+    border: 0x15171A,
     hover: (0xFFFFFF, 18),
-    has_shelf: false,
+    shine: 20,
 };
 const GROUPS_LIGHT: Skin = Skin {
-    back: [0xE3E9F1; 2],
-    line: 0xB9C4D2,
-    tab: [0xFFFFFF; 2],
-    border: 0xB9C4D2,
+    back: [0xE6ECF4, 0xD6DFEA],
+    line: 0xA9B6C7,
+    tab: [0xFFFFFF, 0xF4F7FB],
+    border: 0xAFBBCB,
     hover: (0xFFFFFF, 130),
-    has_shelf: false,
+    shine: 20,
 };
 const GLOSSY_DARK: Skin = Skin {
     back: [0x2D3136, 0x1D2023],
@@ -83,7 +83,7 @@ const GLOSSY_DARK: Skin = Skin {
     tab: [0x4C525A, 0x363B41],
     border: 0x101214,
     hover: (0xFFFFFF, 18),
-    has_shelf: true,
+    shine: 36,
 };
 const GLOSSY_LIGHT: Skin = Skin {
     back: [0xE2E6EB, 0xC3C9D1],
@@ -91,7 +91,7 @@ const GLOSSY_LIGHT: Skin = Skin {
     tab: [0xFFFFFF, 0xEDF0F3],
     border: 0x9DA5B0,
     hover: (0xFFFFFF, 110),
-    has_shelf: true,
+    shine: 36,
 };
 
 impl Skin {
@@ -106,7 +106,7 @@ impl Skin {
 
     /// How high the shelf is, with the line below it.
     fn foot(&self, scale: impl Fn(i32) -> i32) -> i32 {
-        if self.has_shelf { scale(SHELF) + scale(1).max(1) } else { 0 }
+        scale(SHELF) + scale(1).max(1)
     }
 }
 
@@ -600,12 +600,10 @@ pub(super) fn draw_row(canvas: &mut Canvas, area: RECT, skin: &Skin, scale: impl
     draw_foot(canvas, area, skin, scale);
 }
 
-/// The shelf, if there is one. It covers the ends of the tabs.
+/// The shelf. It covers the ends of the tabs.
 fn draw_foot(canvas: &mut Canvas, area: RECT, skin: &Skin, scale: impl Fn(i32) -> i32 + Copy) {
-    if skin.has_shelf {
-        canvas.fill(RECT { top: area.bottom - skin.foot(scale), ..area }, &[skin.tab[1]]);
-        canvas.fill(RECT { top: area.bottom - scale(1).max(1), ..area }, &[skin.line]);
-    }
+    canvas.fill(RECT { top: area.bottom - skin.foot(scale), ..area }, &[skin.tab[1]]);
+    canvas.fill(RECT { top: area.bottom - scale(1).max(1), ..area }, &[skin.line]);
 }
 
 /// Draws the tab in use, or the one under the mouse: a little lower and fainter, and still above the line.
@@ -621,15 +619,11 @@ fn draw_tab(canvas: &mut Canvas, area: RECT, skin: &Skin, is_active: bool, scale
     let shade = |row: i32| mix(first, last, (row.min(rows) * 256 / rows) as u32);
     let shades: Vec<_> = (0..(whole.bottom - top - 2 * pixel).max(1)).map(shade).collect();
     canvas.framed(RECT { top, ..whole }, round, pixel, skin.border, &shades);
-    if skin.has_shelf {
-        // Light falls on its upper edge.
-        let (left, width) = (area.left + scale(ROUND), area.right - area.left - 2 * scale(ROUND));
-        canvas.tint(left, top + pixel, width, pixel, 0xFFFFFF, 36);
+    let (left, width) = (area.left + scale(ROUND), area.right - area.left - 2 * scale(ROUND));
+    canvas.tint(left, top + pixel, width, pixel, 0xFFFFFF, skin.shine);
+    if !is_active {
+        canvas.fill(RECT { top: area.bottom - pixel, ..area }, &[skin.line]);
     }
-    if is_active {
-        return;
-    }
-    canvas.fill(RECT { top: area.bottom - pixel, ..area }, &[skin.line]);
 }
 
 /// Opens the folder of a file, with the file selected.
@@ -706,8 +700,8 @@ mod tests {
     }
 
     #[test]
-    fn the_glossy_tab_in_use_stands_on_a_shelf() {
-        for skin in [&GLOSSY_DARK, &GLOSSY_LIGHT] {
+    fn the_tab_in_use_stands_on_a_shelf() {
+        for skin in SKINS {
             for tab in [None, Some(false), Some(true)] {
                 let (canvas, floor) = row(skin, tab);
                 // It has the colour of the tab, from one end of the row to the other, and a line below.
@@ -718,6 +712,5 @@ mod tests {
                 assert_eq!(canvas.at(0, floor - 1), skin.line);
             }
         }
-        assert_eq!([&GROUPS_DARK, &GROUPS_LIGHT].map(|skin| skin.foot(|size| size)), [0; 2]);
     }
 }
