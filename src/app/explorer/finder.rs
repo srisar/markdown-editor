@@ -108,8 +108,11 @@ impl App {
         if self.explorer_width() == 0 {
             self.show_explorer(true);
         }
-        if self.explorer_width() == 0 || self.needs_folder() {
+        if self.explorer_width() == 0 {
             return;
+        }
+        if self.needs_folder() {
+            return self.notify(&panel.trouble.borrow());
         }
         if !panel.finder.is_open.get() {
             panel.finder.back.replace(panel.selected().map(|row| panel.rows.borrow()[row].path.clone()));

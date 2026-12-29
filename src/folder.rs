@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use mdcore::explorer::{Changes, Entry, is_skipped};
+use mdcore::explorer::{Changes, Entry, is_reachable, is_skipped};
 use mdcore::file_search::Files;
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
@@ -21,6 +21,8 @@ use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitFo
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result};
+
+use crate::file_work::long;
 
 /// Asks for a folder, at first showing `start`.
 pub fn choose(owner: HWND, start: Option<&Path>) -> Result<Option<PathBuf>> {
@@ -53,11 +55,14 @@ pub struct Read {
 
 /// Reads a folder and sends `message` to the window, with a `Box<Read>` in `lparam`.
 pub fn read_later(window: HWND, message: u32, number: usize, folder: PathBuf) {
-    let window = window.0 as isize;
-    std::thread::spawn(move || {
+    let (window, name) = (window.0 as isize, folder.clone());
+    let done = std::thread::Builder::new().spawn(move || {
         let entries = read(&folder);
         send(window, message, Read { number, folder, entries });
     });
+    if let Err(error) = done {
+        send(window, message, Read { number, folder: name, entries: Err(error) });
+    }
 }
 
 /// Sends `message` with a `Box<T>` in `lparam`.
@@ -97,7 +102,8 @@ pub fn walk_later(
 ) -> Walk {
     let (window, stop) = (window.0 as isize, Arc::new(AtomicBool::new(false)));
     let walk_there = Walk(stop.clone());
-    std::thread::spawn(move || {
+    // Without a thread nothing is found, which is better than to end the program.
+    let _ = std::thread::Builder::new().spawn(move || {
         std::thread::sleep(delay);
         let start = Instant::now();
         if let Some(files) = walk(&folder, shows_hidden, MOST, &stop) {
@@ -163,13 +169,13 @@ impl Drop for Watch {
 pub fn watch(window: HWND, message: u32, number: usize, folder: PathBuf) -> Option<Watch> {
     let (window, stop) = (window.0 as isize, event(true).ok()?);
     let watch = Watch(stop.clone());
-    std::thread::spawn(move || {
+    let done = std::thread::Builder::new().spawn(move || {
         let tell = |changes| send(window, message, Changed { number, changes });
         if follow(&folder, &stop, |changes| tell(Some(changes))).is_err() {
             tell(None);
         }
     });
-    Some(watch)
+    done.ok().map(|_| watch)
 }
 
 /// Programs often change many files at once. They are told together after this time.
@@ -185,7 +191,7 @@ fn follow(folder: &Path, stop: &OwnedHandle, tell: impl Fn(Changes)) -> Result<(
     let place = unsafe {
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED;
-        let (name, access) = (HSTRING::from(folder), FILE_LIST_DIRECTORY.0);
+        let (name, access) = (long(folder), FILE_LIST_DIRECTORY.0);
         let place = CreateFileW(&name, access, share, None, OPEN_EXISTING, flags, None)?;
         OwnedHandle::from_raw_handle(place.0)
     };
@@ -271,6 +277,9 @@ fn signal(event: &OwnedHandle) {
 
 /// What is in a folder in any order, and whether each is a link to another place.
 fn list(folder: &Path) -> io::Result<Vec<(Entry, bool)>> {
+    if !is_reachable(folder) {
+        return Err(io::Error::other("its name ends in a dot or a space"));
+    }
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;

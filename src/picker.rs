@@ -430,8 +430,7 @@ impl Picker<'_> {
     }
 
     fn turn_wheel(&self, wparam: WPARAM) {
-        let first = self.scroll().first as i32 + scroll_bar::wheel_rows(&self.wheel, wparam, self.rows as usize);
-        self.scroll_to(first.max(0) as usize);
+        self.scroll_to(scroll_bar::turned(self.scroll(), &self.wheel, wparam));
     }
 
     /// Takes the thin bar at the mouse. Elsewhere, it comes to the mouse first.

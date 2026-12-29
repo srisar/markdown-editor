@@ -280,6 +280,12 @@ pub fn check_name(typed: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+/// Whether Windows can find something by its path. It leaves out dots and spaces at the end, and so would take another
+/// file for one that got such a name from another system.
+pub fn is_reachable(path: &Path) -> bool {
+    path.file_name().is_none_or(|name| !matches!(name.as_encoded_bytes().last(), Some(b'.' | b' ')))
+}
+
 /// How much of a name is selected when it is changed, in the units of Windows. The ending of a file mostly stays.
 pub fn stem_len(name: &str, is_folder: bool) -> usize {
     let stem = name.rfind('.').filter(|&dot| dot > 0 && !is_folder).map_or(name, |dot| &name[..dot]);

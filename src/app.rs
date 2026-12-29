@@ -440,6 +440,7 @@ impl App {
             self.drop_first_if_empty();
             if reopens && files.is_empty() {
                 self.reopen_folder();
+                self.update_status();
             }
         }
         self.update_title();
@@ -805,6 +806,9 @@ impl App {
         if before.accent() != settings.accent() {
             self.redraw();
             self.tab_bar.redraw();
+        }
+        if (before.accent(), before.coloured_icons) != (settings.accent(), settings.coloured_icons) {
+            self.explorer.redraw();
         }
         let look = |settings: &Settings| (settings.minimap_side, settings.minimap_colour, settings.minimap_background);
         if look(&before) != look(settings) {
@@ -1197,6 +1201,7 @@ impl App {
             return true;
         }
         let before = self.path.replace(Some(path.clone()));
+        self.set_no_file(false);
         self.follow_name(before.as_deref(), &path);
         // Pictures are found relative to the file.
         self.viewer.reset(path.parent().map(Path::to_path_buf));
@@ -2433,6 +2438,7 @@ impl App {
                 if self.sci.len() > 0 && !self.is_blank() {
                     // Without the explorer, one can simply begin to write.
                     self.no_file.set(false);
+                    self.explorer.want_focus(false);
                 }
                 self.viewer_leads.set(self.in_preview());
                 self.text_changed();
@@ -2606,6 +2612,7 @@ impl App {
                 }
             },
             WM_COMMAND if self.find.is_field(HWND(lparam.0 as _)) => match (wparam.0 >> 16) as u32 {
+                EN_CHANGE if lparam.0 == self.find.replacement.0 as isize => self.find.replacement_typed(),
                 EN_CHANGE if lparam.0 == self.find.needle.0 as isize && !self.find.is_filling() => self.search_changed(),
                 EN_SETFOCUS | EN_KILLFOCUS => self.redraw(),
                 _ => {}

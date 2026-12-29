@@ -1,6 +1,6 @@
 //! Dialog windows in the program's own font and colours, and the controls inside them.
 use std::cell::{Cell, RefCell};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use mdcore::minimap::Scroll;
 use mdcore::settings::Accent;
@@ -35,8 +35,6 @@ const SAMPLE: [i32; 2] = [42, 28];
 pub const REMOVE_WIDTH: i32 = 34;
 /// What a table reports for that.
 pub const REMOVE: u32 = 0x1000;
-/// A second click that comes sooner after a row was taken out is part of a double click.
-const DOUBLE_CLICK: Duration = Duration::from_millis(250);
 /// Sent to a list, to open it.
 const OPEN_LIST: u32 = WM_APP;
 
@@ -86,6 +84,8 @@ pub struct Dialog {
     tables: RefCell<Vec<(HWND, RECT, ScrollBar)>>,
     /// The part of a turn of the wheel that wasn't enough to scroll a table yet.
     wheel: Cell<i32>,
+    /// Where the mouse was last seen in a table.
+    mouse: Cell<Option<(HWND, LPARAM)>>,
     /// The row of a table with the mouse on the part that takes it out.
     removing: Cell<Option<(HWND, usize)>>,
     /// When a row was last taken out by a click.
@@ -139,6 +139,7 @@ impl Dialog {
                 is_open: Cell::new(false),
                 tables: RefCell::default(),
                 wheel: Cell::default(),
+                mouse: Cell::default(),
                 removing: Cell::default(),
                 removed: Cell::default(),
                 bold: bold(look.text),
@@ -192,9 +193,7 @@ impl Dialog {
         let shown = tables.iter().find(|(table, ..)| unsafe { IsWindowVisible(*table) }.as_bool());
         let Some(table) = shown.map(|(table, ..)| *table) else { return };
         drop(tables);
-        let Scroll { first, page, .. } = self.follow_table(table);
-        let first = (first as i32 + scroll_bar::wheel_rows(&self.wheel, wparam, page)).max(0) as usize;
-        unsafe { SendMessageW(table, LB_SETTOPINDEX, Some(WPARAM(first)), None) };
+        self.scroll_table(table, scroll_bar::turned(self.follow_table(table), &self.wheel, wparam));
     }
 
     /// The row of a table at a place, if a click there takes it out.
@@ -209,7 +208,14 @@ impl Dialog {
         (row >> 16 == 0 && x >= area.right - self.look.scale(REMOVE_WIDTH)).then_some(row)
     }
 
-    fn set_removing(&self, row: Option<(HWND, usize)>) {
+    fn scroll_table(&self, table: HWND, first: usize) {
+        unsafe { SendMessageW(table, LB_SETTOPINDEX, Some(WPARAM(first)), None) };
+        self.follow_mouse();
+    }
+
+    /// Lights the cross with the mouse on it. The rows can also move while the mouse rests.
+    fn follow_mouse(&self) {
+        let row = self.mouse.get().and_then(|(table, at)| Some((table, self.row_to_remove(table, at)?)));
         let before = self.removing.replace(row);
         if before == row {
             return;
@@ -350,6 +356,7 @@ impl Dialog {
         unsafe {
             let _ = InvalidateRect(Some(table), None, false);
         }
+        self.follow_mouse();
     }
 
     pub fn chosen_row(&self, id: i32) -> Option<usize> {
@@ -834,7 +841,8 @@ extern "system" fn table_procedure(
                 if let Some(row) = dialog.row_to_remove(table, lparam) {
                     // The second click of a double click is meant for the row that is gone. Windows also calls it one
                     // when somebody takes out one row after the other.
-                    let is_second = dialog.removed.get().is_some_and(|removed| removed.elapsed() < DOUBLE_CLICK);
+                    let limit = GetDoubleClickTime() as u128 / 2;
+                    let is_second = dialog.removed.get().is_some_and(|before| before.elapsed().as_millis() < limit);
                     if message == WM_LBUTTONDOWN || !is_second {
                         SendMessageW(table, LB_SETCURSEL, Some(WPARAM(row)), None);
                         remove();
@@ -844,7 +852,8 @@ extern "system" fn table_procedure(
                 }
             }
             WM_MOUSEMOVE => {
-                dialog.set_removing(dialog.row_to_remove(table, lparam).map(|row| (table, row)));
+                dialog.mouse.set(Some((table, lparam)));
+                dialog.follow_mouse();
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -853,7 +862,10 @@ extern "system" fn table_procedure(
                 };
                 let _ = TrackMouseEvent(&mut track);
             }
-            WM_MOUSELEAVE => dialog.set_removing(None),
+            WM_MOUSELEAVE => {
+                dialog.mouse.set(None);
+                dialog.follow_mouse();
+            }
             WM_MOUSEWHEEL => {
                 dialog.turn_wheel(wparam);
                 return LRESULT(0);
@@ -878,7 +890,7 @@ extern "system" fn table_procedure(
             }
             WM_SHOWWINDOW => dialog.arrange_table(table, wparam.0 != 0),
             WM_BAR_MOVED => {
-                SendMessageW(table, LB_SETTOPINDEX, Some(wparam), None);
+                dialog.scroll_table(table, wparam.0);
                 return LRESULT(0);
             }
             _ => {}

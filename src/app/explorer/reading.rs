@@ -94,6 +94,10 @@ impl App {
                 }
             }
         }
+        if is_root && !self.is_blank() {
+            // Files that come later mustn't take the keyboard from the text.
+            panel.want_focus(false);
+        }
         self.reveal_wanted();
     }
 
@@ -103,6 +107,8 @@ impl App {
         let is_gone = error.kind() == io::ErrorKind::NotFound;
         let trouble = if is_gone { "This folder isn't there any more" } else { "This folder can't be read" };
         panel.wanted.take();
+        // With another name, it would still be watched, in place of one that comes here later.
+        panel.watch.take();
         self.end_finding();
         if !is_quiet && let Some(tree) = panel.tree.borrow().as_ref() {
             self.notify(&format!("Can't read {}: {error}", tree.root().display()));
@@ -140,7 +146,9 @@ impl App {
         if changed.number != panel.number.get() {
             return;
         }
-        if changed.changes.as_ref().is_some_and(|changes| changes.is_all || changes.is_seen) {
+        // The search finds hidden files, too, if they are shown.
+        let shows_hidden = self.settings.borrow().explorer_hidden;
+        if changed.changes.as_ref().is_some_and(|changes| changes.is_all || changes.is_seen || shows_hidden) {
             self.find_again();
         }
         let folders = match (&changed.changes, panel.tree.borrow().as_ref()) {

@@ -107,6 +107,9 @@ impl App {
     pub(super) fn start_new(&self, folder: &Path, is_folder: bool) {
         self.end_naming();
         self.end_finding();
+        if !self.can_reach(folder) {
+            return;
+        }
         let is_unread = match self.explorer.tree.borrow_mut().as_mut() {
             Some(tree) => {
                 if folder != tree.root() {
@@ -134,11 +137,20 @@ impl App {
         }
     }
 
+    /// Whether Windows can find something, and not another file in its place. Tells it if not.
+    pub(super) fn can_reach(&self, path: &Path) -> bool {
+        let is_reachable = tree::is_reachable(path);
+        if !is_reachable {
+            self.notify("Windows can't use a file or folder whose name ends in a dot or a space");
+        }
+        is_reachable
+    }
+
     pub(super) fn start_rename(&self, path: &Path) {
         self.end_naming();
         let panel = &self.explorer;
         let row = tree::position(&panel.rows.borrow(), path).map(|row| panel.rows.borrow()[row].clone());
-        if let Some(row) = row {
+        if let Some(row) = row.filter(|row| self.can_reach(&row.path)) {
             self.start_naming(row.path.clone(), row.is_folder, &row.name());
         }
     }
@@ -249,6 +261,11 @@ impl App {
             return;
         };
         drop(naming);
+        // It could have letters that the box can't show, or that would be left out of a new name.
+        let shown = path.file_name().unwrap_or_default().to_string_lossy();
+        if !is_new && Dialog::text_of(panel.name.edit) == shown {
+            return self.end_naming();
+        }
         let name = match check_name(&Dialog::text_of(panel.name.edit)) {
             Ok(name) => name,
             Err(why) => return self.refuse_name(&why),
@@ -259,6 +276,10 @@ impl App {
         }
         if files::is_gone(&to) && self.tab_of(&to).is_some() {
             return self.refuse_name("A tab still has the text of a file with this name");
+        }
+        // They would belong to the files that come there now.
+        if is_folder && self.has_lost_files(&to) {
+            return self.refuse_name("A tab still has the text of a file in a folder with this name");
         }
         let done = if is_new { file_work::create(&to, is_folder) } else { file_work::rename(&path, &to) };
         if let Err(error) = done {
@@ -374,9 +395,10 @@ impl App {
     pub(super) fn delete_path(&self, path: &Path) {
         let panel = &self.explorer;
         self.end_naming();
-        if panel.name.is_deleting.get() || !self.may_delete(path) {
+        if panel.name.is_deleting.get() || !self.can_reach(path) || !self.may_delete(path) {
             return;
         }
+        let in_tabs = self.files_in_tabs(path);
         let next = {
             let rows = panel.rows.borrow();
             let row = tree::position(&rows, path);
@@ -390,7 +412,7 @@ impl App {
             self.notify(&format!("Can't delete {name}: {}", error.message()));
         }
         // A folder can be gone in part, if it was stopped in the middle.
-        self.close_deleted(path);
+        self.close_deleted(&in_tabs);
         let is_gone = path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
         if is_gone && let Some(tree) = panel.tree.borrow_mut().as_mut() {
             tree.remove(path);

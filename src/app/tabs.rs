@@ -337,10 +337,27 @@ impl App {
 
     // ---- Closing
 
-    /// Closes the tabs of a file, or of those in a folder, that are gone now. Doesn't ask.
-    pub(super) fn close_deleted(&self, path: &Path) {
+    /// The files below a path that are in tabs and on the drive, and whether each has changes that aren't saved. A tab
+    /// whose file is gone already may have the only copy of its text.
+    pub(super) fn files_in_tabs(&self, path: &Path) -> Vec<(PathBuf, bool)> {
+        let files = (0..self.tabs.borrow().len()).filter_map(|tab| Some((self.path_of(tab)?, self.is_tab_modified(tab))));
+        files.filter(|(file, _)| moved(file, path, path).is_some() && !files::is_gone(file)).collect()
+    }
+
+    /// Whether a tab has the text of a file below a path that is gone.
+    pub(super) fn has_lost_files(&self, path: &Path) -> bool {
+        let mut files = (0..self.tabs.borrow().len()).filter_map(|tab| self.path_of(tab));
+        files.any(|file| moved(&file, path, path).is_some() && files::is_gone(&file))
+    }
+
+    /// Closes the tabs of those files that are gone now, and that weren't changed meanwhile. Doesn't ask.
+    pub(super) fn close_deleted(&self, before: &[(PathBuf, bool)]) {
         let is_deleted = |tab: usize| {
-            self.path_of(tab).is_some_and(|file| moved(&file, path, path).is_some() && files::is_gone(&file))
+            let path = self.path_of(tab);
+            let known = before.iter().find(|(file, _)| Some(file) == path.as_ref());
+            known.is_some_and(|(file, was_modified)| {
+                (*was_modified || !self.is_tab_modified(tab)) && files::is_gone(file)
+            })
         };
         // As in `close_tabs`.
         let (own, count) = (self.tab.get(), self.tabs.borrow().len());
@@ -429,6 +446,11 @@ impl App {
         drop(tabs);
         self.tab_bar.end_drag();
         self.tab_closed();
+        if self.is_blank() {
+            // The one that is left is only there because there always has to be one.
+            self.follow_start_page();
+            self.focus_document();
+        }
     }
 
     pub(super) fn is_tab_modified(&self, tab: usize) -> bool {

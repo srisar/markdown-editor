@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use mdcore::explorer::{
-    Changes, Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, moved, next_with, other_part, parent,
-    position, stem_len, width,
+    Changes, Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, is_reachable, moved, next_with, other_part,
+    parent, position, stem_len, width,
 };
 use mdcore::text::is_text;
 
@@ -394,4 +394,15 @@ fn after_deleting_the_next_one_is_selected() {
     let rows = tree.rows();
     assert_eq!(after_removing(&rows, 2), Some(1));
     assert_eq!(after_removing(&rows[..1], 0), None);
+}
+
+#[test]
+fn names_that_windows_would_shorten_are_not_used() {
+    for name in ["notes.txt ", "notes.txt.", "notes..", "folder "] {
+        assert!(!is_reachable(&Path::new(r"C:\work").join(name)), "{name:?}");
+    }
+    for name in ["notes.txt", ".gitignore", " notes", "a.b c"] {
+        assert!(is_reachable(&Path::new(r"C:\work").join(name)), "{name:?}");
+    }
+    assert!(is_reachable(Path::new(r"C:\")));
 }

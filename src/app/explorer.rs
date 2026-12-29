@@ -167,7 +167,7 @@ impl Explorer {
         self.redraw();
     }
 
-    fn redraw(&self) {
+    pub fn redraw(&self) {
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
             let _ = InvalidateRect(Some(self.list), None, false);
@@ -231,7 +231,7 @@ impl Explorer {
         let Scroll { lines, first, .. } = self.scroll();
         let height = self.ask(LB_GETITEMHEIGHT, 0, 0).max(1) as i32;
         let is_in = (0..area.right).contains(&x) && (0..area.bottom).contains(&y);
-        Some(first + (y / height) as usize).filter(|&row| is_in && row < lines)
+        is_in.then(|| first + (y / height) as usize).filter(|&row| row < lines)
     }
 
     fn scroll(&self) -> Scroll {
@@ -266,8 +266,7 @@ impl Explorer {
     }
 
     fn turn_wheel(&self, wparam: WPARAM) {
-        let Scroll { first, page, .. } = self.scroll();
-        self.scroll_to((first as i32 + scroll_bar::wheel_rows(&self.wheel, wparam, page)).max(0) as usize);
+        self.scroll_to(scroll_bar::turned(self.scroll(), &self.wheel, wparam));
     }
 
     fn set_hot_row(&self, row: Option<usize>) {
@@ -687,6 +686,8 @@ impl App {
 
     fn select_row(&self, row: usize) {
         let panel = &self.explorer;
+        // A late answer mustn't select something else, or a key would delete that.
+        panel.wanted.take();
         panel.at_once(|| panel.ask(LB_SETCURSEL, row, 0));
         panel.bar.follow(panel.scroll());
     }
@@ -696,6 +697,9 @@ impl App {
         let Some(row) = self.explorer.rows.borrow().get(row).cloned() else { return };
         if row.is_folder {
             return self.set_folder_open(&row.path, !row.is_open);
+        }
+        if !self.can_reach(&row.path) {
+            return;
         }
         match starts_as_text(&row.path) {
             Ok(true) => {
@@ -834,7 +838,11 @@ impl App {
             WM_KEYDOWN => {
                 self.notify("");
                 if !self.tree_key(VIRTUAL_KEY(wparam.0 as u16)) {
+                    let before = panel.selected();
                     let done = panel.at_once(|| unsafe { DefSubclassProc(panel.list, message, wparam, lparam) });
+                    if panel.selected() != before {
+                        panel.wanted.take();
+                    }
                     panel.bar.follow(panel.scroll());
                     return Some(done);
                 }

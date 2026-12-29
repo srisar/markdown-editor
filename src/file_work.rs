@@ -1,7 +1,9 @@
 //! Makes, renames and deletes files and folders for the explorer.
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io;
-use std::path::Path;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Component, Path, Prefix};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Storage::FileSystem::MoveFileW;
@@ -22,8 +24,26 @@ pub fn create(path: &Path, is_folder: bool) -> io::Result<()> {
 
 /// Gives something another name in its folder. Unlike the one in `std::fs`, this never replaces another file.
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    unsafe { MoveFileW(&HSTRING::from(from), &HSTRING::from(to)) }
+    unsafe { MoveFileW(&long(from), &long(to)) }
         .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xFFFF))
+}
+
+/// A path that Windows takes even if it has more than 260 letters. `std::fs` does the same.
+pub fn long(path: &Path) -> HSTRING {
+    // Windows takes such a path as it is, with every `..` in it.
+    let Ok(path) = std::path::absolute(path) else { return path.into() };
+    let text = path.as_os_str();
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) if path.is_absolute() => match prefix.kind() {
+            Prefix::Disk(_) => [OsStr::new(r"\\?\"), text].join(OsStr::new("")).into(),
+            Prefix::UNC(..) => {
+                let rest: Vec<u16> = text.encode_wide().skip(2).collect();
+                [OsStr::new(r"\\?\UNC\"), &OsString::from_wide(&rest)].join(OsStr::new("")).into()
+            }
+            _ => text.into(),
+        },
+        _ => text.into(),
+    }
 }
 
 /// Moves something to the recycle bin. Where there is none, Windows asks whether to delete it for good. Windows also
@@ -32,7 +52,9 @@ pub fn recycle(owner: HWND, path: &Path) -> Result<bool> {
     unsafe {
         let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         work.SetOwnerWindow(owner)?;
-        work.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING)?;
+        // Without the last one, the folder `page_files` would go with `page.html`.
+        let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_NO_CONNECTED_ELEMENTS;
+        work.SetOperationFlags(flags)?;
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
         work.DeleteItem(&item, None)?;
         let done = work.PerformOperations();
@@ -94,6 +116,15 @@ mod tests {
         names.sort();
         assert_eq!(names, ["README.md", "Src"]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn long_paths_are_marked() {
+        let long = |path: &str| long(Path::new(path)).to_string_lossy();
+        assert_eq!(long(r"C:\a\b.txt"), r"\\?\C:\a\b.txt");
+        assert_eq!(long(r"\\server\share\b.txt"), r"\\?\UNC\server\share\b.txt");
+        assert_eq!(long(r"\\?\C:\a"), r"\\?\C:\a");
+        assert_eq!(long(r"C:\a\c\..\b.txt"), r"\\?\C:\a\b.txt");
     }
 
     #[test]

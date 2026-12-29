@@ -272,6 +272,15 @@ impl FindBar {
         paint_cue(field, HINTS[(field == self.replacement) as usize], look);
     }
 
+    /// Windows only paints the letter that was taken out, and not the hint that can be seen after the last one.
+    pub fn replacement_typed(&self) {
+        unsafe {
+            if GetWindowTextLengthW(self.replacement) == 0 {
+                let _ = InvalidateRect(Some(self.replacement), None, true);
+            }
+        }
+    }
+
     /// Answers `WM_CTLCOLOREDIT` for a field.
     pub fn colours(&self, dc: HDC, look: &Look) -> LRESULT {
         unsafe {

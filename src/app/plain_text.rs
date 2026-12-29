@@ -258,6 +258,7 @@ impl App {
             return self.notify("That encoding can't hold every letter of this text");
         }
         self.encoding.set(encoding);
+        self.set_no_file(false);
         self.update_title();
         self.update_status();
     }
