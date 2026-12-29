@@ -1,5 +1,6 @@
 //! The main window: toolbar, editor, preview and status bar.
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -259,11 +260,10 @@ pub fn run() -> Result<()> {
         // Several files can be opened at once, each with a program of its own. The first of them opens the window.
         lock = family.lock(if is_new { 0 } else { WAIT_FOR_OTHERS });
     }
-    let settings = config
-        .as_ref()
-        .and_then(|folder| files::read_settings(folder))
-        .map_or_else(Settings::default, |text| Settings::parse(&text));
+    let settings = read_settings(config.as_deref(), family).unwrap_or_default();
     if !is_apart && !is_new && !files.is_empty() {
+        let mut seen = HashSet::new();
+        files.retain(|path| seen.insert(path.clone()));
         let folders: Vec<_> = files.iter().filter(|path| path.is_dir()).cloned().collect();
         let has_folder = !folders.is_empty();
         let wants_own = if has_folder { settings.folders_in_new_window } else { settings.files_in_new_window };
@@ -277,7 +277,7 @@ pub fn run() -> Result<()> {
         if family.hand_over(&files, has_folder, wants_own) {
             return Ok(());
         }
-        is_new = wants_own && family.count() > 0;
+        is_new = wants_own && family.has_window();
     }
 
     unsafe {
@@ -465,11 +465,14 @@ impl App {
             let settings = self.settings.borrow();
             (settings.window, settings.maximized && !self.shows_guide())
         };
-        // These are beside the windows that are there, and not exactly on top of one.
-        let steps = if self.shows_guide() { 1 } else { self.family.count().saturating_sub(2) as i32 % 8 + 1 };
-        let aside = if self.shows_guide() || is_new { self.scale(40 * steps) } else { 0 };
         unsafe {
             if let Some([x, y, width, height]) = window {
+                // These are beside the windows that are there, and not exactly on top of one.
+                let is_beside = self.shows_guide() || is_new;
+                let places = if is_beside { self.family.places() } else { Vec::new() };
+                let mut steps = (1..9).map(|step| self.scale(40 * step));
+                let free = steps.find(|aside| !places.contains(&(x + aside, y + aside)));
+                let aside = if is_beside { free.unwrap_or(self.scale(40)) } else { 0 };
                 let (x, y) = (x + aside, y + aside);
                 let area = RECT { left: x, top: y, right: x + width, bottom: y + height };
                 // The monitor it was on may be gone.
@@ -1409,10 +1412,8 @@ impl App {
 
     /// Takes over what other windows have saved: the last files and folders, and which windows open new ones.
     fn follow_saved(&self) {
-        let text = self.config.as_ref().and_then(|folder| files::read_settings(folder));
-        let Some(text) = text.filter(|text| !text.trim().is_empty()) else { return };
+        let Some(saved) = read_settings(self.config.as_deref(), self.family) else { return };
         let (own, before) = (&mut *self.settings.borrow_mut(), &mut *self.saved.borrow_mut());
-        let saved = Settings::parse(&text);
         let all = own.merged(before, &saved);
         for (settings, from) in [(own, &all), (before, &saved)] {
             settings.recent.clone_from(&from.recent);
@@ -2901,6 +2902,13 @@ fn process_age_ms() -> f64 {
 /// Starts this program once more.
 fn start_another(arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> io::Result<()> {
     std::process::Command::new(std::env::current_exe()?).args(arguments).spawn().map(drop)
+}
+
+/// What is saved, but not while another window is saving.
+fn read_settings(config: Option<&Path>, family: Family) -> Option<Settings> {
+    let _lock = family.lock_settings();
+    let text = files::read_settings(config?).filter(|text| !text.trim().is_empty())?;
+    Some(Settings::parse(&text))
 }
 
 fn config_folder() -> Option<PathBuf> {

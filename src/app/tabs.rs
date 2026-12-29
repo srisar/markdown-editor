@@ -105,7 +105,10 @@ impl App {
     /// Whether all of these files and folders are open here.
     pub(super) fn has_all(&self, paths: &[PathBuf]) -> bool {
         let is_waiting = |path| self.waiting.borrow().contains(path);
-        paths.iter().all(|path| is_waiting(path) || self.is_open_folder(path) || self.tab_of(path).is_some())
+        let tabs = self.paths();
+        // Another program waits for the answer.
+        let has_tab = |path| files::position(&tabs, path, false).is_some();
+        paths.iter().all(|path| is_waiting(path) || self.is_open_folder(path) || has_tab(path))
     }
 
     /// Whether there is nothing in this window, and nothing on its way.
@@ -122,7 +125,7 @@ impl App {
 
     /// The tab that has a file.
     pub(super) fn tab_of(&self, path: &Path) -> Option<usize> {
-        files::position(&self.paths(), path)
+        files::position(&self.paths(), path, true)
     }
 
     /// Starts a document beside the one in use. `show_text` has to come next.
@@ -324,6 +327,7 @@ impl App {
                     *path = now.to_string_lossy().into_owned();
                 }
             }
+            settings.remove_doubles();
         }
         let count = self.tabs.borrow().len();
         for tab in 0..count {

@@ -18,8 +18,9 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// Which of `paths` leads to the same file as `path`, however they are written.
-pub fn position(paths: &[Option<PathBuf>], path: &Path) -> Option<usize> {
+/// Which of `paths` leads to the same file as `path`, however they are written. Looking for a file on another computer
+/// that is switched off can take half a minute: without `can_wait`, only the names of those are compared.
+pub fn position(paths: &[Option<PathBuf>], path: &Path, can_wait: bool) -> Option<usize> {
     let lower = |path: &Path| path.as_os_str().to_string_lossy().to_lowercase();
     let same_name = |other: &Option<PathBuf>| other.as_deref().is_some_and(|other| lower(other) == lower(path));
     paths.iter().position(same_name).or_else(|| {
@@ -27,8 +28,8 @@ pub fn position(paths: &[Option<PathBuf>], path: &Path) -> Option<usize> {
         let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_lowercase());
         paths.iter().position(|other| {
             other.as_deref().is_some_and(|other| {
-                // Looking for a file on another computer that is switched off can take half a minute.
-                (!is_far(other) || name(other) == name(path) || name(other) == name(&real))
+                let is_likely = || name(other) == name(path) || name(other) == name(&real);
+                (!is_far(other) || can_wait && is_likely())
                     && std::fs::canonicalize(other).is_ok_and(|other| other == real)
             })
         })
@@ -211,7 +212,7 @@ mod tests {
         let (one, other) = (dir.join("One.md"), dir.join("two.md"));
         std::fs::write(&one, "1").unwrap();
         std::fs::write(&other, "1").unwrap();
-        let is_same = |one: &Path, other: &Path| position(&[None, Some(one.to_path_buf())], other) == Some(1);
+        let is_same = |one: &Path, other: &Path| position(&[None, Some(one.to_path_buf())], other, true) == Some(1);
         assert!(is_same(&one, &dir.join("ONE.MD")));
         assert!(is_same(&one, &dir.join(".").join("..").join(dir.file_name().unwrap()).join("one.md")));
         assert!(!is_same(&one, &other));

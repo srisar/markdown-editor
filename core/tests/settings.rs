@@ -199,7 +199,8 @@ fn recent_folders_of_two_windows_are_put_together() {
 
 #[test]
 fn a_new_name_is_not_twice_in_the_list() {
-    let mut settings = Settings { recent_folders: vec!["D:/New".into(), "a".into(), "d:/new".into()], ..Settings::default() };
+    let recent_folders = vec!["D:/New".into(), "a".into(), "d:/new".into()];
+    let mut settings = Settings { recent_folders, ..Settings::default() };
     settings.remove_doubles();
     assert_eq!(settings.recent_folders, ["D:/New", "a"]);
 }

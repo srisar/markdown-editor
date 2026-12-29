@@ -85,9 +85,14 @@ impl Family {
         window.is_some_and(|window| ask(window, ANY, paths))
     }
 
-    /// How many windows are open.
-    pub fn count(self) -> usize {
-        self.windows().count()
+    /// Where the windows are.
+    pub fn places(self) -> Vec<(i32, i32)> {
+        let place = |window| {
+            let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            unsafe { GetWindowPlacement(window, &mut place) }.ok()?;
+            Some((place.rcNormalPosition.left, place.rcNormalPosition.top))
+        };
+        self.windows().filter_map(place).collect()
     }
 
     /// Whether there is a window with the same settings, run as administrator or not.
