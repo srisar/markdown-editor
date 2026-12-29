@@ -52,6 +52,9 @@ to the other side, or to close the folder. Drag the edge of the explorer to chan
 **File > Close folder** closes the folder and all open files. It asks first if something isn't saved.
 **File > Recent folders** has the last ten folders, to go back to another one.
 
+If another program deletes or renames a file that is open here, its text stays in the tab. Before Stryk closes that tab,
+it asks if you want to save the file again.
+
 What other programs do in the folder is shown by itself. `.git`, `node_modules` and hidden files are left out. Files
 that aren't text, such as pictures, aren't opened.
 

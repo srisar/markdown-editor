@@ -29,6 +29,7 @@ struct Away {
     is_converted: bool,
     stamp: Option<Stamp>,
     is_modified: bool,
+    is_empty: bool,
     kind: Kind,
     /// Which can differ from what is shown: code has no preview.
     view: View,
@@ -240,6 +241,7 @@ impl App {
             is_converted: self.is_converted.get(),
             stamp: self.stamp.get(),
             is_modified: self.modified(),
+            is_empty: self.sci.len() == 0,
             kind: self.kind(),
             view: self.settings.borrow().view,
             selected: self.sci.selected(),
@@ -492,8 +494,19 @@ impl App {
         (0..count).filter(|&tab| self.is_tab_modified(tab)).filter_map(|tab| self.path_of(tab)).collect()
     }
 
-    pub(super) fn is_any_modified(&self) -> bool {
-        (0..self.tabs.borrow().len()).any(|tab| self.is_tab_modified(tab))
+    /// Whether a tab has the only copy of its text, because another program deleted the file or gave it another name.
+    pub(super) fn is_tab_lost(&self, tab: usize) -> bool {
+        let path = match &self.tabs.borrow()[tab].state {
+            State::InUse if self.sci.len() > 0 && self.stamp.get().is_some() => self.path.borrow().clone(),
+            State::Away(away) if !away.is_empty && away.stamp.is_some() => away.path.clone(),
+            _ => None,
+        };
+        path.is_some_and(|path| files::is_gone(&path))
+    }
+
+    /// Whether something would be lost if all tabs were closed.
+    pub(super) fn is_any_unsaved(&self) -> bool {
+        (0..self.tabs.borrow().len()).any(|tab| self.is_tab_modified(tab) || self.is_tab_lost(tab))
     }
 
     /// Offers to save what isn't saved in any tab. Returns false if the user wants to stay.
@@ -504,19 +517,25 @@ impl App {
 
     /// The same for some of the tabs. Asks only once.
     fn may_discard_tabs(&self, tabs: &[usize]) -> bool {
-        let unsaved: Vec<_> = tabs.iter().copied().filter(|tab| self.is_tab_modified(*tab)).collect();
+        let state = |tab: &usize| (*tab, self.is_tab_lost(*tab));
+        let unsaved = tabs.iter().map(state).filter(|(tab, is_lost)| *is_lost || self.is_tab_modified(*tab));
+        let unsaved: Vec<_> = unsaved.collect();
         match unsaved[..] {
             [] => return true,
-            [tab] => {
+            [(tab, is_lost)] => {
                 self.go_to_tab(tab);
-                return self.may_discard();
+                return self.may_discard(is_lost);
             }
             _ => {}
         }
         let mut names = self.tab_names();
-        let names: Vec<_> = unsaved.iter().map(|tab| std::mem::take(&mut names[*tab])).collect();
+        let name = |(tab, is_lost): &(usize, bool)| {
+            let name = std::mem::take(&mut names[*tab]);
+            if *is_lost { format!("{name} (file deleted)") } else { name }
+        };
+        let names: Vec<_> = unsaved.iter().map(name).collect();
         match unsaved::ask(self.hwnd, self.menu_look(), &names) {
-            Ok(Answer::Save) => unsaved.iter().all(|tab| {
+            Ok(Answer::Save) => unsaved.iter().all(|(tab, _)| {
                 self.go_to_tab(*tab);
                 self.save()
             }),

@@ -1131,12 +1131,15 @@ impl App {
         path.as_deref().and_then(Path::file_name).map_or("Untitled".into(), |n| n.to_string_lossy().into())
     }
 
-    /// Offers to save unsaved changes. Returns false if the user wants to stay.
-    fn may_discard(&self) -> bool {
-        if !self.modified() {
-            return true;
-        }
-        match self.ask(&format!("Save changes to {}?", self.name()), MB_YESNOCANCEL | MB_ICONWARNING) {
+    /// Offers to save the text, which has changes or whose file is lost. Returns false if the user wants to stay.
+    fn may_discard(&self, is_lost: bool) -> bool {
+        let name = self.name();
+        let question = if is_lost {
+            format!("The file {name} was deleted or renamed by another program.\n\nSave its text again before closing?")
+        } else {
+            format!("Save changes to {name}?")
+        };
+        match self.ask(&question, MB_YESNOCANCEL | MB_ICONWARNING) {
             IDYES => self.save(),
             IDNO => true,
             _ => false,
@@ -2780,7 +2783,7 @@ impl App {
             WM_VIEWER_TYPED => self.typed_in_preview(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
             // What is being asked is about the document in use, and so that one has to stay.
-            WM_QUERYENDSESSION if self.is_asking() => return Some(LRESULT(!self.is_any_modified() as isize)),
+            WM_QUERYENDSESSION if self.is_asking() => return Some(LRESULT(!self.is_any_unsaved() as isize)),
             WM_CLOSE if self.is_asking() => {}
             WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard_all() as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question
