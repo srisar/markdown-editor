@@ -115,7 +115,7 @@ impl App {
             return self.notify(&panel.trouble.borrow());
         }
         if !panel.finder.is_open.get() {
-            panel.finder.back.replace(panel.selected().map(|row| panel.rows.borrow()[row].path.clone()));
+            panel.finder.back.replace(panel.list.selected().map(|row| panel.rows.borrow()[row].path.clone()));
             panel.finder.is_open.set(true);
             panel.finder.start.set(Some(Instant::now()));
             unsafe {
@@ -203,8 +203,8 @@ impl App {
         }
         self.list_rows(None);
         let first = if panel.finder.has_letters() && !panel.rows.borrow().is_empty() { 0 } else { usize::MAX };
-        panel.at_once(|| panel.ask(LB_SETCURSEL, first, 0));
-        panel.scroll_to(0);
+        panel.list.at_once(|| panel.list.ask(LB_SETCURSEL, first, 0));
+        panel.list.scroll_to(0);
     }
 
     /// Where the frame of the box is in the panel.
@@ -230,7 +230,7 @@ impl App {
     }
 
     /// The folder of a file below that of the panel. `None` if it isn't in another one.
-    pub(super) fn folder_in_tree(&self, path: &Path) -> Option<String> {
+    pub(in crate::app) fn folder_in_tree(&self, path: &Path) -> Option<String> {
         let tree = self.explorer.tree.borrow();
         let folder = path.parent()?.strip_prefix(tree.as_ref()?.root()).ok()?;
         (!folder.as_os_str().is_empty()).then(|| folder.to_string_lossy().into_owned())
@@ -239,8 +239,8 @@ impl App {
     /// Keys for the files that were found. Returns false for those that write in the box.
     pub(super) fn finder_key(&self, key: VIRTUAL_KEY) -> bool {
         let panel = &self.explorer;
-        let (count, page) = (panel.rows.borrow().len(), panel.scroll().page.max(1));
-        let selected = panel.selected();
+        let (count, page) = (panel.rows.borrow().len(), panel.list.scroll().page.max(1));
+        let selected = panel.list.selected();
         let row = match key {
             VK_ESCAPE => return self.end_finding(),
             VK_RETURN => {

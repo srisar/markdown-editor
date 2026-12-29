@@ -188,6 +188,23 @@ All matches, up to 10,000, are marked in the text, and the one you are at is ora
 other ways to mark them. Small marks in the scroll bar show where they are in the whole file. The minimap has them too,
 for the part that it shows. Click a mark to go there.
 
+## Search in all files
+
+With a folder open, **Edit > Find in files** opens a panel below the text. Type there, and it lists the lines of all
+files that have it, also of text that isn't saved yet. If a word is selected, it looks for that.
+
+| To | Press |
+| --- | --- |
+| Search in all files | Ctrl+Shift+F |
+| Select a line, and go there | Up and Down, Enter |
+| Go to the next or previous line, also from the text | F4, Shift+F4 |
+| Match case, or whole words only | Alt+C, Alt+W |
+| Close the panel | Esc |
+
+A click on a line goes there, and a click on a file hides or shows its lines. Drag the upper edge of the panel to change
+its height. Files that the explorer doesn't show, files that aren't text, and those over 20 MB are left out. So are
+files of OneDrive that aren't on this computer yet. It stops after about 10,000 matches.
+
 ## The row with tools
 
 The second row of the toolbar has the tools for the file you are in: formatting for markdown, sorting and tidying lines

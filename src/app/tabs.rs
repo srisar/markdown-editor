@@ -30,6 +30,8 @@ struct Away {
     stamp: Option<Stamp>,
     is_modified: bool,
     is_empty: bool,
+    /// What isn't saved, for the search in all files. That can't ask the editor for the text of another tab.
+    unsaved: Option<Arc<str>>,
     kind: Kind,
     /// Which can differ from what is shown: code has no preview.
     view: View,
@@ -242,6 +244,7 @@ impl App {
             stamp: self.stamp.get(),
             is_modified: self.modified(),
             is_empty: self.sci.len() == 0,
+            unsaved: self.unsaved_text(),
             kind: self.kind(),
             view: self.settings.borrow().view,
             selected: self.sci.selected(),
@@ -581,6 +584,22 @@ impl App {
         if self.tab.get() != 0 && self.path_of(0).is_none() {
             self.drop_tab(0);
         }
+    }
+
+    /// The files with changes that aren't saved, and their texts.
+    pub(super) fn unsaved_texts(&self) -> Vec<(PathBuf, Arc<str>)> {
+        let own = self.path.borrow().clone().zip(self.unsaved_text());
+        let tabs = self.tabs.borrow();
+        let others = tabs.iter().filter_map(|tab| match &tab.state {
+            State::Away(away) => away.path.clone().zip(away.unsaved.clone()),
+            _ => None,
+        });
+        own.into_iter().chain(others).collect()
+    }
+
+    fn unsaved_text(&self) -> Option<Arc<str>> {
+        let is_wanted = self.modified() && self.sci.len() as u64 <= hunt::LARGEST;
+        is_wanted.then(|| self.sci.with_text(|text| Arc::from(text)))
     }
 
     // ---- When the program fails

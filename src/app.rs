@@ -42,8 +42,10 @@ mod code_editing;
 mod explorer;
 mod finding;
 mod minimap;
+mod panel;
 mod plain_text;
 mod preview_editing;
+mod searching;
 mod source;
 mod start_page;
 mod tab_bar;
@@ -58,12 +60,14 @@ use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown, WM_FIELD_PAINTED};
 use crate::folder;
+use crate::hunt;
 use crate::icons;
 use crate::instance::{self, Family};
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
 use crate::sci::*;
+use crate::row_list::{self, RowList};
 use crate::script_fonts::{self, ScriptFonts};
 use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED, WM_MARK_PRESSED};
 use crate::settings_window;
@@ -96,6 +100,8 @@ const WM_FOLDER_CHANGED: u32 = WM_APP + 6;
 /// `lparam` is a `Box<folder::Walked>`.
 const WM_FOLDER_WALKED: u32 = WM_APP + 7;
 // `WM_APP + 8` is `WM_FIELD_PAINTED`.
+/// `lparam` is a `Box<hunt::Catch>`.
+const WM_SEARCHED: u32 = WM_APP + 9;
 /// How long to wait for others that start at the same time, in milliseconds.
 const WAIT_FOR_OTHERS: u32 = 5000;
 
@@ -162,6 +168,7 @@ pub struct App {
     tab: Cell<usize>,
     tab_bar: tab_bar::TabBar,
     explorer: explorer::Explorer,
+    panel: panel::Panel,
     /// Whether the document is only there because there always has to be one, and nobody asked for it.
     no_file: Cell<bool>,
     start_page: start_page::StartPage,
@@ -344,6 +351,7 @@ pub fn run() -> Result<()> {
             tab: Cell::new(0),
             tab_bar: tab_bar::TabBar::new(hwnd, instance)?,
             explorer: explorer::Explorer::new(hwnd, instance)?,
+            panel: panel::Panel::new(hwnd, instance)?,
             no_file: Cell::new(true),
             start_page: Default::default(),
             path: RefCell::new(None),
@@ -401,7 +409,9 @@ pub fn run() -> Result<()> {
                 app.dropped(HDROP(message.wParam.0 as _));
                 continue;
             }
-            let is_elsewhere = app.find.is_field(message.hwnd) || app.explorer.is_part(message.hwnd);
+            let window = message.hwnd;
+            let is_elsewhere =
+                app.find.is_field(window) || app.explorer.is_part(window) || app.panel.is_part(window);
             let accelerators = if is_elsewhere { searching } else { accelerators };
             if app.find_key(&message)
                 || TranslateAcceleratorW(hwnd, accelerators, &message) != 0
@@ -431,8 +441,11 @@ impl App {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
             self.sci.send(SCI_SETDRAGDROPENABLED, 0, 0);
-            let panel = [self.tab_bar.hwnd, self.explorer.hwnd, self.explorer.list];
-            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd].into_iter().chain(panel) {
+            let search = &self.panel.search;
+            for window in [
+                self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd, self.explorer.hwnd,
+                self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit,
+            ] {
                 DragAcceptFiles(window, true);
             }
         }
@@ -571,7 +584,8 @@ impl App {
         if tabs > 0 {
             self.place_row((before != width).then(|| self.tab.get()));
         }
-        let height = (client.bottom - top - self.scale(STATUS)).max(0);
+        self.arrange_panel();
+        let height = (self.text_bottom() - top).max(0);
         let (editor, preview) = match self.view() {
             _ if self.is_blank() => (None, None),
             View::Editor => (Some((left, width)), None),
@@ -676,6 +690,7 @@ impl App {
         self.toolbar.set_look(&self.menu_look());
         self.tab_bar.set_look(&self.menu_look());
         self.explorer.set_look(&self.menu_look());
+        self.set_panel_look();
         self.find.set_look(&self.menu_look());
         self.map_changed();
         self.redraw();
@@ -835,6 +850,7 @@ impl App {
         }
         if (before.accent(), before.coloured_icons) != (settings.accent(), settings.coloured_icons) {
             self.explorer.redraw();
+            self.panel.redraw();
         }
         let look = |settings: &Settings| (settings.minimap_side, settings.minimap_colour, settings.minimap_background);
         if look(&before) != look(settings) {
@@ -985,7 +1001,7 @@ impl App {
                 self.draw_start_page(dc, &look);
             } else if self.view() == View::Split {
                 let x = self.splitter_x();
-                fill(area(x, bar, x + self.scale(SPLITTER), status), theme.bar);
+                fill(area(x, bar, x + self.scale(SPLITTER), self.text_bottom()), theme.bar);
             }
 
             let fonts_text = self.fonts.borrow().text;
@@ -2203,6 +2219,7 @@ impl App {
                 menu.item(cmd::FIND_NEXT, "Find next\tF3", true, false);
                 menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
+                menu.item(cmd::SEARCH_FILES, "Find in files…\tCtrl+Shift+F", self.has_folder(), false);
                 menu.item(cmd::GO_TO, "Go to line…\tCtrl+G", self.view() != View::Preview, false);
                 menu.item(cmd::PARTNER, "Go to matching bracket\tCtrl+M", self.has_brackets(), false);
                 menu.separator();
@@ -2361,6 +2378,9 @@ impl App {
             cmd::EXPLORER_SETTINGS => self.show_settings(settings_window::EXPLORER_PAGE),
             cmd::EXPLORER_SIDE => self.switch_explorer_side(),
             cmd::FIND_FILE => self.start_finding(),
+            cmd::SEARCH_FILES => self.search_files(),
+            cmd::RESULT_NEXT => self.next_result(true),
+            cmd::RESULT_PREVIOUS => self.next_result(false),
             cmd::EXIT => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
@@ -2554,12 +2574,12 @@ impl App {
     }
 
     fn on_splitter(&self, x: i32, y: i32) -> bool {
-        let (left, client) = (self.splitter_x(), self.client());
+        let left = self.splitter_x();
         self.view() == View::Split
             && !self.is_blank()
             && (left..left + self.scale(SPLITTER)).contains(&x)
             && y >= self.top()
-            && y < client.bottom - self.scale(STATUS)
+            && y < self.text_bottom()
     }
 
     fn set_hot(&self, command: Option<u16>) {
@@ -2602,6 +2622,7 @@ impl App {
                 self.toolbar.set_look(&self.menu_look());
                 self.tab_bar.set_look(&self.menu_look());
                 self.explorer.set_look(&self.menu_look());
+                self.set_panel_look();
                 self.find.set_look(&self.menu_look());
                 unsafe {
                     let _ = DeleteObject(old.text.into());
@@ -2618,13 +2639,14 @@ impl App {
                 self.size_margins();
             }
             WM_SETFOCUS => {
-                if !self.find.restore_focus() && !self.explorer.restore_focus() {
+                if !self.find.restore_focus() && !self.explorer.restore_focus() && !self.panel.restore_focus() {
                     self.focus_document();
                 }
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF == 0 => {
                 self.find.remember_focus();
                 self.explorer.remember_focus();
+                self.panel.remember_focus();
                 return None;
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF != 0 => unsafe {
@@ -2691,7 +2713,10 @@ impl App {
                 EN_SETFOCUS | EN_KILLFOCUS => self.redraw(),
                 _ => {}
             },
-            WM_TIMER if wparam.0 == finding::LOOK_UP => self.look_up(),
+            WM_TIMER if wparam.0 == finding::LOOK_UP => {
+                self.look_up();
+                self.search_text_again();
+            }
             WM_COMMAND if lparam.0 == 0 => self.command((wparam.0 & 0xFFFF) as u16),
             WM_MOUSEMOVE => {
                 let (x, y) = point();
@@ -2767,6 +2792,7 @@ impl App {
             WM_FOLDER_CHANGED => self.folder_changed(*unsafe { Box::from_raw(lparam.0 as *mut folder::Changed) }),
             WM_FIELD_PAINTED => self.find.draw_hint(HWND(wparam.0 as _), &self.menu_look()),
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
+            WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_MARK_PRESSED => self.go_to_match(wparam.0),

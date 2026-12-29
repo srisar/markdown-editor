@@ -93,6 +93,10 @@ pub const MOVE_DOWN: u16 = 122;
 pub const DUPLICATE: u16 = 123;
 pub const EOL_CRLF: u16 = 124;
 pub const EOL_LF: u16 = 125;
+/// Looks for a text in all files of the folder, and goes through what was found.
+pub const SEARCH_FILES: u16 = 126;
+pub const RESULT_NEXT: u16 = 127;
+pub const RESULT_PREVIOUS: u16 = 128;
 pub const BOLD: u16 = 130;
 pub const ITALIC: u16 = 131;
 pub const STRIKE: u16 = 132;
@@ -198,6 +202,7 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (c, VK_TAB, TAB_NEXT), (c | s, VK_TAB, TAB_PREVIOUS), (c, VK_NEXT, TAB_NEXT), (c, VK_PRIOR, TAB_PREVIOUS),
         (c, VK_W, TAB_CLOSE), (c, VK_F4, TAB_CLOSE),
         (c | s, VK_B, EXPLORER), (c | s, VK_O, OPEN_FOLDER), (c | s, VK_P, FIND_FILE),
+        (c | s, VK_F, SEARCH_FILES), (ACCEL_VIRT_FLAGS(0), VK_F4, RESULT_NEXT), (s, VK_F4, RESULT_PREVIOUS),
     ];
     for level in 1..=6 {
         table.push((c, VIRTUAL_KEY(VK_0.0 + level), HEADING + level));

@@ -1,6 +1,7 @@
 //! Find and Replace: what the bar's fields, buttons and keys do.
 use std::ops::Range;
 
+use super::searching::find_flags;
 use super::*;
 use crate::find_bar::{LIMIT, Shown};
 
@@ -41,7 +42,17 @@ impl App {
         }
     }
 
-    /// Finds and marks all matches, if the bar is open.
+    /// What has marks in the text, and how to look for it: what the bar is about, or else the open panel with matches in
+    /// all files.
+    fn marked(&self) -> Option<(String, u32)> {
+        if self.find.is_open() {
+            return Some((self.find.text(), self.search_flags())).filter(|(needle, _)| !needle.is_empty());
+        }
+        let (needle, has_case, is_word) = self.searched_in_files()?;
+        Some((needle, find_flags(has_case, is_word)))
+    }
+
+    /// Finds and marks all matches, if the bar or the panel is open.
     pub(super) fn look_up(&self) {
         let bar = &self.find;
         unsafe {
@@ -51,9 +62,8 @@ impl App {
         bar.current.set(None);
         self.sci.unmark(0..self.sci.len());
         let mut matches = Vec::new();
-        let needle = bar.text();
-        if bar.is_open() && !needle.is_empty() {
-            let (search, len) = (self.search_flags(), self.sci.len());
+        if let Some((needle, search)) = self.marked() {
+            let len = self.sci.len();
             let mut at = 0;
             while matches.len() <= LIMIT
                 && let Some(range) = self.sci.find(&needle, at, len, search)
@@ -74,7 +84,7 @@ impl App {
     /// Gives the match that is selected another mark than the others.
     pub(super) fn show_current(&self) {
         let bar = &self.find;
-        if !bar.is_open() || bar.stale.get() {
+        if bar.stale.get() || bar.matches.borrow().is_empty() && !bar.is_open() {
             return;
         }
         let selection = self.sci.selection();
@@ -105,15 +115,14 @@ impl App {
 
     /// The text has changed: looks for the matches again when typing pauses.
     pub(super) fn matches_changed(&self) {
-        if self.find.is_open() {
+        if self.marked().is_some() {
             self.find.stale.set(true);
             unsafe { SetTimer(Some(self.hwnd), LOOK_UP, PAUSE, None) };
         }
     }
 
     fn search_flags(&self) -> u32 {
-        let flag = |on: bool, flag| if on { flag } else { 0 };
-        flag(self.find.case.get(), SCFIND_MATCHCASE) | flag(self.find.word.get(), SCFIND_WHOLEWORD)
+        find_flags(self.find.case.get(), self.find.word.get())
     }
 
     fn select_found(&self, found: Range<usize>) {
@@ -155,17 +164,15 @@ impl App {
     }
 
     pub(super) fn find_next(&self, down: bool) {
-        let needle = self.find.text();
-        if needle.is_empty() {
-            return self.show_find(false);
-        }
+        let last = || Some((self.find.text(), self.search_flags())).filter(|(needle, _)| !needle.is_empty());
+        let Some((needle, search)) = self.marked().or_else(last) else { return self.show_find(false) };
         if self.view() == View::Preview && !self.in_preview() {
             self.set_view(View::Split);
         }
         if self.find.stale.get() {
             self.look_up();
         }
-        match self.neighbour(&needle, down) {
+        match self.neighbour(&needle, search, down) {
             Some(range) => {
                 self.select_found(range);
                 if !self.in_preview() {
@@ -184,10 +191,10 @@ impl App {
     }
 
     /// The next or previous match from the selection, and after the last one the first.
-    fn neighbour(&self, needle: &str, down: bool) -> Option<Range<usize>> {
+    fn neighbour(&self, needle: &str, search: u32, down: bool) -> Option<Range<usize>> {
         let selection = self.sci.selection();
         let matches = self.find.matches.borrow();
-        if self.find.is_open() && matches.len() <= LIMIT {
+        if self.marked().is_some() && matches.len() <= LIMIT {
             // Searching backwards could find others: `aa` is twice in `aaa`, but counts once.
             let found = if down {
                 matches.get(matches.partition_point(|range| range.start < selection.end)).or(matches.first())
@@ -197,7 +204,7 @@ impl App {
             };
             return found.cloned();
         }
-        let (search, len) = (self.search_flags(), self.sci.len());
+        let len = self.sci.len();
         if down {
             self.sci.find(needle, selection.end, len, search).or_else(|| self.sci.find(needle, 0, len, search))
         } else {

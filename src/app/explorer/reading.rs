@@ -189,7 +189,7 @@ impl App {
     /// The row to begin with, so that the rows in sight stay where they are when others come or go above them.
     pub(super) fn first_row_in(&self, rows: &[Row]) -> usize {
         let panel = &self.explorer;
-        let first = panel.scroll().first;
+        let first = panel.list.scroll().first;
         let before = panel.rows.borrow().get(first).filter(|_| first > 0).map(|row| row.path.clone());
         before.and_then(|path| tree::position(rows, &path)).unwrap_or(first)
     }

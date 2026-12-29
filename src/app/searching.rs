@@ -1,0 +1,764 @@
+//! The page of the panel that looks for a text in all files of the folder.
+use mdcore::explorer::is_skipped;
+use mdcore::folder_search::{Query, Results, Row};
+use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
+
+use super::explorer::{file_icon, track_leaving, write};
+use super::panel::{ICON, hover_colour};
+use super::*;
+use crate::canvas::{Canvas, Round, mix};
+use crate::folder::Walk;
+use crate::gloss::{EDGE, ROUND};
+use crate::hunt::{self, Catch, Job, LIMIT};
+use crate::picker::{name_window, paint_cue};
+
+/// Sizes at 96 dots per inch: a row, the room for the arrow and for the icon of a file, and the letters of a line.
+const ROW: i32 = 22;
+const ARROW: i32 = 18;
+const PICTURE: i32 = 21;
+const LETTERS: i32 = 13;
+const GAP: i32 = 8;
+
+const CUE: &str = "Text in all files";
+
+/// The timers: when typing pauses, and when what was found before is no longer worth showing.
+const TYPED: usize = 1;
+const PAUSE: u32 = 180;
+const WAITED: usize = 2;
+const PATIENCE: u32 = 400;
+
+/// A longer selection isn't what somebody wants to look for.
+const LONGEST: usize = 500;
+
+/// Where the list was before the same is looked for again.
+struct Back {
+    selected: Option<(PathBuf, Option<usize>)>,
+    first: usize,
+    closed: Vec<PathBuf>,
+}
+
+pub(super) struct Search {
+    pub edit: HWND,
+    pub list: RowList,
+    has_case: Cell<bool>,
+    is_word: Cell<bool>,
+    results: RefCell<Results>,
+    /// How many files were too large.
+    large: Cell<usize>,
+    /// What the results are for.
+    query: RefCell<Option<(String, bool, bool)>>,
+    walk: RefCell<Option<Walk>>,
+    /// Counts the searches.
+    number: Cell<usize>,
+    /// Whether the results are still those from before.
+    is_old: Cell<bool>,
+    back: RefCell<Option<Back>>,
+    /// Set while the program itself fills in the box.
+    is_filling: Cell<bool>,
+    /// The font of the editor.
+    font: Cell<HFONT>,
+}
+
+impl Search {
+    pub fn new(panel: HWND, instance: HINSTANCE) -> Result<Search> {
+        let style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+        let edit = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 0, 0, 0, 0, Some(panel), None, Some(instance), None,
+            )?
+        };
+        let _ = unsafe { SetWindowSubclass(edit, Some(edit_procedure), 1, 0) };
+        let _ = name_window(edit, CUE);
+        let list = RowList::new(panel, instance, Some(list_procedure))?;
+        let _ = name_window(list.hwnd, "Matches");
+        Ok(Search {
+            edit,
+            list,
+            has_case: Cell::default(),
+            is_word: Cell::default(),
+            results: RefCell::default(),
+            large: Cell::default(),
+            query: RefCell::default(),
+            walk: RefCell::default(),
+            number: Cell::default(),
+            is_old: Cell::default(),
+            back: RefCell::default(),
+            is_filling: Cell::default(),
+            font: Cell::default(),
+        })
+    }
+
+    pub fn set_look(&self, look: &menu::Look, code_font: &str) {
+        self.list.bar.set_look(look.theme(), look.theme().bar);
+        self.list.set_row_height(look.scale(ROW));
+        let mut font = LOGFONTW {
+            lfHeight: -look.scale(LETTERS),
+            lfQuality: CLEARTYPE_QUALITY,
+            lfCharSet: DEFAULT_CHARSET,
+            ..Default::default()
+        };
+        for (slot, unit) in font.lfFaceName.iter_mut().zip(code_font.encode_utf16().take(31)) {
+            *slot = unit;
+        }
+        unsafe {
+            let before = self.font.replace(CreateFontIndirectW(&font));
+            let _ = DeleteObject(before.into());
+            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1)));
+        }
+    }
+
+    /// Puts the box into its frame.
+    pub fn place_field(&self, frame: RECT, look: &menu::Look) {
+        let line = look.text_height();
+        let (left, right) = (frame.left + look.scale(ICON), frame.right - look.scale(8));
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        unsafe {
+            let top = (frame.top + frame.bottom - line) / 2;
+            let _ = SetWindowPos(self.edit, None, left, top, (right - left).max(0), line, flags);
+        }
+    }
+
+    /// Whether small and large letters matter, and whether only whole words count.
+    pub fn options(&self) -> (bool, bool) {
+        (self.has_case.get(), self.is_word.get())
+    }
+
+    /// Gives the keyboard to the box.
+    pub fn focus(&self, selects_all: bool) {
+        unsafe {
+            let _ = SetFocus(Some(self.edit));
+            if selects_all {
+                SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+        }
+    }
+
+    fn fill(&self, text: &str) {
+        self.is_filling.set(true);
+        unsafe {
+            let _ = SetWindowTextW(self.edit, &HSTRING::from(text));
+        }
+        self.is_filling.set(false);
+    }
+
+    fn text(&self) -> String {
+        Dialog::text_of(self.edit)
+    }
+
+    /// The place of a row in the files, to find it again.
+    fn place_of(&self, row: usize) -> Option<(PathBuf, Option<usize>)> {
+        let results = self.results.borrow();
+        let Row { file, line } = *results.rows().get(row)?;
+        let file = &results.files()[file];
+        Some((file.path.clone(), line.map(|line| file.lines[line].number)))
+    }
+}
+
+extern "system" fn edit_procedure(
+    edit: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    app()
+        .filter(|app| app.panel.search.edit == edit)
+        .and_then(|app| app.search_box_message(message, wparam, lparam))
+        .unwrap_or_else(|| unsafe { DefSubclassProc(edit, message, wparam, lparam) })
+}
+
+extern "system" fn list_procedure(
+    list: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    app()
+        .filter(|app| app.panel.search.list.hwnd == list)
+        .and_then(|app| app.results_message(message, wparam, lparam))
+        .unwrap_or_else(|| unsafe { DefSubclassProc(list, message, wparam, lparam) })
+}
+
+impl App {
+    // ---- Looking for something
+
+    /// Shows the panel, asks what to look for, and looks for it again if that is known.
+    pub(super) fn search_files(&self) {
+        if self.shows_guide() {
+            return;
+        }
+        if !self.has_folder() {
+            return self.notify("Open a folder first, to search in its files");
+        }
+        let search = &self.panel.search;
+        if !self.is_blank() && !self.panel.has_focus() {
+            let selection = self.sci.selection();
+            if !selection.is_empty() && selection.len() <= LONGEST {
+                let selected = self.sci.text_in(selection);
+                // After going to a match, that is selected, and could only differ in its large letters.
+                let is_same = !search.has_case.get() && selected.to_lowercase() == search.text().to_lowercase();
+                if !is_same && !selected.contains(['\r', '\n']) {
+                    search.fill(&selected);
+                }
+            }
+        }
+        if self.show_panel() {
+            search.focus(true);
+            self.run_search();
+        }
+    }
+
+    pub(super) fn search_typed(&self) {
+        let search = &self.panel.search;
+        if search.is_filling.get() {
+            return;
+        }
+        // Nothing has to be read for this.
+        if search.text().is_empty() {
+            return self.run_search();
+        }
+        unsafe {
+            SetTimer(Some(self.panel.hwnd), TYPED, PAUSE, None);
+        }
+    }
+
+    pub(super) fn search_waited(&self, timer: usize) {
+        let _ = unsafe { KillTimer(Some(self.panel.hwnd), timer) };
+        if timer == TYPED {
+            return self.run_search();
+        }
+        if self.panel.search.is_old.get() {
+            self.panel.search.results.take();
+            self.list_results(None, 0);
+        }
+    }
+
+    pub(super) fn switch_search_option(&self, is_case: bool) {
+        let search = &self.panel.search;
+        let option = if is_case { &search.has_case } else { &search.is_word };
+        option.set(!option.get());
+        self.run_search();
+        self.panel.redraw_top();
+    }
+
+    pub(super) fn stop_searching(&self) {
+        let search = &self.panel.search;
+        search.walk.take();
+        search.number.set(search.number.get() + 1);
+        search.is_old.set(false);
+        for timer in [TYPED, WAITED] {
+            let _ = unsafe { KillTimer(Some(self.panel.hwnd), timer) };
+        }
+    }
+
+    /// Another folder is open now, or none.
+    pub(super) fn search_other_folder(&self) {
+        self.stop_searching();
+        self.panel.search.query.take();
+        self.panel.search.results.take();
+        self.list_results(None, 0);
+        if !self.has_folder() {
+            self.hide_panel();
+        } else if self.is_panel_shown() {
+            self.run_search();
+        }
+    }
+
+    pub(super) fn run_search(&self) {
+        let search = &self.panel.search;
+        self.stop_searching();
+        let (has_case, is_word) = search.options();
+        let needle = search.text();
+        let asked = Some((needle.clone(), has_case, is_word)).filter(|_| !needle.is_empty());
+        let is_same = search.query.replace(asked.clone()) == asked;
+        let Some((query, root)) = Query::new(&needle, has_case, is_word).zip(self.folder_root()) else {
+            search.results.take();
+            self.list_results(None, 0);
+            return self.look_up();
+        };
+        let back = || {
+            let results = search.results.borrow();
+            let closed = results.files().iter().filter(|file| !file.is_open).map(|file| file.path.clone()).collect();
+            let selected = search.list.selected().and_then(|row| search.place_of(row));
+            Back { selected, first: search.list.scroll().first, closed }
+        };
+        search.back.replace(is_same.then(back));
+        search.is_old.set(true);
+        let number = search.number.get();
+        let shows_hidden = self.settings.borrow().explorer_hidden;
+        let small = |path: PathBuf| path.to_string_lossy().to_lowercase();
+        let unsaved = self.unsaved_texts().into_iter().map(|(path, text)| (small(path), text)).collect();
+        let job = Job { number, root, shows_hidden, query, unsaved };
+        search.walk.replace(Some(hunt::start(self.hwnd, WM_SEARCHED, job)));
+        unsafe {
+            SetTimer(Some(self.panel.hwnd), WAITED, PATIENCE, None);
+        }
+        self.look_up();
+        self.panel.redraw_top();
+    }
+
+    pub(super) fn files_were_searched(&self, catch: Catch) {
+        let search = &self.panel.search;
+        if catch.number != search.number.get() {
+            return;
+        }
+        let was_old = search.is_old.replace(false);
+        {
+            let mut results = search.results.borrow_mut();
+            if was_old {
+                *results = Results::default();
+                search.large.set(0);
+            }
+            for (path, found) in catch.files {
+                results.add(path, found);
+            }
+            results.is_cut |= catch.is_cut;
+        }
+        search.large.set(search.large.get() + catch.large);
+        let mut selected = if was_old { None } else { search.list.selected() };
+        let first_before = search.back.borrow().as_ref().map_or(0, |back| back.first);
+        let mut first = if was_old { first_before } else { search.list.scroll().first };
+        if catch.is_done {
+            search.walk.take();
+            if let Some(back) = search.back.take() {
+                let mut results = search.results.borrow_mut();
+                for path in &back.closed {
+                    if let Some(file) = results.file_at(path) {
+                        results.set_open(file, false);
+                    }
+                }
+                selected = back.selected.and_then(|(path, line)| results.position(&path, line));
+                first = back.first;
+            }
+        }
+        self.list_results(selected, first);
+    }
+
+    /// The text of the document in use is different, and so is what was found in it.
+    pub(super) fn search_text_again(&self) {
+        let search = &self.panel.search;
+        if !self.is_panel_shown() || search.walk.borrow().is_some() {
+            return;
+        }
+        let query = search.query.borrow().as_ref().and_then(|(needle, case, word)| Query::new(needle, *case, *word));
+        let (Some(query), Some(path), Some(root)) = (query, self.path.borrow().clone(), self.folder_root()) else {
+            return;
+        };
+        let has_it = search.results.borrow().file_at(&path).is_some();
+        let shows_hidden = self.settings.borrow().explorer_hidden;
+        let is_below = path.strip_prefix(&root).is_ok_and(|path| shows_hidden || !path.iter().any(is_skipped));
+        if !has_it && !is_below {
+            return;
+        }
+        let found = self.sci.with_text(|text| query.lines(text, LIMIT));
+        let selected = search.list.selected().and_then(|row| search.place_of(row));
+        search.results.borrow_mut().update(&path, found);
+        let selected = selected.and_then(|(path, line)| search.results.borrow().position(&path, line));
+        self.list_results(selected, search.list.scroll().first);
+    }
+
+    /// What to look for in the texts while the panel is open, and how.
+    pub(super) fn searched_in_files(&self) -> Option<(String, bool, bool)> {
+        self.panel.search.query.borrow().clone().filter(|_| self.is_panel_shown())
+    }
+
+    // ---- The list
+
+    /// Shows the results, with this row selected and this one at the top.
+    fn list_results(&self, selected: Option<usize>, first: usize) {
+        let search = &self.panel.search;
+        let count = search.results.borrow().rows().len();
+        search.list.fill(count, selected, first);
+        if selected.is_none() {
+            search.list.select(None);
+        }
+        if self.panel_height() > 0 {
+            self.arrange_results();
+        }
+        self.panel.redraw();
+    }
+
+    /// The rows have the whole width if all of them can be seen.
+    pub(super) fn arrange_results(&self) {
+        let (list, room) = (&self.panel.search.list, self.panel_room());
+        let (count, height) = (self.panel.search.results.borrow().rows().len(), (room.bottom - room.top).max(0));
+        let is_long = count as i32 * self.scale(ROW) > height;
+        let bar = RECT { left: room.right - self.scale(scroll_bar::ROOM), ..room };
+        let right = if is_long { bar.left } else { room.right };
+        let shown = if count > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+        unsafe {
+            let had_focus = GetFocus() == list.hwnd;
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | shown;
+            let _ = SetWindowPos(list.hwnd, None, room.left, room.top, right - room.left, height, flags);
+            if had_focus && count == 0 {
+                self.panel.search.focus(false);
+            }
+        }
+        list.bar.place(is_long.then_some(bar));
+        // In a higher panel, more of the first rows can be seen.
+        list.scroll_to(list.scroll().first);
+    }
+
+    /// What the row at the top says about the results.
+    pub(super) fn search_summary(&self) -> String {
+        let search = &self.panel.search;
+        if search.query.borrow().is_none() {
+            return String::new();
+        }
+        let results = search.results.borrow();
+        let is_searching = search.walk.borrow().is_some();
+        if is_searching && results.files().is_empty() {
+            return "Searching…".into();
+        }
+        let large = match search.large.get() {
+            _ if is_searching => "…".into(),
+            0 => String::new(),
+            1 => ". 1 file is too large to search".into(),
+            large => format!(". {large} files are too large to search"),
+        };
+        results.summary() + &large
+    }
+
+    /// What the empty panel says.
+    pub(super) fn search_hint(&self) -> Option<String> {
+        let is_empty = self.panel.search.query.borrow().is_none();
+        is_empty.then(|| format!("Type what to look for in {}", self.folder_name().unwrap_or_default()))
+    }
+
+    /// Opens or closes a file in the list, or goes to a match.
+    fn use_result(&self, row: usize) {
+        let search = &self.panel.search;
+        let Some(Row { file, line }) = search.results.borrow().rows().get(row).copied() else { return };
+        if line.is_none() {
+            let is_open = search.results.borrow().files()[file].is_open;
+            search.results.borrow_mut().set_open(file, !is_open);
+            return self.list_results(Some(row), search.list.scroll().first);
+        }
+        let (path, line) = {
+            let results = search.results.borrow();
+            let file = &results.files()[file];
+            (file.path.clone(), file.lines[line.unwrap_or(0)].clone())
+        };
+        if self.tab_of(&path).is_none() && !path.is_file() {
+            return self.notify(&format!("{} isn't there any more", path.display()));
+        }
+        self.open_file(&path);
+        if self.tab_of(&path) != Some(self.tab.get()) {
+            return; // It couldn't be read.
+        }
+        if self.view() == View::Preview {
+            self.set_view(View::Split);
+        }
+        self.leave_preview();
+        self.find.from_preview.set(false);
+        let Some((needle, has_case, is_word)) = search.query.borrow().clone() else { return };
+        if self.find.is_open() && self.find.text() != needle {
+            // It would mark something else.
+            self.find.fill(&needle);
+            self.find.case.set(has_case);
+            self.find.word.set(is_word);
+        }
+        self.look_up();
+        let place = self.sci.line_range(line.number).start + line.at;
+        let flags = find_flags(has_case, is_word);
+        let len = self.sci.len();
+        // The text can be another one by now. Then it is the nearest one.
+        let after = self.sci.find(&needle, place.min(len), len, flags);
+        let before = || self.sci.find(&needle, place.min(len), 0, flags);
+        let found = match after {
+            Some(found) if found.start == place => Some(found),
+            after => after.into_iter().chain(before()).min_by_key(|found| found.start.abs_diff(place)),
+        };
+        match found {
+            Some(found) => {
+                self.sci.select(found.clone());
+                self.show_current();
+                self.scroll_around(found.start);
+                // In a file that was just opened, the lines there are only wrapped when they are painted. So it may
+                // not be in the middle yet.
+                unsafe {
+                    let _ = UpdateWindow(self.sci.hwnd);
+                }
+                self.scroll_around(found.start);
+            }
+            None => self.notify(&format!("“{needle}” isn't in {} any more", self.name())),
+        }
+        self.focus_document();
+    }
+
+    /// Goes to the next or previous match of all files.
+    pub(super) fn next_result(&self, down: bool) {
+        let search = &self.panel.search;
+        let next = search.results.borrow().neighbour(search.list.selected(), down);
+        match next {
+            Some(row) => {
+                self.select_result(row);
+                self.use_result(row);
+            }
+            None => self.notify("Search in all files first, with Ctrl+Shift+F"),
+        }
+    }
+
+    fn select_result(&self, row: usize) {
+        self.panel.search.list.select(Some(row));
+        self.panel.search.list.show(row);
+    }
+
+    // ---- Mouse and keyboard
+
+    /// Keys for the results. Returns false for others.
+    fn results_key(&self, key: VIRTUAL_KEY, is_in_box: bool) -> bool {
+        let (search, down) = (&self.panel.search, |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0);
+        let (count, page) = (search.results.borrow().rows().len(), search.list.scroll().page.max(1));
+        let selected = search.list.selected();
+        let row = match key {
+            VK_ESCAPE => {
+                self.hide_panel();
+                return true;
+            }
+            VK_RETURN => {
+                let first = || search.results.borrow().neighbour(None, true);
+                if let Some(row) = selected.or_else(first) {
+                    self.select_result(row);
+                    self.use_result(row);
+                }
+                return true;
+            }
+            VK_DOWN if !down(VK_MENU) => selected.map_or(0, |row| row + 1),
+            VK_NEXT => selected.map_or(0, |row| row + page),
+            VK_UP if !down(VK_MENU) => match selected {
+                // From the first one, back to the box.
+                None | Some(0) if !is_in_box => {
+                    search.focus(true);
+                    return true;
+                }
+                _ => selected.unwrap_or(0).saturating_sub(1),
+            },
+            VK_PRIOR => selected.unwrap_or(0).saturating_sub(page),
+            VK_LEFT | VK_RIGHT if !is_in_box => {
+                let Some(row) = selected else { return true };
+                let Some(Row { file, line }) = search.results.borrow().rows().get(row).copied() else { return true };
+                let is_open = search.results.borrow().files()[file].is_open;
+                match (key == VK_RIGHT, line.is_some(), is_open) {
+                    (true, false, false) | (false, false, true) => self.use_result(row),
+                    (true, false, true) => self.select_result(row + 1),
+                    (false, true, _) => {
+                        let rows = search.results.borrow().rows()[..row].to_vec();
+                        if let Some(head) = rows.iter().rposition(|row| row.line.is_none()) {
+                            self.select_result(head);
+                        }
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        if count > 0 {
+            self.select_result(row.min(count - 1));
+        }
+        true
+    }
+
+    fn search_box_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let edit = self.panel.search.edit;
+        let key = VIRTUAL_KEY(wparam.0 as u16);
+        match message {
+            WM_KEYDOWN => {
+                let has_control = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                self.notify("");
+                match key {
+                    VK_A if has_control => self.panel.search.focus(true),
+                    VK_BACK if has_control => self.find.delete_word(edit),
+                    key if self.results_key(key, true) => {}
+                    _ => return None,
+                }
+            }
+            WM_SYSKEYDOWN if key == VK_C => self.switch_search_option(true),
+            WM_SYSKEYDOWN if key == VK_W => self.switch_search_option(false),
+            // Windows would beep for these.
+            WM_CHAR if matches!(wparam.0, 0x01 | 0x0D | 0x1B | 0x7F) => {}
+            WM_SYSCHAR if matches!(wparam.0 as u8 | 0x20, b'c' | b'w') => {}
+            WM_CONTEXTMENU => {
+                let _ = menu::show_for_text_box(edit, self.hwnd, &self.menu_look(), lparam);
+            }
+            WM_PAINT => {
+                let done = unsafe { DefSubclassProc(edit, message, wparam, lparam) };
+                paint_cue(edit, CUE, &self.menu_look());
+                return Some(done);
+            }
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                let done = unsafe { DefSubclassProc(edit, message, wparam, lparam) };
+                // The frame and the rows show where the keyboard is.
+                self.panel.redraw();
+                return Some(done);
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+
+    fn results_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let search = &self.panel.search;
+        let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+        match message {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                self.notify("");
+                let _ = unsafe { SetFocus(Some(search.list.hwnd)) };
+                // Windows would take the last row for a click below it.
+                let Some(row) = search.list.row_at(x, y) else { return Some(LRESULT(0)) };
+                search.list.select(Some(row));
+                self.use_result(row);
+            }
+            // The list would follow the mouse while the button is down.
+            WM_LBUTTONUP => {}
+            WM_MOUSEMOVE => {
+                search.list.set_hot(search.list.row_at(x, y));
+                track_leaving(search.list.hwnd);
+            }
+            WM_MOUSELEAVE => search.list.set_hot(None),
+            WM_MOUSEWHEEL => {
+                search.list.turn_wheel(wparam);
+                let mut at = POINT { x, y };
+                unsafe {
+                    let _ = ScreenToClient(search.list.hwnd, &mut at);
+                }
+                search.list.set_hot(search.list.row_at(at.x, at.y));
+            }
+            WM_KEYDOWN => {
+                self.notify("");
+                if !self.results_key(VIRTUAL_KEY(wparam.0 as u16), false) {
+                    let default = || unsafe { DefSubclassProc(search.list.hwnd, message, wparam, lparam) };
+                    let done = search.list.at_once(default);
+                    search.list.bar.follow(search.list.scroll());
+                    return Some(done);
+                }
+            }
+            WM_SYSKEYDOWN if wparam.0 == VK_C.0 as usize => self.switch_search_option(true),
+            WM_SYSKEYDOWN if wparam.0 == VK_W.0 as usize => self.switch_search_option(false),
+            // The list would look for a row that starts with the letter.
+            WM_CHAR | WM_SYSCHAR => {}
+            LB_GETTEXT | LB_GETTEXTLEN => {
+                let results = search.results.borrow();
+                let Some(Row { file, line }) = results.rows().get(wparam.0).copied() else {
+                    return Some(LRESULT(LB_ERR as isize));
+                };
+                let file = &results.files()[file];
+                let text = match line {
+                    Some(line) => format!("Line {}: {}", file.lines[line].number + 1, file.lines[line].shown),
+                    None => {
+                        let state = if file.is_open { "open" } else { "closed" };
+                        let matches = if file.count == 1 { "match" } else { "matches" };
+                        format!("{}, {} {matches}, {state}", self.shown_name(&file.path).0, file.count)
+                    }
+                };
+                return Some(row_list::give_text(message, lparam, &text));
+            }
+            WM_ERASEBKGND => return Some(search.list.erase(wparam, self.theme.get().bar)),
+            WM_SETFOCUS | WM_KILLFOCUS => search.list.redraw(),
+            _ => return None,
+        }
+        if matches!(message, WM_SETFOCUS | WM_KILLFOCUS) { None } else { Some(LRESULT(0)) }
+    }
+
+    /// The name of a file, and its folder below the open one.
+    fn shown_name(&self, path: &Path) -> (String, String) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        (name, self.folder_in_tree(path).unwrap_or_default())
+    }
+
+    // ---- Painting
+
+    pub(super) fn draw_result(&self, item: &DRAWITEMSTRUCT) {
+        let search = &self.panel.search;
+        let results = search.results.borrow();
+        let Some(Row { file, line }) = results.rows().get(item.itemID as usize).copied() else { return };
+        let file = &results.files()[file];
+        let look = self.menu_look();
+        let (theme, gloss, area) = (look.theme(), look.gloss(), item.rcItem);
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        let whole = RECT { left: 0, top: 0, right: width, bottom: height };
+        let is_selected = item.itemState.0 & ODS_SELECTED.0 != 0;
+        let is_hot = search.list.hot() == Some(item.itemID as usize);
+        let mut canvas = Canvas::new(width, height);
+        canvas.fill(whole, &[theme.bar]);
+        let mut behind = theme.bar;
+        if is_selected || is_hot {
+            behind = if is_hot { hover_colour(&look) } else { theme.bar };
+            let (strong, faint) = if theme.dark { (60, 36) } else { (30, 18) };
+            let strength = if !is_selected { 0 } else if self.panel.has_focus() { strong } else { faint };
+            behind = mix(behind, gloss.accent, strength);
+            let inner = RECT { left: look.scale(EDGE), right: width - look.scale(EDGE), ..whole };
+            canvas.shape(inner, Round::all(look.scale(ROUND)), &[behind], 256);
+        }
+        let single = DT_VCENTER | DT_SINGLELINE;
+        let arrow = RECT { left: look.scale(EDGE), right: look.scale(EDGE + ARROW), ..whole };
+        let picture = RECT { left: arrow.right, right: arrow.right + look.scale(PICTURE), ..whole };
+        let right = width - look.scale(EDGE + 6);
+        unsafe {
+            // In one go, so that a row never shows without its text.
+            let dc = CreateCompatibleDC(Some(item.hDC));
+            let bitmap = CreateCompatibleBitmap(item.hDC, width.max(1), height.max(1));
+            let before = SelectObject(dc, bitmap.into());
+            if let Some(line) = line {
+                let line = &file.lines[line];
+                // As wide as the last number needs.
+                let digits = file.lines.last().map_or(1, |line| (line.number + 1).ilog10() as usize + 1).max(3);
+                let (extent, letters) = (|text: &str| width_of(dc, search.font.get(), text), &line.shown);
+                let number = RECT { left: picture.left, right: picture.left + extent(&"9".repeat(digits)), ..whole };
+                let text = RECT { left: number.right + look.scale(GAP + 4), right, ..whole };
+                let (pixel, space) = (look.scale(1).max(1), look.scale(2));
+                for mark in &line.marks {
+                    let from = text.left + extent(&letters[..mark.start]);
+                    let to = text.left + extent(&letters[..mark.end]);
+                    if from < right {
+                        let (left, right) = (from - pixel, (to + pixel).min(right));
+                        let area = RECT { left, top: space, right, bottom: height - space };
+                        let fill = mix(behind, theme.found[0], 50);
+                        canvas.framed(area, Round::all(look.scale(3)), pixel, theme.found[0], &[fill]);
+                    }
+                }
+                canvas.show(dc);
+                let numbers = (line.number + 1).to_string();
+                write(dc, &numbers, search.font.get(), number, theme.muted, DT_RIGHT | single);
+                write(dc, letters, search.font.get(), text, theme.text, single);
+            } else {
+                canvas.show(dc);
+                let state = if file.is_open { icons::DOWN } else { icons::RIGHT };
+                write(dc, state, look.small_icons, arrow, theme.muted, DT_CENTER | single);
+                let icon = file_icon(&file.path);
+                // In the toolbar, this one has no colour.
+                let kind = if icon == icons::CODE { icons::FILE_CODE } else { icon };
+                let colour = icons::colour(kind, theme.dark).filter(|_| look.coloured.get()).unwrap_or(theme.muted);
+                write(dc, icon, look.small_icons, picture, colour, DT_CENTER | single);
+                let (name, folder) = self.shown_name(&file.path);
+                let count = file.count.to_string();
+                let end = RECT { left: right - look.text_width(&count) - look.scale(2), right, ..whole };
+                write(dc, &count, look.text, end, theme.muted, DT_RIGHT | single);
+                let left = picture.right + look.scale(3);
+                let area = RECT { left, right: end.left - look.scale(GAP), ..whole };
+                write(dc, &name, look.text, area, theme.text, single | DT_END_ELLIPSIS);
+                let area = RECT { left: left + look.text_width(&name) + look.scale(GAP), ..area };
+                // Less than this only has dots in it.
+                if area.right - area.left > look.scale(24) {
+                    write(dc, &folder, look.text, area, theme.muted, single | DT_PATH_ELLIPSIS);
+                }
+            }
+            let _ = BitBlt(item.hDC, area.left, area.top, width, height, Some(dc), 0, 0, SRCCOPY);
+            SelectObject(dc, before);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+        }
+    }
+
+}
+
+fn width_of(dc: HDC, font: HFONT, text: &str) -> i32 {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut size = SIZE::default();
+    unsafe {
+        let before = SelectObject(dc, font.into());
+        let _ = GetTextExtentPoint32W(dc, &units, &mut size);
+        SelectObject(dc, before);
+    }
+    size.cx
+}
+
+/// What the editor is asked to look for with these options.
+pub(super) fn find_flags(has_case: bool, is_word: bool) -> u32 {
+    let flag = |on: bool, flag| if on { flag } else { 0 };
+    flag(has_case, SCFIND_MATCHCASE) | flag(is_word, SCFIND_WHOLEWORD)
+}

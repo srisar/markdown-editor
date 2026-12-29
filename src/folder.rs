@@ -66,7 +66,7 @@ pub fn read_later(window: HWND, message: u32, number: usize, folder: PathBuf) {
 }
 
 /// Sends `message` with a `Box<T>` in `lparam`.
-fn send<T>(window: isize, message: u32, content: T) {
+pub fn send<T>(window: isize, message: u32, content: T) {
     let content = Box::into_raw(Box::new(content));
     unsafe {
         if PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(content as isize)).is_err() {
@@ -86,6 +86,13 @@ pub struct Walked {
 
 /// Looks through folders until it is done or dropped.
 pub struct Walk(Arc<AtomicBool>);
+
+impl Walk {
+    /// Sets `stop` when it is dropped.
+    pub fn new(stop: Arc<AtomicBool>) -> Walk {
+        Walk(stop)
+    }
+}
 
 impl Drop for Walk {
     fn drop(&mut self) {
@@ -121,9 +128,9 @@ fn walk(root: &Path, shows_hidden: bool, most: usize, stop: &AtomicBool) -> Opti
     while let Some(folder) = waiting.pop_front() {
         // What can't be read has no files that could be opened.
         let mut entries = list(&root.join(&folder)).unwrap_or_default();
-        entries.retain(|(entry, _)| shows_hidden || !entry.is_hidden);
+        entries.retain(|listed| shows_hidden || !listed.entry.is_hidden);
         let number = files.add_folder(folder.clone());
-        for (entry, is_link) in entries {
+        for Listed { entry, is_link, .. } in entries {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
@@ -275,8 +282,17 @@ fn signal(event: &OwnedHandle) {
     }
 }
 
-/// What is in a folder in any order, and whether each is a link to another place.
-fn list(folder: &Path) -> io::Result<Vec<(Entry, bool)>> {
+/// A file or folder in another one.
+pub struct Listed {
+    pub entry: Entry,
+    /// Whether it is a link to another place.
+    pub is_link: bool,
+    /// Whether Windows would have to download it first.
+    pub is_online: bool,
+}
+
+/// What is in a folder in any order.
+pub fn list(folder: &Path) -> io::Result<Vec<Listed>> {
     if !is_reachable(folder) {
         return Err(io::Error::other("its name ends in a dot or a space"));
     }
@@ -291,21 +307,22 @@ fn list(folder: &Path) -> io::Result<Vec<(Entry, bool)>> {
             is_hidden: attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM).0 != 0 || is_skipped(&name),
             name,
         };
-        entries.push((entry, kind.is_symlink()));
+        let online = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+        entries.push(Listed { entry, is_link: kind.is_symlink(), is_online: attributes & online.0 != 0 });
     }
     Ok(entries)
 }
 
 /// Folders first, and each in the order of their names.
 fn read(folder: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries: Vec<_> = list(folder)?.into_iter().map(|(entry, _)| entry).collect();
+    let mut entries: Vec<_> = list(folder)?.into_iter().map(|listed| listed.entry).collect();
     entries.sort_by_cached_key(|entry| (!entry.is_folder, order(&entry.name), entry.name.clone()));
     Ok(entries)
 }
 
 /// Sorts names as Windows does: `file2` comes before `file10`. Comparing such keys is much faster than asking Windows
 /// about each two names.
-fn order(name: &OsStr) -> Vec<u8> {
+pub fn order(name: &OsStr) -> Vec<u8> {
     let units: Vec<u16> = name.encode_wide().collect();
     let flags = LCMAP_SORTKEY | NORM_IGNORECASE.0 | SORT_DIGITSASNUMBERS.0;
     // For keys, the room is counted in bytes.

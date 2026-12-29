@@ -130,7 +130,7 @@ impl App {
         self.end_naming();
         self.end_finding();
         let panel = &self.explorer;
-        let chosen = panel.selected().map(|row| folder_of(&panel.rows.borrow()[row]));
+        let chosen = panel.list.selected().map(|row| folder_of(&panel.rows.borrow()[row]));
         let folder = chosen.or_else(|| panel.tree.borrow().as_ref().map(|tree| tree.root().to_path_buf()));
         if let Some(folder) = folder {
             self.start_new(&folder, is_folder);
@@ -157,7 +157,7 @@ impl App {
 
     fn start_naming(&self, path: PathBuf, is_folder: bool, name: &str) {
         let panel = &self.explorer;
-        let back = panel.selected().map(|row| panel.rows.borrow()[row].path.clone());
+        let back = panel.list.selected().map(|row| panel.rows.borrow()[row].path.clone());
         panel.name.naming.replace(Some(Naming { path: path.clone(), is_folder, back }));
         panel.name.set_note("");
         let edit = panel.name.edit;
@@ -185,16 +185,16 @@ impl App {
         let Some(index) = found else { return };
         let row = panel.rows.borrow()[index].clone();
         let mut area = RECT::default();
-        panel.ask(LB_GETITEMRECT, index, &raw mut area as isize);
+        panel.list.ask(LB_GETITEMRECT, index, &raw mut area as isize);
         let mut list = RECT::default();
         unsafe {
-            let _ = GetWindowRect(panel.list, &mut list);
+            let _ = GetWindowRect(panel.list.hwnd, &mut list);
             let mut corner = POINT { x: list.left, y: list.top };
             let _ = ScreenToClient(panel.hwnd, &mut corner);
             let bottom = corner.y + list.bottom - list.top;
             list = RECT { left: corner.x, top: corner.y, right: corner.x + area.right, bottom };
         }
-        let Scroll { first, page, .. } = panel.scroll();
+        let Scroll { first, page, .. } = panel.list.scroll();
         let frame = name_frame(&row, area.right - area.left, area.bottom - area.top, &look);
         let (left, right) = (list.left + frame.left, list.left + frame.right);
         let (top, bottom) = (list.top + area.top, list.top + area.bottom);
@@ -369,7 +369,7 @@ impl App {
         let Some(row) = found else { return };
         let was_refused = panel.name.is_refused();
         panel.name.set_note("");
-        self.show_row(row);
+        self.explorer.list.show(row);
         self.place_name_box();
         if was_refused {
             panel.redraw();
