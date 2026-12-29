@@ -15,7 +15,7 @@ unsafe extern "C" {
 /// Scintilla has uses of its own for these styles.
 const RESERVED: std::ops::RangeInclusive<usize> = 32..=39;
 pub const FOLD_MARGIN: usize = 1;
-/// The indicators for brackets. The one below them is for what was found.
+/// The indicators for brackets. The one below them is for what was found, as are some above them, see `sci`.
 const PARTNERS: usize = INDICATOR_CONTAINER as usize + 1;
 const ALONE: usize = PARTNERS + 1;
 /// Every module takes these, and leaves alone what it doesn't know.

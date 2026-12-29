@@ -209,7 +209,7 @@ impl App {
 
     /// Where the frame of the box is in the panel.
     pub(super) fn find_frame(&self) -> RECT {
-        let (edge, top) = (self.scale(EDGE), self.scale(HEADER) + self.scale(EDGE + 2));
+        let (edge, top) = (self.scale(EDGE), self.tab_row_height() + self.scale(EDGE + 2));
         RECT { left: edge, top, right: self.explorer.size().0 - edge, bottom: top + self.scale(BOX) }
     }
 
@@ -226,7 +226,7 @@ impl App {
             let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
             let _ = SetWindowPos(finder.edit, None, left, top, (right - left).max(0), line, flags);
         }
-        frame.bottom - self.scale(HEADER)
+        frame.bottom - self.tab_row_height()
     }
 
     /// The folder of a file below that of the panel. `None` if it isn't in another one.

@@ -23,6 +23,12 @@ pub struct Theme {
     pub code: u32,
     /// Behind highlighted text.
     pub mark: u32,
+    /// What was searched for: lines around or below it, and what is behind it.
+    pub found: [u32; 2],
+    /// Behind the one of them that is selected.
+    pub current: u32,
+    /// Text on these two.
+    pub on_found: u32,
     pub keyword: u32,
     pub string: u32,
     pub number: u32,
@@ -54,6 +60,9 @@ const ON_LIGHT: Theme = Theme {
     selection: 0xBBD7FB,
     code: 0xF3F5F7,
     mark: 0xFFEE9E,
+    found: [0xC98500, 0xFFD24D],
+    current: 0xFF9632,
+    on_found: 0x1F2328,
     keyword: 0xB3261E,
     string: 0x0A5C36,
     number: 0x0550AE,
@@ -88,6 +97,9 @@ pub static DARK: Theme = Theme {
     selection: 0x2F4F7A,
     code: 0x282B30,
     mark: 0x5E4D14,
+    found: [0xF2B705; 2],
+    current: 0xFF8A1F,
+    on_found: 0x1C1E21,
     keyword: 0xFF8F85,
     string: 0x8FD6A8,
     number: 0x8CC4FF,

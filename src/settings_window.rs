@@ -4,7 +4,9 @@ use std::cell::{Cell, RefCell};
 use mdcore::blocks::ListStyle;
 use mdcore::code::LANGUAGES;
 use mdcore::scripts::{self, SCRIPTS};
-use mdcore::settings::{Accent, Font, MapBackground, MapColour, Settings, Side, Theme as ThemeChoice, ToolbarStyle};
+use mdcore::settings::{
+    Accent, Font, FoundStyle, MapBackground, MapColour, Settings, Side, Theme as ThemeChoice, ToolbarStyle,
+};
 use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
@@ -22,7 +24,7 @@ use crate::theme;
 use crate::viewer;
 
 const WIDTH: i32 = 640;
-const HEIGHT: i32 = 510;
+const HEIGHT: i32 = 520;
 const SIDE: i32 = 156;
 const PAD: i32 = 20;
 const ROW: i32 = 40;
@@ -84,6 +86,7 @@ const SCRIPT_FONT: i32 = 49;
 const IN_MENU: i32 = 83;
 const FILES_IN: i32 = 84;
 const FOLDERS_IN: i32 = 85;
+const FOUND: i32 = 86;
 const PLACES: [&str; 2] = ["The window I used last", "A new window"];
 /// Not next to the others, which are followed by `CHECKS`.
 const SCRIPT_TABLE: i32 = 29;
@@ -123,7 +126,9 @@ const MAP_WIDTHS: [i32; 9] = [40, 60, 80, 100, 120, 160, 200, 250, 300];
 /// For `MapColour::ALL`, in the same order.
 const MAP_COLOURS: [&str; MapColour::ALL.len()] =
     ["As in the text", "Grey", "Blue", "Teal", "Green", "Orange", "Red", "Purple"];
-/// The same for `MapBackground::ALL`.
+/// The same for `FoundStyle::ALL`.
+const FOUND_STYLES: [&str; FoundStyle::ALL.len()] = ["An outline", "A solid colour", "An underline"];
+/// And for `MapBackground::ALL`.
 const MAP_BACKGROUNDS: [&str; MapBackground::ALL.len()] = ["A bit different", "Darker", "Same as the editor"];
 
 type Get<T> = fn(&mut Settings) -> &mut T;
@@ -362,12 +367,17 @@ pub fn show(
     let chosen = (settings.indent - INDENTS.start()) as usize;
     let help = "How far Tab moves the text, and how lines end in new files.";
     editor.section(&dialog, icons::INDENT, "Lines", help)?;
-    editor.list(&dialog, INDENT, "Indent", &widths, chosen)?;
-    let endings = ["Windows (CRLF)", "Linux and macOS (LF)"];
-    editor.list(&dialog, NEW_EOL, "New file line endings", &endings, (settings.new_eol == Eol::Lf) as usize)?;
+    let names: Vec<_> = widths.iter().map(String::as_str).collect();
+    let indent = (INDENT, "Indent", &names[..], chosen);
+    let endings = ["Windows (CRLF)", "Linux, Mac (LF)"];
+    let ends = (NEW_EOL, "Line ends", &endings[..], (settings.new_eol == Eol::Lf) as usize);
+    editor.two_lists(&dialog, [indent, ends])?;
     editor.section(&dialog, icons::KEYBOARD, "While writing", "What Stryk does for you as you type and copy.")?;
     editor.checks(&dialog, EDITOR, &mut settings)?;
     editor.checks(&dialog, PAST_END..PAST_END + 1, &mut settings)?;
+    editor.section(&dialog, icons::FIND, "Find", "How the places with what you look for stand out in the text.")?;
+    let chosen = FoundStyle::ALL.iter().position(|(_, style)| *style == settings.found_style).unwrap_or(0);
+    editor.list(&dialog, FOUND, "Mark them with", &FOUND_STYLES, chosen)?;
 
     let mut markdown = Page::new();
     let ListStyle { bullet, number } = settings.lists;
@@ -804,6 +814,8 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.minimap_colour = MapColour::ALL[chosen].1);
         } else if let (MAP_BACKGROUND, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.minimap_background = MapBackground::ALL[chosen].1);
+        } else if let (FOUND, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.found_style = FoundStyle::ALL[chosen].1);
         } else if let (EXPLORER_SIDE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.explorer_side = if chosen == 0 { Side::Left } else { Side::Right });
         } else if let (CLICKS, Some(chosen)) = (id, chosen()) {

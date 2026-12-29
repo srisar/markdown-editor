@@ -65,7 +65,7 @@ use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
 use crate::sci::*;
 use crate::script_fonts::{self, ScriptFonts};
-use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED};
+use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED, WM_MARK_PRESSED};
 use crate::settings_window;
 use crate::table_grid;
 use crate::theme::{self, LIGHT, Theme, bgr};
@@ -660,6 +660,8 @@ impl App {
         let Font { name, size } = self.settings.borrow().editor_font.clone();
         script_fonts::set_editor(ScriptFonts::new(&self.settings.borrow()));
         self.sci.set_look(theme, if name.is_empty() { EDITOR_FONT } else { &name }, size);
+        self.sci.set_found_look(theme, self.settings.borrow().found_style);
+        self.place_marks();
         self.apply_zoom();
         unsafe {
             let value = windows::core::BOOL::from(dark);
@@ -801,6 +803,9 @@ impl App {
         } else if code_look(&before) != code_look(settings) {
             self.apply_zoom();
         }
+        if before.found_style != settings.found_style {
+            self.sci.set_found_look(self.theme.get(), settings.found_style);
+        }
         if before.syntax != settings.syntax {
             self.text_changed();
         }
@@ -844,11 +849,7 @@ impl App {
         let name = path.as_deref().and_then(Path::file_name).map_or("Untitled".into(), |n| n.to_string_lossy());
         let name = if self.shows_guide() { "Help".into() } else { name };
         let mark = if self.modified() { "● " } else { "" };
-        let title = match self.folder_name() {
-            _ if !self.is_blank() => format!("{mark}{name} — {NAME}"),
-            Some(folder) => format!("{folder} — {NAME}"),
-            None => NAME.to_string(),
-        };
+        let title = window_title(mark, self.folder_name().as_deref(), (!self.is_blank()).then_some(&name));
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title));
         }
@@ -2143,6 +2144,7 @@ impl App {
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
                 menu.item(cmd::TAB_CLOSE, "Close\tCtrl+W", true, false);
+                menu.item(cmd::CLOSE_FOLDER, "Close folder", has_folder, false);
                 menu.separator();
                 menu.item(cmd::PRINT, "Print…\tCtrl+P", true, false);
                 menu.separator();
@@ -2593,6 +2595,7 @@ impl App {
             },
             WM_DPICHANGED => {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
+                self.sci.set_found_look(self.theme.get(), self.settings.borrow().found_style);
                 self.toolbar.set_look(&self.menu_look());
                 self.tab_bar.set_look(&self.menu_look());
                 self.explorer.set_look(&self.menu_look());
@@ -2763,6 +2766,7 @@ impl App {
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
+            WM_MARK_PRESSED => self.go_to_match(wparam.0),
             WM_VIEWER_SCROLLED => {
                 if self.view() == View::Split {
                     self.sync_editor();
@@ -2932,6 +2936,12 @@ fn save_text_on_crash() {
         }
         app.ask(&message, MB_ICONERROR);
     }));
+}
+
+/// What the title bar and the taskbar say: the open folder, the file in use, and the program.
+fn window_title(mark: &str, folder: Option<&str>, file: Option<&str>) -> String {
+    let parts: Vec<_> = [folder, file, Some(NAME)].into_iter().flatten().collect();
+    format!("{mark}{}", parts.join(" — "))
 }
 
 /// Shows the program's icon in the title bar and the taskbar, in the sizes for the screen the window is on.

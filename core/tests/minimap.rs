@@ -1,4 +1,4 @@
-use mdcore::minimap::{Scroll, ink, letter, part};
+use mdcore::minimap::{Scroll, ink, letter, nearest, part, places, row_of};
 
 const LONG: Scroll = Scroll { lines: 10_000, first: 0, page: 40, rows: 400 };
 const SHORT: Scroll = Scroll { lines: 100, first: 0, page: 40, rows: 400 };
@@ -96,6 +96,37 @@ fn a_tiny_window_is_no_problem() {
 fn wrapped_lines_are_divided_evenly() {
     assert_eq!([part(10, 3, 0), part(10, 3, 1), part(10, 3, 2)], [0..3, 3..6, 6..10]);
     assert_eq!((part(10, 1, 0), part(0, 1, 0), part(10, 0, 0), part(10, 2, 7)), (0..10, 0..0, 0..10, 10..10));
+}
+
+#[test]
+fn a_place_in_a_wrapped_line_is_on_one_of_its_rows() {
+    for (len, count) in [(10, 3), (7, 2), (100, 9), (3, 5)] {
+        for at in 0..len {
+            let row = row_of(len, count, at);
+            assert!(part(len, count, row).contains(&at), "{at} of {len} in {count} is not on {row}");
+        }
+    }
+    assert_eq!((row_of(10, 1, 4), row_of(0, 1, 0), row_of(10, 0, 5), row_of(10, 3, 10)), (0, 0, 0, 2));
+}
+
+#[test]
+fn marks_are_spread_over_the_whole_strip() {
+    assert_eq!(places(&[0, 50, 99], 100, 200), [0, 100, 198]);
+    // Many at one place are one mark.
+    assert_eq!(places(&[0, 0, 1, 2, 5_000, 9_999], 10_000, 100), [0, 50, 99]);
+    assert_eq!(places(&(0..10_000).collect::<Vec<_>>(), 10_000, 300).len(), 300);
+    // While the text gets shorter, or without any room.
+    assert_eq!(places(&[7], 3, 100), [100]);
+    assert_eq!((places(&[1], 0, 100), places(&[1], 9, 0), places(&[], 9, 9)), (vec![], vec![], vec![]));
+}
+
+#[test]
+fn a_click_takes_the_nearest_mark() {
+    let rows = [3, 10, 10, 20];
+    let near = [3.0, 6.0, 7.0, 19.0, 21.5].map(|row| nearest(&rows, row, 4.0));
+    assert_eq!(near, [Some(0), Some(0), Some(1), Some(3), Some(3)]);
+    assert_eq!([0.0, 14.9, 24.1].map(|row| nearest(&rows, row, 2.0)), [None; 3]);
+    assert_eq!(nearest(&[], 1.0, 9.0), None);
 }
 
 /// Columns of the letters that leave something, and how much.

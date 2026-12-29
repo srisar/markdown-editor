@@ -49,6 +49,7 @@ Right click on a file or folder for the rest: a new file or folder, copying the 
 the last file, the same menu is about the whole folder. The button with the three dots has a menu to move the explorer
 to the other side, or to close the folder. Drag the edge of the explorer to change its width.
 
+**File > Close folder** closes the folder and all open files. It asks first if something isn't saved.
 **File > Recent folders** has the last ten folders, to go back to another one.
 
 What other programs do in the folder is shown by itself. `.git`, `node_modules` and hidden files are left out. Files
@@ -179,6 +180,10 @@ The bar above a code block changes its language and copies the code.
 | Match case, or whole words only | Alt+C, Alt+W |
 | Replace all | Ctrl+Alt+Enter |
 | Close the bar | Esc |
+
+All matches, up to 10,000, are marked in the text, and the one you are at is orange. **File > Settings > Editor** has
+other ways to mark them. Small marks in the scroll bar show where they are in the whole file. The minimap has them too,
+for the part that it shows. Click a mark to go there.
 
 ## The row with tools
 

@@ -1,7 +1,8 @@
 //! A thin bar for scrolling, in place of the one that Windows draws.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
-use mdcore::minimap::Scroll;
+use mdcore::minimap::{Scroll, nearest, places};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -18,22 +19,83 @@ use crate::theme::Theme;
 /// Sent to the target of a bar when it was moved, with what should be first on the screen and the bar.
 pub const WM_BAR_MOVED: u32 = WM_APP + 30;
 
+/// The same when a mark was clicked, with its place in the `rows` and the bar.
+pub const WM_MARK_PRESSED: u32 = WM_APP + 31;
+
 /// Sizes at 96 dots per inch: the room for a bar, how wide it is itself, and its least length.
 pub const ROOM: i32 = 12;
 pub const THUMB: i32 = 5;
 pub const LEAST: i32 = 28;
 
+/// How high a mark is, and how far from it the mouse can be.
+pub const MARK: i32 = 3;
+pub const NEAR: i32 = 4;
+
+/// Places in the text to see at a glance, such as what was searched for. They can be for anything, in any colours.
+#[derive(Default)]
+pub struct Marks {
+    /// The lines of the screen with them, from the top. Several can be in one line.
+    pub rows: Vec<usize>,
+    /// Which one stands out from the others.
+    pub current: Cell<Option<usize>>,
+    /// Their colour, and that of the current one.
+    pub colours: [u32; 2],
+}
+
+impl Marks {
+    /// Draws them into the room of a bar for all the `lines`. `draw_thumb` is for the bar, which comes between them.
+    pub fn draw(
+        &self, canvas: &mut Canvas, room: RECT, lines: usize, dpi: i32, draw_thumb: impl FnOnce(&mut Canvas),
+    ) {
+        let high = (MARK * dpi / 96).max(1);
+        let (edge, height) = ((dpi / 96).max(1), room.bottom - room.top - high);
+        let (left, width) = (room.left + edge, room.right - room.left - 2 * edge);
+        for place in places(&self.rows, lines, height) {
+            canvas.tint(left, room.top + place, width, high, self.colours[0], 256);
+        }
+        draw_thumb(canvas);
+        // Over all, and a little bigger.
+        if let Some(row) = self.current.get().and_then(|index| self.rows.get(index)) {
+            for place in places(&[*row], lines, height) {
+                let (top, high) = (room.top + place - edge, high + 2 * edge);
+                canvas.tint(room.left, top, room.right - room.left, high, self.colours[1], 256);
+            }
+        }
+    }
+
+    /// The one that the mouse is on in such a room, at `y` from its top.
+    pub fn at(&self, y: i32, height: i32, lines: usize, dpi: i32) -> Option<usize> {
+        let high = MARK * dpi / 96;
+        let row = lines as f64 / (height - high).max(1) as f64;
+        nearest(&self.rows, (y - high / 2) as f64 * row, (NEAR * dpi / 96) as f64 * row)
+    }
+}
+
+/// Draws a bar like `draw` where there are marks. They stop a little before it, at the colour `behind`.
+pub fn draw_apart(
+    canvas: &mut Canvas, room: RECT, (at, long): (i32, i32), wide: i32, is_hot: bool, theme: &Theme, behind: u32,
+) {
+    let edge = (wide / THUMB).max(1);
+    let around = place(room, (at - edge, long + 2 * edge), wide + 2 * edge);
+    canvas.shape(around, Round::all(wide / 2 + edge), &[behind], 256);
+    draw(canvas, room, (at, long), wide, is_hot, theme);
+}
+
 /// Draws a bar in the middle of its room, from `at` for `long` pixels, `wide` across.
-pub fn draw(canvas: &mut Canvas, room: RECT, (at, long): (i32, i32), wide: i32, is_hot: bool, theme: &Theme) {
+pub fn draw(canvas: &mut Canvas, room: RECT, thumb: (i32, i32), wide: i32, is_hot: bool, theme: &Theme) {
+    let colour = if is_hot { theme.text } else { theme.muted };
+    canvas.shape(place(room, thumb, wide), Round::all(wide / 2), &[colour], 170);
+}
+
+fn place(room: RECT, (at, long): (i32, i32), wide: i32) -> RECT {
     let is_across = room.right - room.left > room.bottom - room.top;
-    let area = if is_across {
+    if is_across {
         let top = room.top + (room.bottom - room.top - wide) / 2;
         RECT { left: room.left + at, top, right: room.left + at + long, bottom: top + wide }
     } else {
         let left = room.left + (room.right - room.left - wide) / 2;
         RECT { left, top: room.top + at, right: left + wide, bottom: room.top + at + long }
-    };
-    canvas.shape(area, Round::all(wide / 2), &[if is_hot { theme.text } else { theme.muted }], 170);
+    }
 }
 
 /// Takes the room from the bars that Windows would draw in a window. It still scrolls and knows its place.
@@ -103,7 +165,12 @@ struct State {
     look: Cell<Option<(&'static Theme, u32)>>,
     /// Where the mouse took the bar, and what was first on the screen then.
     drag: Cell<Option<(i32, usize)>>,
+    /// The mark that the mouse was pressed at, until it moves away from there.
+    pressed: Cell<Option<usize>>,
     is_hot: Cell<bool>,
+    /// How much of its right side is for the mouse of its parent, such as to drag an edge there.
+    left_free: Cell<i32>,
+    marks: RefCell<Rc<Marks>>,
 }
 
 impl ScrollBar {
@@ -135,7 +202,10 @@ impl ScrollBar {
                 scroll: Cell::default(),
                 look: Cell::default(),
                 drag: Cell::default(),
+                pressed: Cell::default(),
                 is_hot: Cell::default(),
+                left_free: Cell::default(),
+                marks: RefCell::default(),
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::ptr::from_ref(&*state) as isize);
             Ok(ScrollBar { state })
@@ -149,6 +219,12 @@ impl ScrollBar {
         }
     }
 
+    /// Shows these marks beside the bar, also when only the current one is different.
+    pub fn show_marks(&self, marks: &Rc<Marks>) {
+        self.state.marks.replace(marks.clone());
+        self.state.redraw();
+    }
+
     /// Puts it into this area of its parent, or hides it.
     pub fn place(&self, area: Option<RECT>) {
         let RECT { left, top, right, bottom } = area.unwrap_or_default();
@@ -158,6 +234,11 @@ impl ScrollBar {
                 self.state.hwnd, None, left, top, right - left, bottom - top, SWP_NOZORDER | SWP_NOACTIVATE | shown,
             );
         }
+    }
+
+    /// Leaves the mouse on this much of its right side to its parent.
+    pub fn leave_free(&self, width: i32) {
+        self.state.left_free.set(width);
     }
 
     /// Whether this bar sent `WM_BAR_MOVED`.
@@ -188,6 +269,15 @@ impl State {
         client
     }
 
+    /// Whether this place on the screen is in the part for its parent.
+    fn is_free(&self, place: LPARAM) -> bool {
+        let mut at = POINT { x: place.0 as i16 as i32, y: (place.0 >> 16) as i16 as i32 };
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut at);
+        }
+        at.x >= self.client().right - self.left_free.get()
+    }
+
     fn dpi(&self) -> i32 {
         unsafe { GetDpiForWindow(self.hwnd) as i32 }
     }
@@ -215,17 +305,32 @@ impl State {
         let Some(scroll) = self.scroll.get() else { return };
         let Some((start, long)) = scroll.thumb(way, least) else { return };
         let mut first = scroll.first;
+        // A click on a mark goes there, but it can also be the start of a drag.
+        self.pressed.set(self.marks.borrow().at(at, way, scroll.lines, self.dpi()));
         if !(start..start + long).contains(&at) {
             first = scroll.first_for_thumb(at - long / 2, way, least);
-            self.scroll_to(first);
+            if self.pressed.get().is_none() {
+                self.scroll_to(first);
+            }
         }
         self.drag.set(Some((at, first)));
         self.redraw();
         unsafe { SetCapture(self.hwnd) };
     }
 
+    /// Tells that a mark was clicked, once this is done, as the answer can be other marks.
+    fn go_to(&self, mark: usize) {
+        let _ = unsafe {
+            PostMessageW(Some(self.target), WM_MARK_PRESSED, WPARAM(mark), LPARAM(self.hwnd.0 as isize))
+        };
+    }
+
     fn mouse_moved(&self, at: i32) {
         if let (Some((from, first)), Some(scroll)) = (self.drag.get(), self.scroll.get()) {
+            if self.pressed.get().is_some() && (at - from).abs() <= NEAR * self.dpi() / 96 {
+                return;
+            }
+            self.pressed.set(None);
             let (way, least) = self.way();
             return self.scroll_to(scroll.thumb_moved(first, at - from, way, least));
         }
@@ -251,7 +356,10 @@ impl State {
             let (way, least) = self.way();
             if let Some(thumb) = self.scroll.get().and_then(|scroll| scroll.thumb(way, least)) {
                 let is_hot = self.is_hot.get() || self.drag.get().is_some();
-                draw(&mut canvas, client, thumb, (THUMB * self.dpi() / 96).max(1), is_hot, theme);
+                let (wide, lines) = ((THUMB * self.dpi() / 96).max(1), self.scroll.get().map_or(0, |s| s.lines));
+                self.marks.borrow().draw(&mut canvas, client, lines, self.dpi(), |canvas| {
+                    draw_apart(canvas, client, thumb, wide, is_hot, theme, behind);
+                });
             }
         }
         unsafe {
@@ -269,6 +377,7 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
         let at = || if state.is_across { lparam.0 as i16 as i32 } else { (lparam.0 >> 16) as i16 as i32 };
         match message {
             WM_ERASEBKGND => return LRESULT(1),
+            WM_NCHITTEST if state.is_free(lparam) => return LRESULT(HTTRANSPARENT as isize),
             WM_PAINT => state.paint(),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => state.press(at()),
             WM_MOUSEMOVE => state.mouse_moved(at()),
@@ -277,10 +386,14 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 state.redraw();
             }
             WM_LBUTTONUP => {
+                if let Some(mark) = state.pressed.take() {
+                    state.go_to(mark);
+                }
                 let _ = ReleaseCapture();
             }
             WM_CAPTURECHANGED => {
                 state.drag.set(None);
+                state.pressed.set(None);
                 state.redraw();
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {

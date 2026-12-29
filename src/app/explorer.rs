@@ -6,7 +6,7 @@ use mdcore::languages::kind_by_name;
 use mdcore::minimap::Scroll;
 use windows::Win32::UI::Controls::ODS_SELECTED;
 
-use super::tab_bar::{HEIGHT as HEADER, dot_colour, show_in_folder};
+use super::tab_bar::{Skin, dot_colour, draw_row, show_in_folder};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
 use crate::folder::{self, Watch};
@@ -170,7 +170,8 @@ impl Explorer {
     pub fn redraw(&self) {
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
-            let _ = InvalidateRect(Some(self.list), None, false);
+            // The rows paint themselves, but what is below them is only painted when it is erased.
+            let _ = InvalidateRect(Some(self.list), None, true);
         }
     }
 
@@ -438,11 +439,12 @@ impl App {
         let (panel, (width, height)) = (&self.explorer, self.explorer.size());
         let is_empty = panel.rows.borrow().is_empty();
         let gap = self.scale(EDGE);
-        let top = self.scale(HEADER) + gap + self.place_find_box();
+        let top = self.tab_row_height() + gap + self.place_find_box();
         let pixel = self.scale(1).max(1);
-        // The line along the text stays free, and the scroll bar also leaves the place for dragging.
-        let (left, right, bar_right) =
-            if self.is_explorer_right() { (pixel, width, width) } else { (0, width - pixel, width - self.scale(GRIP)) };
+        // The line along the text stays free. Between it and the scroll bar, the edge can be dragged.
+        let is_right = self.is_explorer_right();
+        let (left, right) = if is_right { (pixel, width) } else { (0, width - pixel) };
+        panel.bar.leave_free(if is_right { 0 } else { self.scale(GRIP) - pixel });
         let height = (height - top - gap).max(0);
         let shown = if is_empty { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
         let place = |right: i32| unsafe {
@@ -450,7 +452,7 @@ impl App {
             let _ = SetWindowPos(panel.list, None, left, top, right - left, height, flags);
         };
         let is_long = panel.rows.borrow().len() as i32 * self.scale(ROW) > height && !is_empty;
-        let bar = RECT { left: bar_right - self.scale(scroll_bar::ROOM), top, right: bar_right, bottom: top + height };
+        let bar = RECT { left: right - self.scale(scroll_bar::ROOM), top, right, bottom: top + height };
         place(if is_long { bar.left } else { right });
         panel.bar.place(is_long.then_some(bar));
         // In a higher window, more of the first rows can be seen.
@@ -546,9 +548,14 @@ impl App {
         self.show_explorer(true);
     }
 
+    /// Closes the folder and all files, unless the user wants to keep what isn't saved.
     pub(super) fn close_folder(&self) {
+        if !self.may_discard_all() {
+            return;
+        }
         self.set_tree(None);
         self.show_explorer(false);
+        self.remove_tabs(None);
         // It was closed on purpose, so it doesn't come back.
         let mut settings = self.settings.borrow_mut();
         (settings.folder, settings.folders) = Default::default();
@@ -620,8 +627,11 @@ impl App {
         panel.current.take();
         self.list_rows(None);
         if self.is_blank() {
-            // The title has the name of the folder, and the hints depend on whether there is one.
+            // The hints depend on whether there is a folder.
             self.follow_start_page();
+        } else {
+            // The title has its name.
+            self.update_title();
         }
     }
 
@@ -1063,7 +1073,7 @@ impl App {
                 let _ = InvalidateRect(Some(panel.hwnd), None, false);
             }
         }
-        let header = RECT { left: 0, top: 0, right: self.find_button().left, bottom: self.scale(HEADER) };
+        let header = RECT { left: 0, top: 0, right: self.find_button().left, bottom: self.tab_row_height() };
         match (part, panel.tree.borrow().as_ref()) {
             (Some(Part::Name), Some(tree)) => panel.tip.show(0, header, &tree.root().to_string_lossy()),
             (Some(Part::More), _) => panel.tip.show(1, self.more_button(), "More"),
@@ -1075,7 +1085,8 @@ impl App {
 
     fn more_button(&self) -> RECT {
         let (size, right) = (self.scale(MORE), self.explorer.size().0 - self.scale(6));
-        let top = (self.scale(HEADER) - size) / 2;
+        let room = self.tab_room();
+        let top = (room.start + room.end - size) / 2;
         RECT { left: right - size, top, right, bottom: top + size }
     }
 
@@ -1092,7 +1103,7 @@ impl App {
     fn open_button(&self) -> RECT {
         let look = self.menu_look();
         let (width, (panel, _)) = (look.text_width(OPEN_LABEL) + look.scale(28), self.explorer.size());
-        let (left, top) = ((panel - width) / 2, look.scale(HEADER + 100));
+        let (left, top) = ((panel - width) / 2, self.tab_row_height() + look.scale(100));
         RECT { left, top, right: left + width, bottom: top + look.scale(28) }
     }
 
@@ -1109,7 +1120,7 @@ impl App {
         } else if is_in(self.find_button()) {
             Some(Part::Find)
         } else {
-            (y < self.scale(HEADER)).then_some(Part::Name)
+            (y < self.tab_row_height()).then_some(Part::Name)
         }
     }
 
@@ -1220,7 +1231,7 @@ impl App {
     fn paint_explorer(&self) {
         let (panel, look) = (&self.explorer, self.menu_look());
         let (theme, gloss, (width, height)) = (look.theme(), look.gloss(), panel.size());
-        let (pixel, header) = (look.scale(1).max(1), look.scale(HEADER));
+        let (pixel, header, skin) = (look.scale(1).max(1), self.tab_row_height(), Skin::of(&look));
         let whole = RECT { left: 0, top: 0, right: width, bottom: height };
         let mut canvas = Canvas::new(width, height);
         canvas.fill(whole, &[back(&look)]);
@@ -1236,12 +1247,17 @@ impl App {
             let button = Button { is_glass: false, pressed, focus: panel.hot.get() == Some(Part::Open), round: ROUND };
             gloss.draw_button(&mut canvas, open, button, look.dpi);
         } else {
-            canvas.fill(RECT { top: header - pixel, bottom: header, ..whole }, &[theme.border]);
+            let top = RECT { bottom: header, ..whole };
+            draw_row(&mut canvas, top, skin, |size| look.scale(size));
+            canvas.fill(RECT { top: 0, bottom: self.tab_room().end, ..edge }, &[skin.border]);
             for (part, area) in [(Part::Find, find), (Part::New, new), (Part::More, more)] {
                 let is_on = part == Part::Find && is_finding;
-                if is_on || panel.hot.get() == Some(part) {
-                    let fill = if is_on { mix(back(&look), gloss.accent, 60) } else { hover(&look) };
-                    canvas.shape(area, Round::all(look.scale(ROUND)), &[fill], 256);
+                let round = Round::all(look.scale(ROUND));
+                if is_on {
+                    let behind = mix(skin.back[0], skin.back[1], 128);
+                    canvas.shape(area, round, &[mix(behind, gloss.accent, 60)], 256);
+                } else if panel.hot.get() == Some(part) {
+                    canvas.shape(area, round, &[skin.hover.0], skin.hover.1);
                 }
             }
             if is_finding {
@@ -1269,7 +1285,8 @@ impl App {
                 write(dc, text, look.text, area, theme.muted, middle);
                 write(dc, OPEN_LABEL, look.text, open, theme.text, DT_CENTER | line);
             } else if let Some(tree) = panel.tree.borrow().as_ref() {
-                let area = RECT { left: side, right: find.left - look.scale(4), bottom: header, ..whole };
+                let room = self.tab_room();
+                let area = RECT { left: side, top: room.start, right: find.left - look.scale(4), bottom: room.end };
                 let root = tree.root();
                 let name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy();
                 write(dc, &name, look.text, area, theme.text, line);

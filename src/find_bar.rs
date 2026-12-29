@@ -129,7 +129,7 @@ pub struct FindBar {
     pub word: Cell<bool>,
     /// All places with the text, up to one more than `LIMIT`.
     pub matches: RefCell<Vec<Range<usize>>>,
-    /// The one that is selected, which has no mark.
+    /// The one that is selected, which has a mark of its own.
     pub current: Cell<Option<usize>>,
     /// Whether the text has changed since the matches were looked up.
     pub stale: Cell<bool>,

@@ -141,6 +141,7 @@ icons! {
     OTHER_SIDE = "\u{EB31}";
     NEW_FILE = "\u{EAA0}";
     NEW_FOLDER = "\u{EAAB}";
+    CLOSE_FOLDER = "\u{EAAC}";
 }
 
 /// The icon of a command in a menu.
@@ -232,7 +233,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::MINIMAP => MINIMAP,
         cmd::EXPLORER => EXPLORER,
         cmd::OPEN_FOLDER => FOLDER_OPEN,
-        cmd::CLOSE_FOLDER => CLOSE,
+        cmd::CLOSE_FOLDER => CLOSE_FOLDER,
         cmd::CLOSE_FOLDERS => FOLD_ALL,
         cmd::TREE_OPEN => OPEN,
         cmd::TREE_NEW_FILE => NEW_FILE,
@@ -261,7 +262,7 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         GO_TO | SORT | SORT_BACK => [0x0B6E63, 0x5CCFB4],
         TEXT_TOOLS | UPPER | LOWER | MARKDOWN | PRINT => [0x0A55B8, 0x6CAEFF],
         DATE | KEYBOARD => [0x1C7430, 0x7FD08A],
-        FILES | FOLDER | FOLDER_OPEN | NEW_FOLDER | JAVASCRIPT => [0xA86A00, 0xF2C14E],
+        FILES | FOLDER | FOLDER_OPEN | NEW_FOLDER | CLOSE_FOLDER | JAVASCRIPT => [0xA86A00, 0xF2C14E],
         CSS | PYTHON | TYPESCRIPT => [0x0A55B8, 0x6CAEFF],
         HTML => [0xB3421B, 0xFF9D7A],
         FILE_CODE => [0x6A37C2, 0xC3A2FF],

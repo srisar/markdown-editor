@@ -1,12 +1,14 @@
 //! The small picture of the text beside the editor, which scrolls it.
 use std::ops::Range;
+use std::rc::Rc;
 
-use mdcore::minimap::{Scroll, ink, letter, part};
+use mdcore::minimap::{Scroll, ink, letter, nearest, part, row_of};
 use mdcore::settings::{MapBackground, MapColour, Side};
 
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
-use crate::scroll_bar::{self, LEAST};
+use crate::find_bar::LIMIT;
+use crate::scroll_bar::{self, LEAST, MARK, Marks, NEAR};
 
 /// How much has to be left for the editor.
 const ROOM: i32 = 330;
@@ -30,6 +32,8 @@ pub(super) struct Minimap {
     pub hwnd: HWND,
     is_shown: Cell<bool>,
     drag: Cell<Option<Drag>>,
+    /// The mark that the mouse was pressed at, until it moves away from there.
+    pressed: Cell<Option<usize>>,
     /// Whether the mouse is over it.
     is_hot: Cell<bool>,
     /// Whether the text was changed, and the picture waits for more to come.
@@ -38,6 +42,9 @@ pub(super) struct Minimap {
     missing: Cell<Option<usize>>,
     /// What the picture was painted for.
     painted: Cell<Option<Scroll>>,
+    /// What was found, and how many lines the screen would need when these were made.
+    marks: RefCell<Rc<Marks>>,
+    marked: Cell<isize>,
 }
 
 impl Minimap {
@@ -177,6 +184,10 @@ impl App {
     pub(super) fn follow_editor(&self) {
         self.bars[0].follow(self.map_scroll());
         self.bars[1].follow(self.across());
+        if self.map.marked.get() != self.screen_lines() {
+            // Something was folded or wrapped, or a line was added.
+            self.place_marks();
+        }
         if !self.map.is_shown.get() {
             return;
         }
@@ -187,6 +198,61 @@ impl App {
         });
         if !is_same {
             self.map.redraw();
+        }
+    }
+
+    /// Puts a mark for each match beside the text.
+    pub(super) fn place_marks(&self) {
+        let theme = self.theme.get();
+        self.map.marked.set(self.screen_lines());
+        let rows: Vec<_> = {
+            let matches = self.find.matches.borrow();
+            matches.iter().take(LIMIT).map(|range| self.row_on_screen(range.start)).collect()
+        };
+        if rows.is_empty() && self.map.marks.borrow().rows.is_empty() {
+            return;
+        }
+        self.map.marks.replace(Rc::new(Marks { rows, colours: [theme.found[0], theme.current], ..Default::default() }));
+        self.show_marks();
+    }
+
+    /// Shows the marks, with the current one as it is now.
+    pub(super) fn show_marks(&self) {
+        let marks = self.map.marks.borrow();
+        marks.current.set(self.find.current.get());
+        self.bars[0].show_marks(&marks);
+        if self.map.is_shown.get() {
+            self.map.redraw();
+        }
+    }
+
+    /// The line of the screen that a place in the text is in, counted from the first one of all.
+    fn row_on_screen(&self, at: usize) -> usize {
+        let first_of = |line| self.sci.send(SCI_VISIBLEFROMDOCLINE, line, 0).max(0) as usize;
+        let line = self.sci.line_at(at);
+        let (first, next) = (first_of(line), first_of(line + 1));
+        if next == first {
+            // It is in something folded, which has its first line above.
+            return first.saturating_sub(1);
+        }
+        if next == first + 1 {
+            return first;
+        }
+        let range = self.sci.line_range(line);
+        first + row_of(range.len(), next - first, at.saturating_sub(range.start))
+    }
+
+    /// Scrolls so that the caret, which is at this place, is in the middle.
+    pub(super) fn scroll_around(&self, at: usize) {
+        let page = self.sci.send(SCI_LINESONSCREEN, 0, 0).max(1);
+        let height = self.sci.send(SCI_TEXTHEIGHT, 0, 0).max(1);
+        // How many rows it is below the first one. A long line is divided exactly here, unlike in `row_on_screen`.
+        let below = || self.sci.send(SCI_POINTYFROMPOSITION, 0, at as isize).div_euclid(height);
+        let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
+        self.scroll_to((first + below() - page / 2).max(0) as usize);
+        if !(0..page).contains(&below()) {
+            // Lines above it were only wrapped now, as they came into sight.
+            self.sci.send(SCI_SCROLLCARET, 0, 0);
         }
     }
 
@@ -268,11 +334,18 @@ impl App {
                 self.map.is_hot.set(false);
                 self.map.redraw();
             }
-            WM_LBUTTONUP => unsafe {
-                let _ = ReleaseCapture();
-            },
+            WM_LBUTTONUP => {
+                let pressed = self.map.pressed.take();
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if let Some(mark) = pressed {
+                    self.go_to_match(mark);
+                }
+            }
             WM_CAPTURECHANGED => {
                 self.map.drag.set(None);
+                self.map.pressed.set(None);
                 self.map.redraw();
             }
             WM_MOUSEWHEEL => return Some(unsafe { SendMessageW(self.sci.hwnd, message, Some(wparam), Some(lparam)) }),
@@ -286,23 +359,45 @@ impl App {
         let scroll = self.map_scroll();
         let (height, least, row) = (self.map.size().1, self.scale(LEAST), self.row_height());
         let is_bar = self.map_parts()[1].contains(&x);
-        if is_bar {
-            let Some((at, long)) = scroll.thumb(height, least) else { return };
-            if !(at..at + long).contains(&y) {
-                self.scroll_to(scroll.first_for_thumb(y - long / 2, height, least));
-            }
+        let thumb = scroll.thumb(height, least);
+        let is_held = if is_bar {
+            let Some((at, long)) = thumb else { return };
+            (at..at + long).contains(&y)
         } else {
             let shown = scroll.shown();
-            if !(shown.start as i32 * row..shown.end as i32 * row).contains(&y) {
-                self.scroll_to(scroll.first_around(y as f32 / row as f32));
-            }
+            (shown.start as i32 * row..shown.end as i32 * row).contains(&y)
+        };
+        let first = match thumb {
+            _ if is_held => scroll.first,
+            Some((_, long)) if is_bar => scroll.first_for_thumb(y - long / 2, height, least),
+            _ => scroll.first_around(y as f32 / row as f32),
+        };
+        // A click on a mark goes there, but it can also be the start of a drag.
+        self.map.pressed.set(self.mark_at(&scroll, is_bar, y));
+        if !is_held && self.map.pressed.get().is_none() {
+            self.scroll_to(first);
         }
-        self.map.drag.set(Some(Drag { is_bar, y, first: self.map_scroll().first }));
+        self.map.drag.set(Some(Drag { is_bar, y, first }));
+    }
+
+    /// The mark at the mouse.
+    fn mark_at(&self, scroll: &Scroll, is_bar: bool, y: i32) -> Option<usize> {
+        let (marks, height) = (self.map.marks.borrow(), self.map.size().1);
+        if is_bar {
+            return marks.at(y, height, scroll.lines, self.scale(96));
+        }
+        let row = self.row_height();
+        let place = scroll.top() as f64 + (y - row / 2) as f64 / row as f64;
+        nearest(&marks.rows, place, self.scale(NEAR) as f64 / row as f64)
     }
 
     fn drag_map(&self, y: i32) {
         let Some(drag) = self.map.drag.get() else { return };
         let (scroll, by) = (self.map_scroll(), y - drag.y);
+        if self.map.pressed.get().is_some() && by.abs() <= self.scale(NEAR) {
+            return;
+        }
+        self.map.pressed.set(None);
         let first = if drag.is_bar {
             scroll.thumb_moved(drag.first, by, self.map.size().1, self.scale(LEAST))
         } else {
@@ -343,9 +438,14 @@ impl App {
             };
             canvas.shape(area, Round::all(0), &[theme.text], if is_hot { 48 } else { 28 });
         }
+        let marks = self.map.marks.borrow().clone();
+        self.draw_marks(&mut canvas, &scroll, &marks);
         if let Some((at, long)) = scroll.thumb(height, self.scale(LEAST)).filter(|_| !bar.is_empty()) {
             let room = RECT { left: bar.start, top: 0, right: bar.end, bottom: height };
-            scroll_bar::draw(&mut canvas, room, (at, long), self.scale(scroll_bar::THUMB), is_hot, theme);
+            let wide = self.scale(scroll_bar::THUMB);
+            marks.draw(&mut canvas, room, scroll.lines, self.scale(96), |canvas| {
+                scroll_bar::draw_apart(canvas, room, (at, long), wide, is_hot, theme, self.map_background());
+            });
         }
         unsafe {
             let mut paint = PAINTSTRUCT::default();
@@ -353,6 +453,28 @@ impl App {
             let _ = EndPaint(self.map.hwnd, &paint);
         }
         self.map.painted.set(Some(scroll));
+    }
+
+    /// Marks the lines of the picture that have something, all across and stronger at its left side.
+    fn draw_marks(&self, canvas: &mut Canvas, scroll: &Scroll, marks: &Marks) {
+        let (row, high) = (self.row_height(), self.row_height().max(self.scale(MARK)));
+        let (picture, top) = (self.map_parts()[0].clone(), scroll.top());
+        let mut draw = |at: usize, colour: u32, amount: u32| {
+            let y = (at - top) as i32 * row - (high - row) / 2;
+            canvas.tint(picture.start, y, picture.len() as i32, high, colour, amount);
+            canvas.tint(picture.start, y, self.scale(MARK), high, colour, 256);
+        };
+        let shown = top..top + scroll.rows + 1;
+        let first = marks.rows.partition_point(|at| *at < top);
+        let mut rows: Vec<_> = marks.rows[first..].iter().copied().take_while(|at| shown.contains(at)).collect();
+        rows.dedup();
+        let current = marks.current.get().and_then(|index| marks.rows.get(index)).copied();
+        for at in rows.into_iter().filter(|at| Some(*at) != current) {
+            draw(at, marks.colours[0], 90);
+        }
+        if let Some(at) = current.filter(|at| shown.contains(at)) {
+            draw(at, marks.colours[1], 160);
+        }
     }
 
     /// Draws the lines of the text, each letter as a dot in its colour.

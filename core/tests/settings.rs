@@ -38,6 +38,7 @@ fn settings_round_trip() {
         minimap_side: Side::Left,
         minimap_colour: MapColour::Teal,
         minimap_background: MapBackground::Darker,
+        found_style: FoundStyle::Underline,
         toolbar_style: ToolbarStyle::Groups,
         glossy_accent: Accent::Rose,
         groups_accent: Accent::Teal,
@@ -100,6 +101,17 @@ fn each_style_keeps_its_own_colour() {
     s.set_accent(Accent::Purple);
     s = Settings::parse(&s.serialize());
     assert_eq!((s.accent(), s.glossy_accent), (Accent::Purple, Accent::Green));
+}
+
+#[test]
+fn what_is_found_can_look_different() {
+    assert_eq!(Settings::default().found_style, FoundStyle::Outline);
+    assert_eq!(Settings::parse("found_style=x").found_style, FoundStyle::Outline);
+    for (name, style) in FoundStyle::ALL {
+        let s = Settings::parse(&format!("found_style={name}"));
+        assert_eq!(s.found_style, style);
+        assert!(s.serialize().contains(&format!("found_style={name}\n")));
+    }
 }
 
 #[test]
