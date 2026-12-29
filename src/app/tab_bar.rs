@@ -20,6 +20,8 @@ const AFTER: i32 = 30;
 /// The size of the button for closing.
 const CROSS: i32 = 18;
 const ROUND: i32 = 6;
+/// How much lower a tab under the mouse is than the one in use.
+const LOWER: i32 = 2;
 /// The mouse has to move this far to take a tab along.
 const DRAG: i32 = 4;
 /// `MK_LBUTTON`: the left button is down.
@@ -51,7 +53,7 @@ struct Skin {
     /// The tab in use, which joins the text below it.
     tab: [u32; 2],
     border: u32,
-    /// How much a tab under the mouse differs from the row.
+    /// How much a button under the mouse differs from the row.
     hover: (u32, u32),
 }
 
@@ -418,7 +420,7 @@ impl App {
         let (bar, look) = (&self.tab_bar, self.menu_look());
         let (width, height) = bar.size();
         let (row, names, active) = (self.tab_row(None), self.tab_names(), self.tab.get());
-        let theme = look.theme;
+        let theme = look.theme();
         let skin = match (look.glossy.get(), theme.dark) {
             (true, true) => &GLOSSY_DARK,
             (true, false) => &GLOSSY_LIGHT,
@@ -426,7 +428,6 @@ impl App {
             (false, false) => &GROUPS_LIGHT,
         };
         let pixel = look.scale(1).max(1);
-        let round = Round::all(look.scale(ROUND));
         let top = look.scale(TOP);
         let area = |part: &std::ops::Range<i32>| RECT { left: part.start, top, right: part.end, bottom: height };
 
@@ -440,11 +441,13 @@ impl App {
             places[active] = left..left + size;
         }
         let hot = bar.hot.get();
+        let hot_tab = match hot {
+            Some(Part::Tab(tab) | Part::Close(tab)) if tab != active => Some(tab),
+            _ => None,
+        };
         for (index, place) in places.iter().enumerate().filter(|(index, _)| *index != active) {
-            if matches!(hot, Some(Part::Tab(tab) | Part::Close(tab)) if tab == index) {
-                let area = area(place);
-                canvas.shape(RECT { bottom: height - 2 * pixel, ..area }, round, &[skin.hover.0], skin.hover.1);
-            } else if index + 1 != active && index + 1 < places.len() {
+            let is_beside = |tab: usize| tab == index || tab == index + 1;
+            if !is_beside(active) && !hot_tab.is_some_and(is_beside) && index + 1 < places.len() {
                 let (middle, half) = ((height + look.scale(TOP)) / 2, look.scale(8));
                 canvas.fill(
                     RECT { left: place.end - pixel, top: middle - half, right: place.end, bottom: middle + half },
@@ -452,20 +455,21 @@ impl App {
                 );
             }
         }
+        if let Some(place) = hot_tab.and_then(|tab| places.get(tab)) {
+            draw_tab(&mut canvas, area(place), skin, false, |size| look.scale(size));
+        }
         let modified: Vec<_> = (0..names.len()).map(|tab| self.is_tab_modified(tab)).collect();
         let dot = |canvas: &mut Canvas, index: usize| {
             let (size, middle) = (look.scale(7), (height + look.scale(TOP)) / 2);
             let left = places[index].start + (look.scale(BEFORE) - size) / 2 + pixel;
             let area = RECT { left, top: middle - size / 2, right: left + size, bottom: middle - size / 2 + size };
-            canvas.shape(area, Round::all(size), &[theme.accent], 256);
+            canvas.shape(area, Round::all(size), &[dot_colour(look.accent(), theme)], 256);
         };
         for index in (0..names.len()).filter(|index| *index != active && modified[*index]) {
             dot(&mut canvas, index);
         }
-        // The one in use has no lower edge, so that it joins the text.
         let shown = area(&places[active]);
-        let below = height + look.scale(ROUND) + pixel;
-        canvas.framed(RECT { bottom: below, ..shown }, round, pixel, skin.border, &skin.tab);
+        draw_tab(&mut canvas, shown, skin, true, |size| look.scale(size));
         if modified[active] {
             dot(&mut canvas, active);
         }
@@ -515,7 +519,7 @@ impl App {
             IntersectClipRect(dc, row.room.start, 0, row.room.end, height);
             let draw = |index: usize| {
                 let (place, is_active) = (area(&places[index]), index == active);
-                let colour = if is_active { theme.text } else { theme.muted };
+                let colour = if is_active || hot_tab == Some(index) { theme.text } else { theme.muted };
                 let left = place.left + look.scale(BEFORE);
                 let name = RECT { left, right: place.right - look.scale(AFTER), ..place };
                 write(&names[index], name, colour, look.text, DT_LEFT | DT_END_ELLIPSIS);
@@ -547,6 +551,20 @@ impl App {
     }
 }
 
+/// Draws the tab in use, or the one under the mouse: a little lower and fainter, and still above the line.
+fn draw_tab(canvas: &mut Canvas, area: RECT, skin: &Skin, is_active: bool, scale: impl Fn(i32) -> i32) {
+    let pixel = scale(1).max(1);
+    // Its lower edge is out of sight, so that the sides go straight down.
+    let whole = RECT { bottom: area.bottom + scale(ROUND) + pixel, ..area };
+    let round = Round::all(scale(ROUND));
+    if is_active {
+        return canvas.framed(whole, round, pixel, skin.border, &skin.tab);
+    }
+    let shades = [0, 1].map(|end| mix(skin.back[end], skin.tab[end], 144));
+    canvas.framed(RECT { top: area.top + scale(LOWER), ..whole }, round, pixel, skin.border, &shades);
+    canvas.fill(RECT { top: area.bottom - pixel, ..area }, &[skin.line]);
+}
+
 /// Opens the folder of a file, with the file selected.
 fn show_in_folder(path: &Path) -> Result<()> {
     unsafe {
@@ -555,5 +573,64 @@ fn show_in_folder(path: &Path) -> Result<()> {
         let shown = SHOpenFolderAndSelectItems(item, None, 0);
         ILFree(Some(item));
         shown
+    }
+}
+
+/// The dot of a tab that isn't saved.
+fn dot_colour(accent: u32, theme: &Theme) -> u32 {
+    mix(accent, theme.text, 72)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mdcore::settings::Accent;
+
+    use crate::canvas::contrast;
+    use crate::gloss::Gloss;
+    use crate::theme::{DARK, LIGHT};
+
+    #[test]
+    fn the_dot_of_a_changed_tab_can_be_seen() {
+        for (theme, groups, glossy) in [(&DARK, &GROUPS_DARK, &GLOSSY_DARK), (&LIGHT, &GROUPS_LIGHT, &GLOSSY_LIGHT)] {
+            for (_, accent) in Accent::ALL {
+                for (skin, gloss) in [(groups, Gloss::soft(theme, accent)), (glossy, Gloss::new(theme, accent))] {
+                    let (dot, back) = (dot_colour(gloss.accent, theme), mix(skin.back[0], skin.back[1], 128));
+                    assert!(contrast(dot, back) >= 3.0, "{accent:?} {} {dot:x} {back:x}", contrast(dot, back));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tab_under_the_mouse_has_the_shape_of_the_one_in_use() {
+        for skin in [&GROUPS_DARK, &GROUPS_LIGHT, &GLOSSY_DARK, &GLOSSY_LIGHT] {
+            let (width, height) = (140, HEIGHT);
+            let row = |tab: Option<bool>| {
+                let mut canvas = Canvas::new(width, height);
+                canvas.fill(RECT { left: 0, top: 0, right: width, bottom: height }, &skin.back);
+                canvas.fill(RECT { left: 0, top: height - 1, right: width, bottom: height }, &[skin.line]);
+                if let Some(is_active) = tab {
+                    let area = RECT { left: 10, top: TOP, right: 130, bottom: height };
+                    draw_tab(&mut canvas, area, skin, is_active, |size| size);
+                }
+                canvas
+            };
+            let (none, hot, active) = (row(None), row(Some(false)), row(Some(true)));
+            for (tab, top) in [(&hot, TOP + LOWER), (&active, TOP)] {
+                // Round at the top, and straight sides all the way down.
+                for x in [10, 129] {
+                    assert_eq!(tab.at(x, top), none.at(x, top));
+                    assert_eq!(tab.at(x, height - 2), skin.border);
+                }
+                assert_eq!(tab.at(70, top), skin.border);
+                assert_eq!(tab.at(70, top - 1), none.at(70, top - 1));
+            }
+            // Only the one in use joins the text.
+            assert_eq!(hot.at(70, height - 1), skin.line);
+            assert_ne!(active.at(70, height - 1), skin.line);
+            assert_ne!(hot.at(70, height - 2), none.at(70, height - 2));
+            assert_ne!(hot.at(70, height - 2), active.at(70, height - 2));
+        }
     }
 }

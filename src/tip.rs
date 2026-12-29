@@ -41,7 +41,7 @@ impl Tip {
     /// The font and colours have changed.
     pub fn set_look(&self, look: &Look) {
         unsafe {
-            let name = if look.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
+            let name = if look.theme().dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
             let _ = SetWindowTheme(self.hwnd, name, None);
             SendMessageW(self.hwnd, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(0)));
             // Without a largest width, Windows leaves out the shortcut in some tips.

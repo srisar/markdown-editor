@@ -11,8 +11,8 @@ This guide is part of the program, so it is also there without the internet.
 | Editor and preview | Ctrl+Shift+2 |
 | Preview only | Ctrl+Shift+3 |
 
-The buttons at the right end of the toolbar do the same. Drag the line between the editor and the preview to give one of
-them more room.
+The buttons near the right end of the toolbar do the same. Drag the line between the editor and the preview to give one
+of them more room.
 
 ## Files
 
@@ -143,6 +143,13 @@ The bar above a code block changes its language and copies the code.
 | Replace all | Ctrl+Alt+Enter |
 | Close the bar | Esc |
 
+## The row with tools
+
+The second row of the toolbar has the tools for the file you are in: formatting for markdown, sorting and tidying lines
+for plain text, and comments and folding for code.
+
+The arrow at the right end of the first row hides or shows it. **View > Row with tools** does the same.
+
 ## In the editor
 
 | To | Press |
@@ -168,8 +175,10 @@ status bar changes them.
 
 ## How it looks
 
-The **View** menu has the light and the dark theme, two styles for the toolbar, and coloured icons.
-**File > Settings** has the fonts, how new lists are written, and which extras of markdown are used, such as
+The **Appearance** menu has the light and the dark theme, two styles for the toolbar, and coloured icons.
+**File > Settings > Theme** has the theme and the style too, and eight colours for what is chosen or turned on. Each style
+keeps its own colour.
+**File > Settings** also has the fonts, how new lists are written, and which extras of markdown are used, such as
 `==highlight==`. The settings are chosen in the window of a document; in this guide they are grey.
 
 **Settings > Fonts > Other languages:** choose a language, such as Tamil, and then the font for it. The list only has
@@ -179,5 +188,5 @@ letters, such as Chinese and Japanese, the one you chose a font for first gets t
 
 ## Menus
 
-Alt+F, Alt+E, Alt+V and Alt+H open the menus. While one is open, the left and right arrow keys go to the others.
+Alt+F, Alt+E, Alt+V, Alt+A and Alt+H open the menus. While one is open, the left and right arrow keys go to the others.
 F1 opens this guide.

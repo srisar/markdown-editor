@@ -58,7 +58,7 @@ impl App {
         if was_plain && self.is_plain() {
             return self.update_status();
         }
-        // The toolbar has one row less for plain text.
+        // The preview comes or goes.
         self.update_status();
         self.arrange();
         // What it finds would be out of sight.
@@ -83,7 +83,7 @@ impl App {
         }
     }
 
-    /// Shows the list of what the document can be.
+    /// Shows the list of what the document can be, at its name in the status bar.
     fn choose_kind(&self) {
         let mut names = vec!["Markdown".to_string(), "Plain text".to_string()];
         let mut words = vec!["Markdown md".to_string(), "Plain text txt".to_string()];
@@ -95,7 +95,9 @@ impl App {
         }
         let chosen = kinds.iter().position(|kind| *kind == self.kind());
         let Some(area) = self.status_place(cmd::MODE_MENU) else { return };
-        let list = List { title: "languages", names, fonts: Vec::new(), sample: "", words, can_type: false };
+        let fonts = Vec::new();
+        let title = "languages".into();
+        let list = List { title, names, fonts, sample: "", words, can_type: false, can_search: true };
         self.set_status_hot(Some(cmd::MODE_MENU));
         let picked = picker::pick(self.hwnd, area, &self.menu_look(), &list, chosen);
         self.set_status_hot(None);

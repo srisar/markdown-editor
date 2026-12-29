@@ -1,0 +1,280 @@
+//! A thin bar for scrolling, in place of the one that Windows draws.
+use std::cell::Cell;
+
+use mdcore::minimap::Scroll;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{Result, w};
+
+use crate::canvas::{Canvas, Round};
+use crate::theme::Theme;
+
+/// Sent to the target of a bar when it was moved, with what should be first on the screen and the bar.
+pub const WM_BAR_MOVED: u32 = WM_APP + 30;
+
+/// Sizes at 96 dots per inch: the room for a bar, how wide it is itself, and its least length.
+pub const ROOM: i32 = 12;
+pub const THUMB: i32 = 5;
+pub const LEAST: i32 = 28;
+
+/// Draws a bar in the middle of its room, from `at` for `long` pixels, `wide` across.
+pub fn draw(canvas: &mut Canvas, room: RECT, (at, long): (i32, i32), wide: i32, is_hot: bool, theme: &Theme) {
+    let is_across = room.right - room.left > room.bottom - room.top;
+    let area = if is_across {
+        let top = room.top + (room.bottom - room.top - wide) / 2;
+        RECT { left: room.left + at, top, right: room.left + at + long, bottom: top + wide }
+    } else {
+        let left = room.left + (room.right - room.left - wide) / 2;
+        RECT { left, top: room.top + at, right: left + wide, bottom: room.top + at + long }
+    };
+    canvas.shape(area, Round::all(wide / 2), &[if is_hot { theme.text } else { theme.muted }], 170);
+}
+
+/// Takes the room from the bars that Windows would draw in a window. It still scrolls and knows its place.
+pub fn hide_windows_bars(window: HWND) {
+    extern "system" fn procedure(
+        window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+    ) -> LRESULT {
+        match message {
+            // All of the window is for its content, and nothing is painted around that.
+            WM_NCCALCSIZE | WM_NCPAINT => LRESULT(0),
+            _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
+        }
+    }
+    unsafe {
+        let _ = SetWindowSubclass(window, Some(procedure), 2, 0);
+        let same = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(window, None, 0, 0, 0, 0, same | SWP_FRAMECHANGED);
+    }
+}
+
+/// What Windows knows about a bar that isn't drawn.
+pub fn place_of(window: HWND, bar: SCROLLBAR_CONSTANTS) -> Scroll {
+    let mut info = SCROLLINFO {
+        cbSize: size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = GetScrollInfo(window, bar, &mut info);
+    }
+    let lines = (info.nMax - info.nMin + 1).max(0) as usize;
+    Scroll { lines, first: info.nPos.max(0) as usize, page: info.nPage as usize, rows: 0 }
+}
+
+pub struct ScrollBar {
+    // The window borrows it.
+    state: Box<State>,
+}
+
+struct State {
+    hwnd: HWND,
+    /// What is scrolled, for the wheel.
+    scrolled: HWND,
+    /// Who moves it.
+    target: HWND,
+    is_across: bool,
+    scroll: Cell<Option<Scroll>>,
+    /// The theme and the colour behind the bar.
+    look: Cell<Option<(&'static Theme, u32)>>,
+    /// Where the mouse took the bar, and what was first on the screen then.
+    drag: Cell<Option<(i32, usize)>>,
+    is_hot: Cell<bool>,
+}
+
+impl ScrollBar {
+    /// A bar in `parent` that scrolls `scrolled`, by asking `target`. It has to live as long as its window.
+    pub fn new(parent: HWND, scrolled: HWND, target: HWND, is_across: bool) -> Result<ScrollBar> {
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                // In another size, all of it looks different.
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(procedure),
+                hInstance: instance,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpszClassName: w!("StrykScrollBar"),
+                ..Default::default()
+            };
+            // Fails harmlessly when the class is already there.
+            RegisterClassExW(&class);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("StrykScrollBar"), w!(""), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 0, 0,
+                Some(parent), None, Some(instance), None,
+            )?;
+            let state = Box::new(State {
+                hwnd,
+                scrolled,
+                target,
+                is_across,
+                scroll: Cell::default(),
+                look: Cell::default(),
+                drag: Cell::default(),
+                is_hot: Cell::default(),
+            });
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::ptr::from_ref(&*state) as isize);
+            Ok(ScrollBar { state })
+        }
+    }
+
+    /// Shows how far something is scrolled.
+    pub fn follow(&self, scroll: Scroll) {
+        if self.state.scroll.replace(Some(scroll)) != Some(scroll) {
+            self.state.redraw();
+        }
+    }
+
+    /// Puts it into this area of its parent, or hides it.
+    pub fn place(&self, area: Option<RECT>) {
+        let RECT { left, top, right, bottom } = area.unwrap_or_default();
+        let shown = if area.is_some() { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+        unsafe {
+            let _ = SetWindowPos(
+                self.state.hwnd, None, left, top, right - left, bottom - top, SWP_NOZORDER | SWP_NOACTIVATE | shown,
+            );
+        }
+    }
+
+    /// Whether this bar sent `WM_BAR_MOVED`.
+    pub fn sent(&self, lparam: LPARAM) -> bool {
+        self.state.hwnd.0 as isize == lparam.0
+    }
+
+    pub fn set_look(&self, theme: &'static Theme, behind: u32) {
+        let is_same = |(before, colour): (&Theme, u32)| std::ptr::eq(before, theme) && colour == behind;
+        if !self.state.look.replace(Some((theme, behind))).is_some_and(is_same) {
+            self.state.redraw();
+        }
+    }
+}
+
+impl State {
+    fn redraw(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn client(&self) -> RECT {
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        client
+    }
+
+    fn dpi(&self) -> i32 {
+        unsafe { GetDpiForWindow(self.hwnd) as i32 }
+    }
+
+    /// How long the way of the bar is, and its least length.
+    fn way(&self) -> (i32, i32) {
+        let client = self.client();
+        (if self.is_across { client.right } else { client.bottom }, LEAST * self.dpi() / 96)
+    }
+
+    fn scroll_to(&self, first: usize) {
+        if self.scroll.get().is_some_and(|scroll| scroll.first != first) {
+            unsafe {
+                SendMessageW(self.target, WM_BAR_MOVED, Some(WPARAM(first)), Some(LPARAM(self.hwnd.0 as isize)));
+                // Both at once, also while the mouse keeps the program busy.
+                let _ = UpdateWindow(self.scrolled);
+                let _ = UpdateWindow(self.hwnd);
+            }
+        }
+    }
+
+    /// Takes the bar at the mouse. Elsewhere, it comes to the mouse first.
+    fn press(&self, at: i32) {
+        let (way, least) = self.way();
+        let Some(scroll) = self.scroll.get() else { return };
+        let Some((start, long)) = scroll.thumb(way, least) else { return };
+        let mut first = scroll.first;
+        if !(start..start + long).contains(&at) {
+            first = scroll.first_for_thumb(at - long / 2, way, least);
+            self.scroll_to(first);
+        }
+        self.drag.set(Some((at, first)));
+        self.redraw();
+        unsafe { SetCapture(self.hwnd) };
+    }
+
+    fn mouse_moved(&self, at: i32) {
+        if let (Some((from, first)), Some(scroll)) = (self.drag.get(), self.scroll.get()) {
+            let (way, least) = self.way();
+            return self.scroll_to(scroll.thumb_moved(first, at - from, way, least));
+        }
+        if !self.is_hot.replace(true) {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut track);
+            }
+            self.redraw();
+        }
+    }
+
+    fn paint(&self) {
+        let client = self.client();
+        let mut canvas = Canvas::new(client.right, client.bottom);
+        if let Some((theme, behind)) = self.look.get() {
+            canvas.fill(client, &[behind]);
+            let (way, least) = self.way();
+            if let Some(thumb) = self.scroll.get().and_then(|scroll| scroll.thumb(way, least)) {
+                let is_hot = self.is_hot.get() || self.drag.get().is_some();
+                draw(&mut canvas, client, thumb, (THUMB * self.dpi() / 96).max(1), is_hot, theme);
+            }
+        }
+        unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            canvas.show(BeginPaint(self.hwnd, &mut paint));
+            let _ = EndPaint(self.hwnd, &paint);
+        }
+    }
+}
+
+extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let state = (GetWindowLongPtrW(window, GWLP_USERDATA) as *const State).as_ref();
+        let Some(state) = state else { return DefWindowProcW(window, message, wparam, lparam) };
+        let at = || if state.is_across { lparam.0 as i16 as i32 } else { (lparam.0 >> 16) as i16 as i32 };
+        match message {
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => state.paint(),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => state.press(at()),
+            WM_MOUSEMOVE => state.mouse_moved(at()),
+            WM_MOUSELEAVE => {
+                state.is_hot.set(false);
+                state.redraw();
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+            }
+            WM_CAPTURECHANGED => {
+                state.drag.set(None);
+                state.redraw();
+            }
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                return SendMessageW(state.scrolled, message, Some(wparam), Some(lparam));
+            }
+            // The owner lets go of the rest after this.
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                return DefWindowProcW(window, message, wparam, lparam);
+            }
+            _ => return DefWindowProcW(window, message, wparam, lparam),
+        }
+        LRESULT(0)
+    }
+}

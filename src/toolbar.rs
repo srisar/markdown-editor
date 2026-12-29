@@ -1,6 +1,7 @@
 //! The toolbar: which buttons it has, where they go, drawing them, and the tip with a button's name.
 use std::cell::{Cell, Ref, RefCell};
 
+use mdcore::languages::{Kind, Language};
 use mdcore::settings::{ToolbarStyle, View};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -34,7 +35,7 @@ struct Sizes {
 
 const GROUPS: Sizes = Sizes {
     rows: [38, 52], top: 7, button: 24, icon: 32,
-    gap: 1, between: 10, margin: 9, around: 3, names: [false, true], round: 5,
+    gap: 3, between: 10, margin: 9, around: 3, names: [false, true], round: 5,
 };
 const GLOSSY: Sizes = Sizes {
     rows: [39, 39], top: 6, button: 26, icon: 34,
@@ -57,10 +58,8 @@ struct Skin {
     /// Between two buttons that touch.
     divider: u32,
     name: [u32; 2],
-    /// A button under the mouse: the colour, how much of it there is, and its border.
-    hover: (u32, u32, Option<u32>),
-    /// A lit button, its border and what is on it.
-    active: ([u32; 2], Option<u32>, u32),
+    /// A button under the mouse: the colour and how much of it there is, or `None` for clear glass.
+    hover: Option<(u32, u32)>,
     disabled: u32,
 }
 
@@ -72,8 +71,7 @@ const GROUPS_DARK: Skin = Skin {
     shine: 0x474D55,
     divider: 0x30343A,
     name: [0x24272B, 0xAEB7C2],
-    hover: (0x444A53, 256, Some(0x666F7A)),
-    active: ([0x2B4263; 2], Some(0x6CAEFF), 0xDDE1E6),
+    hover: None,
     disabled: 0x737C87,
 };
 const GROUPS_LIGHT: Skin = Skin {
@@ -84,8 +82,7 @@ const GROUPS_LIGHT: Skin = Skin {
     shine: 0xFFFFFF,
     divider: 0xF4F7FB,
     name: [0xD9E3F0, 0x3E5371],
-    hover: (0xD0E1F8, 256, Some(0x8FB0DC)),
-    active: ([0xDCE6F5; 2], Some(0x0A60CC), 0x1F2328),
+    hover: None,
     disabled: 0x9AA2AC,
 };
 const GLOSSY_DARK: Skin = Skin {
@@ -96,8 +93,7 @@ const GLOSSY_DARK: Skin = Skin {
     shine: 0x4A5058,
     divider: 0x22262B,
     name: [0, 0],
-    hover: (0xFFFFFF, 28, None),
-    active: ([0x1F56A0, 0x3D7FD6], None, 0xFFFFFF),
+    hover: Some((0xFFFFFF, 28)),
     disabled: 0x7F8893,
 };
 const GLOSSY_LIGHT: Skin = Skin {
@@ -108,8 +104,7 @@ const GLOSSY_LIGHT: Skin = Skin {
     shine: 0xFFFFFF,
     divider: 0xC6CCD5,
     name: [0, 0],
-    hover: (0x000000, 22, None),
-    active: ([0x1F56A0, 0x3D7FD6], None, 0xFFFFFF),
+    hover: Some((0x000000, 22)),
     disabled: 0x9AA2AC,
 };
 
@@ -131,8 +126,15 @@ pub struct State {
     pub redo: bool,
     /// Whether the second row is shown.
     pub second: bool,
-    /// Whether the document is plain text, which has no other views.
-    pub plain: bool,
+    /// What the document is. Only markdown has other views.
+    pub kind: Kind,
+    /// Whether its language has comments that can be made of lines.
+    pub comments: bool,
+    /// What is switched on in the editor.
+    pub wrap: bool,
+    pub numbers: bool,
+    pub spaces: bool,
+    pub map: bool,
     pub style: ToolbarStyle,
     /// Whether icons have colours.
     pub coloured: bool,
@@ -164,7 +166,7 @@ pub struct Button {
     pub name: &'static str,
     keys: &'static str,
     pub enabled: bool,
-    active: bool,
+    pub active: bool,
     /// Whether a group starts with it that isn't the first of its row.
     pub starts: bool,
     /// The name of its group. Buttons without one have no box around them.
@@ -214,6 +216,7 @@ fn menus() -> Group {
         menu(cmd::FILE_MENU, "File", "File menu", "Alt+F"),
         menu(cmd::EDIT_MENU, "Edit", "Edit menu", "Alt+E"),
         menu(cmd::VIEW_MENU, "View", "View menu", "Alt+V"),
+        menu(cmd::APPEARANCE_MENU, "Appearance", "Appearance menu", "Alt+A"),
         menu(cmd::HELP_MENU, "Help", "Help menu", "Alt+H"),
     ];
     ("", menus)
@@ -247,23 +250,101 @@ fn window_buttons(state: &State) -> Vec<Group> {
 }
 
 /// The right side of the first row.
-fn view_buttons(state: &State) -> Vec<Button> {
-    if state.plain {
-        return Vec::new();
-    }
+fn right_buttons(state: &State) -> Vec<Button> {
     let view = |command, icon, name, keys, view| Button {
         active: state.view == view,
-        group: "View",
         ..button(command, Face::Icon(icon), name, keys, true)
     };
-    vec![
-        view(cmd::VIEW_EDITOR, icons::EDITOR, "Editor only", "Ctrl+Shift+1", View::Editor),
-        view(cmd::VIEW_SPLIT, icons::SPLIT, "Editor and preview", "Ctrl+Shift+2", View::Split),
-        view(cmd::VIEW_PREVIEW, icons::PREVIEW, "Preview only", "Ctrl+Shift+3", View::Preview),
+    let mut groups = Vec::new();
+    if state.kind == Kind::Markdown {
+        groups.push(("View", vec![
+            view(cmd::VIEW_EDITOR, icons::EDITOR, "Editor only", "Ctrl+Shift+1", View::Editor),
+            view(cmd::VIEW_SPLIT, icons::SPLIT, "Editor and preview", "Ctrl+Shift+2", View::Split),
+            view(cmd::VIEW_PREVIEW, icons::PREVIEW, "Preview only", "Ctrl+Shift+3", View::Preview),
+        ]));
+    }
+    let (icon, name) =
+        if state.second { (icons::UP, "Hide the row with tools") } else { (icons::DOWN, "Show the row with tools") };
+    groups.push(("Tools", vec![button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
+    join(groups)
+}
+
+/// The second row, which is as high for every kind of document, so that what is below it stays in its place.
+fn second_row(state: &State) -> Vec<Button> {
+    match state.kind {
+        _ if !state.second => Vec::new(),
+        Kind::Markdown => text_buttons(state),
+        Kind::Plain => plain_buttons(state),
+        Kind::Code(language) => code_buttons(state, language),
+    }
+}
+
+/// What code and plain text have at the end of the row.
+fn editor_groups(state: &State) -> [Group; 2] {
+    let switch = |command, icon, name, keys, active| Button {
+        active,
+        ..button(command, Face::Icon(icon), name, keys, true)
+    };
+    [
+        ("Go to", vec![button(cmd::GO_TO, Face::Icon(icons::GO_TO), "Go to line…", "Ctrl+G", true)]),
+        ("Show", vec![
+            switch(cmd::WRAP, icons::WRAP, "Wrap long lines", "Alt+Z", state.wrap),
+            switch(cmd::LINE_NUMBERS, icons::LINE_NUMBERS, "Line numbers", "", state.numbers),
+            switch(cmd::SPACES, icons::SPACES, "Spaces and line ends", "", state.spaces),
+            switch(cmd::MINIMAP, icons::MINIMAP, "Minimap", "", state.map),
+        ]),
     ]
 }
 
-/// The second row.
+fn move_buttons(state: &State) -> [Button; 2] {
+    [
+        button(cmd::MOVE_UP, Face::Icon(icons::ARROW_UP), "Move line up", "Alt+Up", state.typing),
+        button(cmd::MOVE_DOWN, Face::Icon(icons::ARROW_DOWN), "Move line down", "Alt+Down", state.typing),
+    ]
+}
+
+fn code_buttons(state: &State, language: &'static Language) -> Vec<Button> {
+    use Face::*;
+    let (typing, folds) = (state.typing, language.folds());
+    let mut lines = vec![
+        button(cmd::COMMENT, Icon(icons::COMMENT), "Comment lines", "Ctrl+/", typing && state.comments),
+        button(cmd::DUPLICATE, Icon(icons::DUPLICATE), "Duplicate", "Ctrl+D", typing),
+    ];
+    lines.extend(move_buttons(state));
+    let mut groups = vec![
+        ("Lines", lines),
+        ("Blocks", vec![
+            button(cmd::FOLD_ALL, Icon(icons::FOLD_ALL), "Fold all", "", folds),
+            button(cmd::UNFOLD_ALL, Icon(icons::UNFOLD_ALL), "Unfold all", "", folds),
+            button(cmd::PARTNER, Icon(icons::PARTNER), "Go to matching bracket", "Ctrl+M", true),
+        ]),
+    ];
+    groups.extend(editor_groups(state));
+    join(groups)
+}
+
+fn plain_buttons(state: &State) -> Vec<Button> {
+    let tool = |command, icon, name, keys| button(command, Face::Icon(icon), name, keys, state.typing);
+    let mut lines = vec![
+        tool(cmd::SORT, icons::SORT, "Sort lines, A to Z", ""),
+        tool(cmd::UNIQUE, icons::UNIQUE, "Remove duplicate lines", ""),
+        tool(cmd::NO_EMPTY, icons::NO_EMPTY, "Remove empty lines", ""),
+        tool(cmd::TRIM, icons::TRIM, "Remove spaces at the ends of lines", ""),
+    ];
+    lines.extend(move_buttons(state));
+    let mut groups = vec![
+        ("Lines", lines),
+        ("Text", vec![
+            tool(cmd::UPPER, icons::UPPER, "UPPER CASE", "Ctrl+Shift+U"),
+            tool(cmd::LOWER, icons::LOWER, "lower case", "Ctrl+U"),
+            tool(cmd::DATE, icons::DATE, "Date and time", "F5"),
+        ]),
+    ];
+    groups.extend(editor_groups(state));
+    join(groups)
+}
+
+/// The second row of markdown.
 fn text_buttons(state: &State) -> Vec<Button> {
     use Face::*;
     // Nothing is text in code, and a cell can't have whole paragraphs.
@@ -503,14 +584,17 @@ impl Toolbar {
             RECT { left, top, right: left + width, bottom: top + look.scale(sizes.button) }
         };
         let mut shown = Vec::new();
-        let mut right = view_buttons(&state);
-        let mut start = width - margin + gap - right.iter().map(|button| measure(button) + gap).sum::<i32>();
+        let mut right = right_buttons(&state);
+        let before = |button: &Button| gap + if button.starts { between } else { 0 };
+        let mut start = width - margin + gap - right.iter().map(|button| before(button) + measure(button)).sum::<i32>();
         let ends = [start - gap - between, width - margin];
+        // Where a button would touch the one before it.
+        start -= gap;
         for button in &mut right {
-            button.area = area(0, start, measure(button));
-            start = button.area.right + gap;
+            button.area = area(0, start + before(button), measure(button));
+            start = button.area.right;
         }
-        let rows = [join(window_buttons(&state)), if state.second { text_buttons(&state) } else { Vec::new() }];
+        let rows = [join(window_buttons(&state)), second_row(&state)];
         let hidden =
             [(0, cmd::MORE_MENU), (1, cmd::MORE_INSERT_MENU)].into_iter().zip(rows).map(|((row, more), mut all)| {
                 let widths: Vec<(i32, bool)> = all.iter().map(|button| (measure(button), button.starts)).collect();
@@ -539,7 +623,7 @@ impl Toolbar {
 
     /// Everything but the text and icons. Also returns the names of groups, with the places for them.
     fn paint(&self, width: i32, look: &Look) -> (Canvas, Vec<(&'static str, RECT)>) {
-        let (theme, state) = (look.theme, self.state.get());
+        let (theme, state) = (look.theme(), self.state.get());
         let (sizes, skin) = (self.sizes(), self.skin(theme));
         let pixel = look.scale(1).max(1);
         let rows_bottom = self.rows_height(look);
@@ -604,7 +688,9 @@ impl Toolbar {
         for button in shown.iter() {
             let is_hot = self.hot.get() == Some(button.command) && button.enabled;
             let mut area = button.area;
-            let mut round = Round::all(look.scale(5));
+            // Inside the box of a group, corners are less round, so that they run parallel to those of the box.
+            let is_boxed = state.style == ToolbarStyle::Groups && !button.group.is_empty();
+            let mut round = Round::all(look.scale(if is_boxed { 3 } else { 5 }));
             if let Face::Framed(_) = button.face {
                 canvas.framed(area, round, pixel, skin.border, skin.group);
             }
@@ -619,16 +705,13 @@ impl Toolbar {
                     area.left += pixel;
                 }
             }
-            let (shades, border, amount) = if button.active {
-                (skin.active.0, skin.active.1, 256)
+            if button.active {
+                look.gloss().lay_glass(&mut canvas, area, round, false, false, look.dpi);
             } else if is_hot {
-                ([skin.hover.0; 2], skin.hover.2, skin.hover.1)
-            } else {
-                continue;
-            };
-            match border {
-                Some(border) => canvas.framed(area, round, pixel, border, &shades),
-                None => canvas.shape(area, round, &shades, amount),
+                match skin.hover {
+                    Some((colour, amount)) => canvas.shape(area, round, &[colour], amount),
+                    None => canvas.glass(area, round, pixel, &gloss::clear(theme, look.dpi)),
+                }
             }
         }
         (canvas, names)
@@ -637,8 +720,9 @@ impl Toolbar {
     pub fn draw(&self, dc: HDC, width: i32, look: &Look) {
         self.arrange(width, look);
         let (canvas, names) = self.paint(width, look);
+        let lit = look.gloss().on_glass;
         canvas.show(dc);
-        let (theme, skin) = (look.theme, self.skin(look.theme));
+        let (theme, skin) = (look.theme(), self.skin(look.theme()));
         for (name, area) in names {
             if look.text_width(name) <= area.right - area.left {
                 write(dc, name, area, skin.name[1], look.text, DT_CENTER);
@@ -648,7 +732,7 @@ impl Toolbar {
             let colour = if !button.enabled {
                 skin.disabled
             } else if button.active {
-                skin.active.2
+                lit
             } else {
                 button.icon_colour(theme.dark).filter(|_| self.state.get().coloured).unwrap_or(theme.text)
             };
@@ -669,7 +753,7 @@ fn write(dc: HDC, text: &str, mut area: RECT, colour: u32, font: HFONT, align: D
 fn draw_face(dc: HDC, button: &Button, colour: u32, look: &Look) {
     let write = |text: &str, area, colour, font, align| write(dc, text, area, colour, font, align);
     let area = button.area;
-    let arrow = if button.enabled { look.theme.muted } else { colour };
+    let arrow = if button.enabled { look.theme().muted } else { colour };
     match button.face {
         Face::Text(text) | Face::Framed(text) => write(text, area, colour, look.text, DT_CENTER),
         Face::Letters(text, line) => {
@@ -742,7 +826,12 @@ mod tests {
             undo: false,
             redo: false,
             second: true,
-            plain: false,
+            kind: Kind::Markdown,
+            comments: false,
+            wrap: false,
+            numbers: false,
+            spaces: false,
+            map: false,
             style: ToolbarStyle::Glossy,
             coloured: true,
             find: Shown::Replace,
@@ -757,8 +846,7 @@ mod tests {
         for style in [ToolbarStyle::Groups, ToolbarStyle::Glossy] {
             for theme in [&crate::theme::DARK, &crate::theme::LIGHT] {
                 let toolbar = Toolbar::new(HWND::default(), State { style, ..state() });
-                let none = HFONT::default();
-                let look = Look { theme, text: none, icons: none, small_icons: none, dpi: 96, glossy: Cell::new(false), coloured: Cell::new(true) };
+                let look = look(theme);
                 toolbar.arrange(1200, &look);
                 let (before, _) = toolbar.paint(1200, &look);
                 assert!(toolbar.set_hot(Some(cmd::BOLD)));
@@ -794,14 +882,103 @@ mod tests {
         );
     }
 
+    fn code(name: &str) -> State {
+        State { kind: Kind::Code(mdcore::languages::named(name).unwrap()), comments: true, ..state() }
+    }
+
+    fn plain() -> State {
+        State { kind: Kind::Plain, ..state() }
+    }
+
+    fn look(theme: &'static Theme) -> Look {
+        let none = HFONT::default();
+        let (glossy, coloured) = (Cell::new(false), Cell::new(true));
+        let (shown, colour) = (Cell::new(theme), Cell::new(mdcore::settings::Accent::Blue));
+        Look { shown, text: none, icons: none, small_icons: none, dpi: 96, glossy, colour, coloured }
+    }
+
+    #[test]
+    fn the_rows_are_as_high_for_every_kind_of_file() {
+        let look = look(&crate::theme::DARK);
+        for style in [ToolbarStyle::Groups, ToolbarStyle::Glossy] {
+            for second in [true, false] {
+                let height = |state| Toolbar::new(HWND::default(), State { style, second, ..state }).height(900, &look);
+                assert_eq!(height(plain()), height(state()));
+                assert_eq!(height(code("Rust")), height(state()));
+            }
+        }
+    }
+
+    #[test]
+    fn code_and_plain_text_have_their_own_tools() {
+        let groups = |state: State| {
+            let mut names: Vec<_> = second_row(&state).iter().map(|button| button.group).collect();
+            names.dedup();
+            names
+        };
+        assert_eq!(groups(state()), ["Style", "Text", "Lists", "Blocks", "Insert"]);
+        assert_eq!(groups(code("Rust")), ["Lines", "Blocks", "Go to", "Show"]);
+        assert_eq!(groups(plain()), ["Lines", "Text", "Go to", "Show"]);
+        assert!(second_row(&State { second: false, ..plain() }).is_empty());
+    }
+
+    #[test]
+    fn what_code_does_not_have_is_grey() {
+        let grey = |state: State| -> Vec<u16> {
+            second_row(&state).iter().filter(|button| !button.enabled).map(|button| button.command).collect()
+        };
+        assert_eq!(grey(code("Rust")), []);
+        assert_eq!(grey(State { comments: false, ..code("Rust") }), [cmd::COMMENT]);
+        let flat = mdcore::languages::LANGUAGES.iter().find(|language| !language.folds()).unwrap();
+        assert_eq!(grey(code(flat.name)), [cmd::FOLD_ALL, cmd::UNFOLD_ALL]);
+        assert_eq!(grey(plain()), []);
+    }
+
+    #[test]
+    fn switches_that_are_on_are_lit() {
+        let lit = |state: State| -> Vec<u16> {
+            second_row(&state).iter().filter(|button| button.active).map(|button| button.command).collect()
+        };
+        for state in [code("Rust"), plain()] {
+            assert_eq!(lit(state), []);
+            assert_eq!(lit(State { wrap: true, spaces: true, ..state }), [cmd::WRAP, cmd::SPACES]);
+            assert_eq!(lit(State { numbers: true, map: true, ..state }), [cmd::LINE_NUMBERS, cmd::MINIMAP]);
+        }
+    }
+
+    #[test]
+    fn the_arrow_stays_at_the_right_end() {
+        let look = look(&crate::theme::DARK);
+        let place = |state: State, width| {
+            let toolbar = Toolbar::new(HWND::default(), state);
+            toolbar.arrange(width, &look);
+            toolbar.place_of(cmd::TOOLBAR).unwrap()
+        };
+        for width in [1200, 500] {
+            let area = place(state(), width);
+            assert_eq!(area.right, width - GLOSSY.margin);
+            assert_eq!(place(plain(), width), area);
+            assert_eq!(place(State { second: false, ..code("Rust") }, width), area);
+        }
+        let toolbar = Toolbar::new(HWND::default(), state());
+        toolbar.arrange(1200, &look);
+        let (view, arrow) = (toolbar.place_of(cmd::VIEW_PREVIEW).unwrap(), toolbar.place_of(cmd::TOOLBAR).unwrap());
+        assert_eq!(arrow.left - view.right, GLOSSY.between + GLOSSY.gap);
+        toolbar.set_state(plain());
+        toolbar.arrange(1200, &look);
+        assert!(toolbar.place_of(cmd::VIEW_PREVIEW).is_none());
+    }
+
     #[test]
     fn every_command_has_one_button() {
-        let window = join(window_buttons(&state()));
-        let all = [window, view_buttons(&state()), text_buttons(&state()), find_buttons(&state())];
-        let mut commands: Vec<u16> = all.iter().flatten().map(|button| button.command).collect();
-        let count = commands.len();
-        commands.sort_unstable();
-        commands.dedup();
-        assert_eq!(commands.len(), count);
+        for state in [state(), code("Rust"), plain()] {
+            let window = join(window_buttons(&state));
+            let all = [window, right_buttons(&state), second_row(&state), find_buttons(&state)];
+            let mut commands: Vec<u16> = all.iter().flatten().map(|button| button.command).collect();
+            let count = commands.len();
+            commands.sort_unstable();
+            commands.dedup();
+            assert_eq!(commands.len(), count);
+        }
     }
 }

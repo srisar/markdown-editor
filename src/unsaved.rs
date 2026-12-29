@@ -67,7 +67,7 @@ impl Content for Unsaved {
                 right: look.scale(WIDTH - PAD),
                 bottom: top + look.scale(ROW),
             };
-            dialog.write(dc, name, area, look.text, look.theme.text, DT_LEFT | DT_END_ELLIPSIS);
+            dialog.write(dc, name, area, look.text, look.theme().text, DT_LEFT | DT_END_ELLIPSIS);
         }
     }
 

@@ -99,12 +99,22 @@ pub static DARK: Theme = Theme {
     alerts: [0x4493F8, 0x3FB950, 0xAB7DF8, 0xD29922, 0xF85149],
 };
 
+pub fn of(choice: mdcore::settings::Theme) -> &'static Theme {
+    use mdcore::settings::Theme as Choice;
+    let dark = match choice {
+        Choice::System => system_is_dark(),
+        Choice::Light => false,
+        Choice::Dark => true,
+    };
+    if dark { &DARK } else { &LIGHT }
+}
+
 /// Windows and Scintilla store colours as 0xBBGGRR.
 pub fn bgr(colour: u32) -> isize {
     ((colour & 0xFF) << 16 | (colour & 0xFF00) | colour >> 16) as isize
 }
 
-pub fn system_is_dark() -> bool {
+fn system_is_dark() -> bool {
     let mut light = 1u32;
     let mut size = 4u32;
     unsafe {

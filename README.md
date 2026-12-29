@@ -30,6 +30,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 - **Tabs:** keep many files open in one window. A double click in Windows opens a file there too, and if you like, Stryk starts with the files from last time.
 - **Three views:** editor, preview, or both side by side, which scroll together.
 - **Everything has a button:** headings, lists, tables, links, pictures, notes and tips, code blocks and footnotes. And a shortcut, if you prefer the keyboard.
+- **Tools that fit the file:** the toolbar has formatting for markdown, sorting and tidying lines for plain text, and comments and folding for code. One click hides that row.
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked.
@@ -40,7 +41,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 - **Print** a document as the preview shows it, on paper or as a PDF file.
 - **Pictures by pasting or dropping:** they are kept next to your document, so both can move together.
 - **GitHub's markdown:** tables, task lists, footnotes, alerts such as `> [!TIP]`, and emoji names. Highlight, subscript and superscript can be turned on.
-- **Light and dark**, following Windows if you like, with two styles for the toolbar and your own fonts.
+- **Light and dark**, following Windows if you like, with two styles for the toolbar, eight colours and your own fonts.
 - **Careful with your files:** it keeps the encoding and the line endings, and saves your text if it ever crashes.
 
 <table>

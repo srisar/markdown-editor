@@ -23,6 +23,7 @@ mod printing;
 mod sci;
 mod sci_consts;
 mod script_fonts;
+mod scroll_bar;
 mod settings_window;
 mod table_grid;
 mod theme;

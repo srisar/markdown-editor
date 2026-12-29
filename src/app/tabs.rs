@@ -261,7 +261,7 @@ impl App {
             self.hide_find();
         }
         self.size_margins();
-        // The toolbar has more rows for markdown than for code.
+        // The preview may come or go.
         self.update_status();
         self.arrange();
         self.sci.fold_again(&away.folded);

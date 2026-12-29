@@ -13,6 +13,7 @@ pub const ALERT_MENU: u16 = 55;
 pub const MORE_MENU: u16 = 56;
 pub const MORE_INSERT_MENU: u16 = 57;
 pub const HELP_MENU: u16 = 58;
+pub const APPEARANCE_MENU: u16 = 59;
 pub const PRINT: u16 = 60;
 /// Tools for any text, all of them for lines of the source but `DATE`.
 pub const GO_TO: u16 = 61;
@@ -146,10 +147,10 @@ pub fn writes(command: u16) -> bool {
         || (HEADING..=HEADING + 6).contains(&command)
 }
 
-/// Whether a command is about markdown or the preview, so that it does nothing in plain text.
+/// Whether a command is about markdown or the preview, so that it does nothing in plain text and code.
 pub fn formats(command: u16) -> bool {
-    matches!(command, BOLD..=IMAGE | NUMBERS..=TABLE_SIZE | VIEW_EDITOR..=VIEW_PREVIEW | TOOLBAR)
-        || matches!(command, ALERT..ROW_ABOVE | HEADING_MENU..=ALERT_MENU | MORE_INSERT_MENU)
+    matches!(command, BOLD..=IMAGE | NUMBERS..=TABLE_SIZE | VIEW_EDITOR..=VIEW_PREVIEW)
+        || matches!(command, ALERT..ROW_ABOVE | HEADING_MENU..=ALERT_MENU)
         || (HEADING..=HEADING + 6).contains(&command)
 }
 
@@ -163,6 +164,7 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (c | s, VK_7, NUMBERS), (c | s, VK_T, TASKS), (c | s, VK_E, CODE_BLOCK), (c | s, VK_8, BULLETS), (c | s, VK_9, QUOTE),
         (c | s, VK_1, VIEW_EDITOR), (c | s, VK_2, VIEW_SPLIT), (c | s, VK_3, VIEW_PREVIEW),
         (a, VK_Z, WRAP), (a, VK_F, FILE_MENU), (a, VK_E, EDIT_MENU), (a, VK_I, INSERT_MENU), (a, VK_V, VIEW_MENU),
+        (a, VK_A, APPEARANCE_MENU),
         (c, VK_P, PRINT), (c, VK_G, GO_TO), (c | s, VK_U, UPPER), (c, VK_U, LOWER), (ACCEL_VIRT_FLAGS(0), VK_F5, DATE),
         (a, VK_H, HELP_MENU), (ACCEL_VIRT_FLAGS(0), VK_F1, HELP),
         (c, VK_OEM_2, COMMENT), (c, VK_DIVIDE, COMMENT), (c, VK_M, PARTNER),
