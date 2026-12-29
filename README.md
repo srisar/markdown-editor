@@ -15,7 +15,7 @@
 </p>
 
 Stryk is a free, open-source editor for markdown, plain text and source code. Write markdown on one side, or type straight
-into the preview on the other. It is a single native program of less than 4 MB, without a browser inside, so it opens
+into the preview on the other. It is a single native program of about 4 MB, without a browser inside, so it opens
 quickly and stays light. It works offline, and your documents never leave your computer.
 
 Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings and the files that open with it.
@@ -28,6 +28,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 
 - **Type in the preview:** click in the text and write, as in a word processor. Tables, lists, quotes and code blocks can be changed there too, and the markdown stays tidy.
 - **Tabs:** keep many files open in one window. A double click in Windows opens a file there too, and if you like, Stryk starts with the files from last time.
+- **A file explorer:** drop a folder on the window and its files are beside the text. Find one by a few letters of its name, and make, rename and delete files and folders without leaving Stryk.
 - **Three views:** editor, preview, or both side by side, which scroll together.
 - **Everything has a button:** headings, lists, tables, links, pictures, notes and tips, code blocks and footnotes. And a shortcut, if you prefer the keyboard.
 - **Tools that fit the file:** the toolbar has formatting for markdown, sorting and tidying lines for plain text, and comments and folding for code. One click hides that row.
@@ -55,6 +56,10 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
   <img src="docs/images/source-code.png" width="820" alt="Source code in Rust with colours, marked brackets, folding in the margin and the minimap on the right">
 </p>
 
+<p align="center">
+  <img src="docs/images/explorer.png" width="820" alt="The explorer on the left with the files and folders of a project, and beside it a Python file in one of three tabs">
+</p>
+
 ## Install
 
 Needs Windows 10 (version 1703 or later) or Windows 11, 64-bit.
@@ -80,6 +85,7 @@ Press **F1** in the program for the [whole guide](assets/help.md). These shortcu
 | Open a menu with everything to insert | Alt+I |
 | Find, or find and replace | Ctrl+F, Ctrl+H |
 | Show the editor, both, or the preview | Ctrl+Shift+1, 2 or 3 |
+| Open a folder, or find a file in it | Ctrl+Shift+O, Ctrl+Shift+P |
 | Go to the next tab, or close one | Ctrl+Tab, Ctrl+W |
 
 Markdown that you type in the preview works as well: `# `, `- `, `1. `, `> ` or three backticks at the start of a

@@ -66,6 +66,9 @@ administrator rights. Its script is `installer/stryk.iss`.
 - Tabs: `src/app/tabs.rs` keeps the documents that aren't in use, and `src/app/tab_bar.rs` has the row, with the rules for
   both in `core/src/tabs.rs`. `src/unsaved.rs` asks about several unsaved files. `src/instance.rs` hands files over to a
   window that is open; windows with different settings folders (`STRYK_CONFIG`) don't know each other.
+- The explorer: `src/app/explorer.rs` has the panel, `src/app/explorer/changing.rs` new, renamed and deleted files, and
+  `src/app/explorer/finder.rs` the search. The rules are in `core/src/explorer.rs` and `core/src/file_search.rs`.
+  `src/app/start_page.rs`: the hints while no file is open.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the box for a line.
