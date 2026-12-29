@@ -210,6 +210,15 @@ fn edge(look: &Look) -> i32 {
     look.scale(EDGE)
 }
 
+/// Tells screen readers what a control without a label is for.
+pub fn name_window(window: HWND, name: &str) -> Result<()> {
+    unsafe {
+        let names: IAccPropServices = CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER)?;
+        let itself = CHILDID_SELF;
+        names.SetHwndPropStr(window, OBJID_CLIENT.0 as u32, itself, PROPID_ACC_NAME, &HSTRING::from(name))
+    }
+}
+
 /// The colour behind the names.
 fn surface(look: &Look) -> u32 {
     if look.glossy.get() { look.gloss().flat() } else { look.theme().editor }
@@ -299,12 +308,8 @@ impl Picker<'_> {
     }
 
     /// Tells screen readers what the search box is for.
-    unsafe fn name_search(&self) -> Result<()> {
-        unsafe {
-            let names: IAccPropServices = CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER)?;
-            let itself = CHILDID_SELF;
-            names.SetHwndPropStr(self.edit, OBJID_CLIENT.0 as u32, itself, PROPID_ACC_NAME, &HSTRING::from(self.cue()))
-        }
+    fn name_search(&self) -> Result<()> {
+        name_window(self.edit, &self.cue())
     }
 
     /// Writes what the empty search box is for. Windows would do it in a grey that is hard to read on a dark

@@ -1,6 +1,6 @@
 # File explorer
 
-Status: waiting for approval. The layout, the two sides and how files open were chosen on mockups on 2026-12-29.
+Status: approved on 2026-12-29. The layout, the two sides and how files open were chosen on mockups on 2026-12-29.
 
 ## Why
 
@@ -94,8 +94,9 @@ does without it, and is easier to understand.
 For the control:
 
 1. **A list with rows that we draw** (chosen), as in the search list of languages. Only the rows in view are painted, the
-   glass and the thin scroll bar exist, and Windows' list tells screen readers the names. A closed or open folder has to
-   be put into the name for them.
+   glass and the thin scroll bar exist, and Windows' list tells screen readers the names, for which it asks
+   us. It must not be given them: it announces each to all programs, which took 400 ms for 10,000 files. A closed or
+   open folder has to be put into the name for them.
 2. The tree control of Windows. It has keys and typing of names, but its own look shows through in many places, and it
    gets slow with tens of thousands of rows.
 

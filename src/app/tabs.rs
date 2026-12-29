@@ -54,6 +54,9 @@ impl App {
     pub(super) fn open_file(&self, path: &Path) {
         // A slash at the end would make a folder look like a file that doesn't exist yet.
         let path = &path.components().collect::<PathBuf>();
+        if path.is_dir() {
+            return self.open_folder(path);
+        }
         let is_shown = match self.tab_of(path) {
             Some(tab) if self.go_to_tab(tab) => true,
             // It can't be read.
@@ -374,6 +377,11 @@ impl App {
             State::Away(away) => away.is_modified,
             State::Unread(_) => false,
         }
+    }
+
+    pub(super) fn unsaved_paths(&self) -> Vec<PathBuf> {
+        let count = self.tabs.borrow().len();
+        (0..count).filter(|&tab| self.is_tab_modified(tab)).filter_map(|tab| self.path_of(tab)).collect()
     }
 
     pub(super) fn is_any_modified(&self) -> bool {

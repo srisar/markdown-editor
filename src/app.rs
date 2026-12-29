@@ -38,6 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
 mod code_editing;
+mod explorer;
 mod finding;
 mod minimap;
 mod plain_text;
@@ -54,6 +55,7 @@ use crate::commands as cmd;
 use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown};
+use crate::folder;
 use crate::icons;
 use crate::instance::{self, Family};
 use crate::link_box::{self, Answer};
@@ -83,6 +85,9 @@ const WM_PARSED: u32 = WM_APP + 1;
 const WM_CHECK_FILE: u32 = WM_APP + 2;
 /// There may be files that other programs handed over.
 const WM_OPEN_FILES: u32 = WM_APP + 3;
+/// `lparam` is a `Box<folder::Read>`.
+const WM_FOLDER_READ: u32 = WM_APP + 4;
+const WM_FOLLOW_TABS: u32 = WM_APP + 5;
 /// How long to wait for others that start at the same time, in milliseconds.
 const WAIT_FOR_OTHERS: u32 = 5000;
 
@@ -146,6 +151,7 @@ pub struct App {
     tabs: RefCell<Vec<tabs::Tab>>,
     tab: Cell<usize>,
     tab_bar: tab_bar::TabBar,
+    explorer: explorer::Explorer,
     path: RefCell<Option<PathBuf>>,
     encoding: Cell<Encoding>,
     /// Whether another encoding was chosen since the file was saved.
@@ -288,6 +294,7 @@ pub fn run() -> Result<()> {
             numbers: settings.line_numbers,
             spaces: settings.spaces,
             map: settings.minimap,
+            explorer: Some(false),
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
             find: Shown::Closed,
@@ -310,6 +317,7 @@ pub fn run() -> Result<()> {
             tabs: RefCell::default(),
             tab: Cell::new(0),
             tab_bar: tab_bar::TabBar::new(hwnd, instance)?,
+            explorer: explorer::Explorer::new(hwnd, instance)?,
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
@@ -364,7 +372,8 @@ pub fn run() -> Result<()> {
                 app.dropped(HDROP(message.wParam.0 as _));
                 continue;
             }
-            let accelerators = if app.find.is_field(message.hwnd) { searching } else { accelerators };
+            let is_elsewhere = app.find.is_field(message.hwnd) || app.explorer.list == message.hwnd;
+            let accelerators = if is_elsewhere { searching } else { accelerators };
             if app.find_key(&message)
                 || TranslateAcceleratorW(hwnd, accelerators, &message) != 0
                 || app.key_pressed(&message)
@@ -393,7 +402,8 @@ impl App {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
             self.sci.send(SCI_SETDRAGDROPENABLED, 0, 0);
-            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd] {
+            let panel = [self.tab_bar.hwnd, self.explorer.hwnd, self.explorer.list];
+            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd].into_iter().chain(panel) {
                 DragAcceptFiles(window, true);
             }
         }
@@ -466,11 +476,17 @@ impl App {
         client
     }
 
+    /// From where to where the text and the tabs go, beside the files of a folder.
+    fn text_area(&self) -> std::ops::Range<i32> {
+        self.explorer_width()..self.client().right
+    }
+
     /// Left edge of the divider between editor and preview.
     fn splitter_x(&self) -> i32 {
-        let width = self.client().right;
+        let area = self.text_area();
+        let width = area.end - area.start;
         let least = self.scale(120).min(width / 2);
-        ((width as f32 * self.settings.borrow().split) as i32).clamp(least, (width - least).max(least))
+        area.start + ((width as f32 * self.settings.borrow().split) as i32).clamp(least, (width - least).max(least))
     }
 
     /// Where the text starts, below the toolbar and the tabs.
@@ -482,24 +498,26 @@ impl App {
     fn arrange(&self) {
         let client = self.client();
         let (top, tabs) = (self.top(), self.tab_bar_height());
-        let (width, _) = self.tab_bar.size();
+        let (left, before) = (self.text_area().start, self.tab_bar.size().0);
+        let width = client.right - left;
+        self.arrange_explorer(top - tabs, client.bottom - self.scale(STATUS));
         unsafe {
             let shown = if tabs > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let _ = SetWindowPos(
-                self.tab_bar.hwnd, None, 0, top - tabs, client.right, tabs, SWP_NOZORDER | SWP_NOACTIVATE | shown,
+                self.tab_bar.hwnd, None, left, top - tabs, width, tabs, SWP_NOZORDER | SWP_NOACTIVATE | shown,
             );
         }
         if tabs > 0 {
-            self.place_row((width != client.right).then(|| self.tab.get()));
+            self.place_row((before != width).then(|| self.tab.get()));
         }
         let height = (client.bottom - top - self.scale(STATUS)).max(0);
         let (editor, preview) = match self.view() {
-            View::Editor => (Some((0, client.right)), None),
-            View::Preview => (None, Some((0, client.right))),
+            View::Editor => (Some((left, width)), None),
+            View::Preview => (None, Some((left, width))),
             View::Split => {
                 let divider = self.splitter_x();
                 let right = divider + self.scale(SPLITTER);
-                (Some((0, divider)), Some((right, (client.right - right).max(0))))
+                (Some((left, divider - left)), Some((right, (client.right - right).max(0))))
             }
         };
         // Without wrapping, there is room for a bar below, even while all lines are short.
@@ -588,6 +606,7 @@ impl App {
         }
         self.toolbar.set_look(&self.menu_look());
         self.tab_bar.set_look(&self.menu_look());
+        self.explorer.set_look(&self.menu_look());
         self.find.set_look(&self.menu_look());
         self.map_changed();
         self.redraw();
@@ -753,6 +772,7 @@ impl App {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{mark}{name} — {NAME}")));
         }
         self.tab_bar.redraw();
+        self.follow_tabs_later();
     }
 
     fn shows_guide(&self) -> bool {
@@ -819,6 +839,7 @@ impl App {
             numbers: settings.line_numbers,
             spaces: settings.spaces,
             map: settings.minimap,
+            explorer: self.explorer_state(),
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
             find: self.find.shown.get(),
@@ -1263,6 +1284,10 @@ impl App {
         if !others.is_empty() {
             for path in others.iter().filter(|path| path.is_file()) {
                 self.open_file(path);
+            }
+            // There is room for one.
+            if let Some(folder) = others.iter().find(|path| path.is_dir()) {
+                self.open_folder(folder);
             }
         } else if self.is_plain() {
             self.notify("Pictures can only go into markdown");
@@ -1980,6 +2005,7 @@ impl App {
                 menu.item(cmd::NEW, "New\tCtrl+N", true, false);
                 menu.item(cmd::NEW_WINDOW, "New window", true, false);
                 menu.item(cmd::OPEN, "Open…\tCtrl+O", true, false);
+                menu.item(cmd::OPEN_FOLDER, "Open folder…\tCtrl+Shift+O", true, false);
                 let mut recent = Menu::new()?;
                 let paths = self.settings.borrow().recent.clone();
                 for (index, path) in paths.iter().enumerate() {
@@ -2087,6 +2113,8 @@ impl App {
                 menu.item(cmd::VIEW_SPLIT, "Editor and preview\tCtrl+Shift+2", has_views, view == View::Split);
                 menu.item(cmd::VIEW_PREVIEW, "Preview only\tCtrl+Shift+3", has_views, view == View::Preview);
                 menu.separator();
+                let files = self.explorer_state();
+                menu.item(cmd::EXPLORER, "Explorer\tCtrl+Shift+B", files.is_some(), files == Some(true));
                 menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
@@ -2178,6 +2206,10 @@ impl App {
             cmd::TAB_CLOSE if self.shows_guide() => self.command(cmd::EXIT),
             cmd::TAB_CLOSE => self.close_tab(self.tab.get()),
             cmd::OPEN => self.open(),
+            cmd::OPEN_FOLDER => self.choose_folder(),
+            cmd::CLOSE_FOLDER => self.close_folder(),
+            cmd::CLOSE_FOLDERS => self.close_folders(),
+            cmd::EXPLORER => self.switch_explorer(),
             cmd::SAVE => {
                 self.save();
             }
@@ -2411,6 +2443,7 @@ impl App {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
                 self.toolbar.set_look(&self.menu_look());
                 self.tab_bar.set_look(&self.menu_look());
+                self.explorer.set_look(&self.menu_look());
                 self.find.set_look(&self.menu_look());
                 unsafe {
                     let _ = DeleteObject(old.text.into());
@@ -2427,12 +2460,13 @@ impl App {
                 self.size_margins();
             }
             WM_SETFOCUS => {
-                if !self.find.restore_focus() {
+                if !self.find.restore_focus() && !self.explorer.restore_focus() {
                     self.focus_document();
                 }
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF == 0 => {
                 self.find.remember_focus();
+                self.explorer.remember_focus();
                 return None;
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF != 0 => unsafe {
@@ -2487,8 +2521,9 @@ impl App {
             WM_MOUSEMOVE => {
                 let (x, y) = point();
                 if self.dragging_splitter.get() {
-                    let width = self.client().right.max(1);
-                    self.settings.borrow_mut().split = (x as f32 / width as f32).clamp(0.1, 0.9);
+                    let area = self.text_area();
+                    let width = (area.end - area.start).max(1);
+                    self.settings.borrow_mut().split = ((x - area.start) as f32 / width as f32).clamp(0.1, 0.9);
                     self.arrange();
                 } else {
                     self.set_hot(self.toolbar.button_at(x, y));
@@ -2550,6 +2585,8 @@ impl App {
                 return None;
             }
             WM_PARSED => self.parsed(*unsafe { Box::from_raw(lparam.0 as *mut Parsed) }),
+            WM_FOLDER_READ => self.folder_was_read(*unsafe { Box::from_raw(lparam.0 as *mut folder::Read) }),
+            WM_FOLLOW_TABS => self.follow_tabs(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_VIEWER_SCROLLED => {
                 if self.view() == View::Split {

@@ -10,6 +10,7 @@ mod default_app;
 mod dialog;
 mod files;
 mod find_bar;
+mod folder;
 mod gloss;
 mod go_to;
 mod icons;

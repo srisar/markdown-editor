@@ -135,6 +135,8 @@ pub struct State {
     pub numbers: bool,
     pub spaces: bool,
     pub map: bool,
+    /// Whether the files of a folder are shown, or `None` where they can't be.
+    pub explorer: Option<bool>,
     pub style: ToolbarStyle,
     /// Whether icons have colours.
     pub coloured: bool,
@@ -265,7 +267,11 @@ fn right_buttons(state: &State) -> Vec<Button> {
     }
     let (icon, name) =
         if state.second { (icons::UP, "Hide the row with tools") } else { (icons::DOWN, "Show the row with tools") };
-    groups.push(("Tools", vec![button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
+    let files = Button {
+        active: state.explorer == Some(true),
+        ..button(cmd::EXPLORER, Face::Icon(icons::EXPLORER), "Explorer", "Ctrl+Shift+B", state.explorer.is_some())
+    };
+    groups.push(("Tools", vec![files, button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
     join(groups)
 }
 
@@ -832,6 +838,7 @@ mod tests {
             numbers: false,
             spaces: false,
             map: false,
+            explorer: Some(false),
             style: ToolbarStyle::Glossy,
             coloured: true,
             find: Shown::Replace,
@@ -962,8 +969,8 @@ mod tests {
         }
         let toolbar = Toolbar::new(HWND::default(), state());
         toolbar.arrange(1200, &look);
-        let (view, arrow) = (toolbar.place_of(cmd::VIEW_PREVIEW).unwrap(), toolbar.place_of(cmd::TOOLBAR).unwrap());
-        assert_eq!(arrow.left - view.right, GLOSSY.between + GLOSSY.gap);
+        let (view, files) = (toolbar.place_of(cmd::VIEW_PREVIEW).unwrap(), toolbar.place_of(cmd::EXPLORER).unwrap());
+        assert_eq!(files.left - view.right, GLOSSY.between + GLOSSY.gap);
         toolbar.set_state(plain());
         toolbar.arrange(1200, &look);
         assert!(toolbar.place_of(cmd::VIEW_PREVIEW).is_none());
