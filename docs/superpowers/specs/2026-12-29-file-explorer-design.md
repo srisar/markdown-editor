@@ -42,8 +42,8 @@ Not in this step: searching inside all files, marks for Git, several folders at 
 - A click selects. A **double click** opens a file in a tab, or goes to its tab. It also opens and closes a folder. The
   arrow of a folder needs only one click.
 - With the setting **Open files with: single click**, one click does what the double click does.
-- The file in the tab in use has the glass of what is chosen. The selected row has a frame. Going to another tab marks its
-  file, and opens the folders above it.
+- The file in the tab in use has the glass of what is chosen. The selected row has a faint fill in the
+  same colour. Going to another tab marks its file, and opens the folders above it.
 - A file that isn't saved has a dot, as its tab does.
 - `.git`, `node_modules`, and what Windows calls hidden or system files are left out. A setting shows them.
 - A file that isn't text, such as a picture or a program, isn't opened. The status bar says so. Nothing is ever run.

@@ -953,17 +953,16 @@ impl App {
         let round = Round::all(look.scale(ROUND));
         if is_current {
             gloss.draw_behind(&mut canvas, whole, Behind::Chosen, look.dpi);
-        } else if is_hot {
-            canvas.shape(inner, round, &[hover(&look)], 256);
-        }
-        if is_selected && (has_focus || !is_current) {
-            let behind = if is_hot { hover(&look) } else { back(&look) };
-            if is_current {
+            if is_selected && has_focus {
                 gloss.lay_glass(&mut canvas, inner, round, false, true, look.dpi);
-            } else {
-                let border = if has_focus { theme.muted } else { theme.border };
-                canvas.framed(inner, round, look.scale(1).max(1), border, &[behind]);
             }
+        } else if is_selected || is_hot {
+            let behind = if is_hot { hover(&look) } else { back(&look) };
+            // The colour of the glass, but much fainter, and stronger while the keys work here.
+            // On a light panel, less of it shows as much.
+            let (strong, faint) = if theme.dark { (60, 36) } else { (30, 18) };
+            let strength = if !is_selected { 0 } else if has_focus { strong } else { faint };
+            canvas.shape(inner, round, &[mix(behind, gloss.accent, strength)], 256);
         }
         let text = if is_current { gloss.on_glass } else { theme.text };
         let quiet = if is_current { gloss.on_glass } else { theme.muted };
@@ -972,11 +971,11 @@ impl App {
         let kind = if icon == icons::CODE { icons::FILE_CODE } else { icon };
         let colour = icons::colour(kind, theme.dark).filter(|_| look.coloured.get() && !is_current).unwrap_or(quiet);
         let line = DT_VCENTER | DT_SINGLELINE;
-        let left = area.left + look.scale(EDGE + STEP * row.depth as i32);
-        let arrow = RECT { left, right: left + look.scale(ARROW), ..area };
-        let picture = RECT { left: arrow.right, right: arrow.right + look.scale(ICON), ..area };
+        let left = look.scale(EDGE + STEP * row.depth as i32);
+        let arrow = RECT { left, right: left + look.scale(ARROW), ..whole };
+        let picture = RECT { left: arrow.right, right: arrow.right + look.scale(ICON), ..whole };
         let is_unsaved = panel.unsaved.borrow().contains(&path);
-        let right = area.right - look.scale(if is_unsaved { 28 } else { 10 });
+        let right = width - look.scale(if is_unsaved { 28 } else { 10 });
         if is_unsaved {
             let (size, right) = (look.scale(8), width - look.scale(14));
             let top = (height - size) / 2;
@@ -985,14 +984,22 @@ impl App {
             canvas.shape(dot, Round::all(size / 2), &[colour], 256);
         }
         unsafe {
-            canvas.show_at(item.hDC, area.left, area.top);
+            // In one go, so that a row never shows without its name.
+            let dc = CreateCompatibleDC(Some(item.hDC));
+            let bitmap = CreateCompatibleBitmap(item.hDC, width.max(1), height.max(1));
+            let before = SelectObject(dc, bitmap.into());
+            canvas.show(dc);
             if row.is_folder {
                 let icon = if row.is_open { icons::DOWN } else { icons::RIGHT };
-                write(item.hDC, icon, look.small_icons, arrow, quiet, DT_CENTER | line);
+                write(dc, icon, look.small_icons, arrow, quiet, DT_CENTER | line);
             }
-            write(item.hDC, icon, look.small_icons, picture, colour, line | DT_CENTER);
-            let name = RECT { left: picture.right + look.scale(3), right, ..area };
-            write(item.hDC, &row.name(), look.text, name, text, line | DT_END_ELLIPSIS);
+            write(dc, icon, look.small_icons, picture, colour, line | DT_CENTER);
+            let name = RECT { left: picture.right + look.scale(3), right, ..whole };
+            write(dc, &row.name(), look.text, name, text, line | DT_END_ELLIPSIS);
+            let _ = BitBlt(item.hDC, area.left, area.top, width, height, Some(dc), 0, 0, SRCCOPY);
+            SelectObject(dc, before);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
         }
     }
 }
