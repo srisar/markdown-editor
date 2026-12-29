@@ -184,6 +184,9 @@ pub struct Settings {
     pub recent: Vec<String>,
     /// The same for the folders of the explorer.
     pub recent_folders: Vec<String>,
+    /// What is opened in Windows gets a window of its own, and not the one that was used last.
+    pub files_in_new_window: bool,
+    pub folders_in_new_window: bool,
     /// Open the files again that were open the last time.
     pub reopen: bool,
     /// These files, in their order, and which of them was in front.
@@ -249,6 +252,8 @@ impl Default for Settings {
             code_language: String::new(),
             recent: Vec::new(),
             recent_folders: Vec::new(),
+            files_in_new_window: false,
+            folders_in_new_window: true,
             reopen: false,
             open: Vec::new(),
             front: 0,
@@ -358,6 +363,8 @@ impl Settings {
                     let window = <[i32; 4]>::try_from(numbers).ok();
                     s.window = window.filter(|[_, _, width, height]| *width >= 200 && *height >= 150);
                 }
+                ("files_in_new_window", _) => read_bool(value, &mut s.files_in_new_window),
+                ("folders_in_new_window", _) => read_bool(value, &mut s.folders_in_new_window),
                 ("reopen", _) => read_bool(value, &mut s.reopen),
                 ("open", _) => s.open.push(value.to_string()),
                 ("front", _) => s.front = value.parse().unwrap_or(0),
@@ -433,6 +440,8 @@ impl Settings {
             ("minimap", self.minimap),
             ("minimap_bar", self.minimap_bar),
             ("coloured_icons", self.coloured_icons),
+            ("files_in_new_window", self.files_in_new_window),
+            ("folders_in_new_window", self.folders_in_new_window),
             ("explorer", self.explorer),
             ("explorer_one_click", self.explorer_one_click),
             ("explorer_hidden", self.explorer_hidden),

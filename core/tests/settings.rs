@@ -46,6 +46,8 @@ fn settings_round_trip() {
         code_language: "c++".into(),
         recent: vec![r"C:\a=b\é.md".into(), "D:/x.md".into()],
         recent_folders: vec![r"C:\a=b\é".into(), "D:/x".into()],
+        files_in_new_window: true,
+        folders_in_new_window: false,
         reopen: true,
         open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
         front: 1,

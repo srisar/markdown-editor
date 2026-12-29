@@ -32,6 +32,8 @@ The test about cancelling is for running on its own: `cargo test cancelling -- -
 - **Help > Check for updates** asks GitHub for the last release of this repository.
 - `src/default_app.rs` and `installer/stryk.iss` tell Windows the same about the files the program opens. A test
   compares them.
+- A file from Windows goes to the window that has its folder, or to the one used last. That window decides by its own
+  settings, which may not be saved yet, whether it takes it or the program that asked opens a new window.
 - "Open with Stryk" in the right-click menu of Windows is a plain entry in the registry. The short menu of Windows 11
   only takes entries from programs with a signed package. `RightClickMenu` = `off` in `Software\Stryk` tells the next
   setup that the user has switched it off.

@@ -25,7 +25,7 @@ of them more room.
 | Open a folder | Ctrl+Shift+O, or drop it on the window |
 | Open the settings | Ctrl+, |
 
-To open files with a double click, go to **File > Settings > Files** and press the button there.
+To open files with a double click, go to **File > Settings > Windows** and press the button there.
 
 ## The explorer
 
@@ -69,13 +69,15 @@ it isn't saved.
 | Change the order | Drag a tab with the mouse |
 | Close the others, copy the path or show the folder | Right click on a tab |
 
-Files that you open in Windows get a tab in the window you used last. **File > New window** opens another one.
+Files that you open in Windows get a tab in the window that has their folder, or else in the one you used last. Folders
+get a window of their own. **File > Settings > Files** can change both. **File > New window** opens another window.
 If there are more tabs than fit, turn the mouse wheel over them, or click the arrow at the end for a list.
 
 **File > Settings > Files** has a setting to open the files from last time when Stryk starts.
 
-There you can also add **Open with Stryk** to the menu that Windows shows when you right click on a file or folder,
-or take it away. In Windows 11 it is below **Show more options**. Shift and a right click shows that menu at once.
+**File > Settings > Windows** can add **Open with Stryk** to the menu that Windows shows when you right click on a file
+or folder, or take it away. In Windows 11 it is below **Show more options**. Shift and a right click shows that menu at
+once.
 
 ## The minimap
 

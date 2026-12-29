@@ -15,12 +15,26 @@ use windows::core::{HSTRING, PCWSTR, w};
 const PATIENCE: u32 = 2000;
 /// Says that the data of a message are paths, and in which form.
 const PATHS: usize = 0x5354_0001;
+/// Goes with it from a program that knows the answer `OWN_WINDOW`: it shall open them itself, in a new window. Up to
+/// version 0.28, there was only 0 for no answer.
+pub const CAN_OPEN: usize = 1;
+pub const OWN_WINDOW: isize = 2;
 
-/// Properties of a window: what it has in common with others, and when it was last used.
+/// Properties of a window: what it has in common with others, when it was last used, and the folder in its explorer.
 const FAMILY: PCWSTR = w!("StrykFamily");
 const USED: PCWSTR = w!("StrykUsed");
+const FOLDER: PCWSTR = w!("StrykFolder");
 /// The bit in the number of a family that is set for windows that run as administrator.
 const ADMIN: usize = 2;
+
+/// What became of files for another window.
+pub enum Handed {
+    Taken,
+    /// They get a new one.
+    OwnWindow,
+    /// There is none that takes them.
+    Nobody,
+}
 
 /// The windows that share their settings. One that runs as administrator doesn't take files of others, nor they its.
 #[derive(Clone, Copy, PartialEq)]
@@ -33,13 +47,8 @@ impl Family {
     }
 
     fn of(folder: &str, is_admin: bool) -> Family {
-        // FNV-1a, which stays the same in every version of the program.
-        let mut hash = 0xCBF2_9CE4_8422_2325u64;
-        for byte in folder.bytes() {
-            hash = (hash ^ byte as u64).wrapping_mul(0x100_0000_01B3);
-        }
         // A property that is 0 looks like none.
-        Family(hash as usize & !ADMIN | 1 | if is_admin { ADMIN } else { 0 })
+        Family(hash(folder) & !ADMIN | 1 | if is_admin { ADMIN } else { 0 })
     }
 
     /// The window becomes one of the family.
@@ -60,9 +69,10 @@ impl Family {
         Lock::new(&format!("Local\\Stryk-settings-{:x}", self.0 & !ADMIN), PATIENCE)
     }
 
-    /// Gives files to the window that was last used, and shows it. Returns false if there is none that takes them.
-    pub fn hand_over(self, files: &[PathBuf]) -> bool {
-        let Some(window) = self.last_used() else { return false };
+    /// Gives files to the window with their folder, or else to the one that was last used, and shows it.
+    pub fn hand_over(self, files: &[PathBuf]) -> Handed {
+        let window = files.first().and_then(|file| self.with_folder_of(file)).or_else(|| self.last_used());
+        let Some(window) = window else { return Handed::Nobody };
         let text = pack(files);
         let data = COPYDATASTRUCT {
             dwData: PATHS,
@@ -72,11 +82,14 @@ impl Family {
         let mut taken = 0;
         unsafe {
             SendMessageTimeoutW(
-                window, WM_COPYDATA, WPARAM(0), LPARAM(&raw const data as isize), SMTO_ABORTIFHUNG, PATIENCE,
+                window, WM_COPYDATA, WPARAM(CAN_OPEN), LPARAM(&raw const data as isize), SMTO_ABORTIFHUNG, PATIENCE,
                 Some(&mut taken),
             );
             if taken == 0 {
-                return false;
+                return Handed::Nobody;
+            }
+            if taken as isize == OWN_WINDOW {
+                return Handed::OwnWindow;
             }
             if IsIconic(window).as_bool() {
                 let _ = ShowWindowAsync(window, SW_RESTORE);
@@ -84,7 +97,7 @@ impl Family {
             // This program was just started by the user, and so it may do that. A dialog comes with its window.
             let _ = SetForegroundWindow(GetLastActivePopup(window));
         }
-        true
+        Handed::Taken
     }
 
     /// Whether there is a window with the same settings, run as administrator or not.
@@ -93,8 +106,39 @@ impl Family {
     }
 
     fn last_used(self) -> Option<HWND> {
-        let own = windows().into_iter().filter(|(_, family)| *family == self.0);
-        own.map(|(window, _)| window).max_by_key(|window| unsafe { GetPropW(*window, USED) }.0 as usize)
+        self.windows().max_by_key(|window| unsafe { GetPropW(*window, USED) }.0 as usize)
+    }
+
+    /// The window whose explorer has this folder, or the nearest one around the file.
+    fn with_folder_of(self, path: &Path) -> Option<HWND> {
+        let windows: Vec<_> = self.windows().collect();
+        let has = |window: HWND, number| unsafe { GetPropW(window, FOLDER) }.0 as usize == number;
+        path.ancestors().map(number_of).find_map(|number| windows.iter().copied().find(|window| has(*window, number)))
+    }
+
+    fn windows(self) -> impl Iterator<Item = HWND> {
+        windows().into_iter().filter(move |(_, family)| *family == self.0).map(|(window, _)| window)
+    }
+}
+
+/// FNV-1a, which stays the same in every version of the program.
+fn hash(text: &str) -> usize {
+    let next = |hash: u64, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01B3);
+    text.bytes().fold(0xCBF2_9CE4_8422_2325, next) as usize
+}
+
+/// The number that stands for a folder. A property that is 0 looks like none.
+fn number_of(folder: &Path) -> usize {
+    hash(&folder.components().collect::<PathBuf>().to_string_lossy().to_lowercase()) | 1
+}
+
+/// Lets others know which folder the explorer of this window has.
+pub fn set_folder(window: HWND, folder: Option<&Path>) {
+    unsafe {
+        let _ = match folder {
+            Some(folder) => SetPropW(window, FOLDER, Some(HANDLE(number_of(folder) as _))),
+            None => RemovePropW(window, FOLDER).map(drop),
+        };
     }
 }
 
@@ -181,6 +225,14 @@ mod tests {
         assert!(one == Family::of("c:\\settings", false));
         assert!(one != Family::of("c:\\others", false) && one != Family::of("c:\\settings", true));
         assert_eq!(one.0 & !ADMIN, Family::of("c:\\settings", true).0 & !ADMIN);
+    }
+
+    #[test]
+    fn a_folder_is_the_same_however_it_is_written() {
+        let number = |path: &str| number_of(Path::new(path));
+        assert_eq!(number("D:\\Work\\App"), number("d:\\work\\app\\"));
+        assert_ne!(number("D:\\work\\app"), number("D:\\work"));
+        assert_ne!(number("D:\\work"), 0);
     }
 
     #[test]

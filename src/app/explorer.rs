@@ -405,10 +405,11 @@ impl App {
         self.explorer.tree.borrow().is_some()
     }
 
-    /// Whether the explorer has this folder.
-    pub(super) fn is_open_folder(&self, path: &str) -> bool {
+    /// Whether the explorer has this folder, and could read it.
+    pub(super) fn is_open_folder(&self, path: &Path) -> bool {
+        let small = |path: &Path| path.components().collect::<PathBuf>().to_string_lossy().to_lowercase();
         let tree = self.explorer.tree.borrow();
-        tree.as_ref().is_some_and(|tree| tree.root().to_string_lossy().to_lowercase() == path.to_lowercase())
+        tree.as_ref().is_some_and(|tree| small(tree.root()) == small(path)) && self.explorer.trouble.borrow().is_empty()
     }
 
     /// Positions the panel and what is in it, between the toolbar and the status bar.
@@ -605,6 +606,7 @@ impl App {
         if let Some(tree) = &mut tree {
             tree.shows_hidden = self.settings.borrow().explorer_hidden;
         }
+        instance::set_folder(self.hwnd, tree.as_ref().map(Tree::root));
         self.end_finding();
         panel.finder.forget();
         panel.number.set(panel.number.get() + 1);

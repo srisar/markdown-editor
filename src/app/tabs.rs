@@ -58,7 +58,8 @@ impl App {
         // A slash at the end would make a folder look like a file that doesn't exist yet.
         let path = &path.components().collect::<PathBuf>();
         if path.is_dir() {
-            return self.open_folder(path);
+            // One that is open already stays as it is.
+            return if self.is_open_folder(path) { self.show_explorer(true) } else { self.open_folder(path) };
         }
         let is_shown = match self.tab_of(path) {
             Some(tab) if self.go_to_tab(tab) => true,
@@ -99,6 +100,22 @@ impl App {
                 self.open_file(&file);
             }
         }
+    }
+
+    /// Whether files and folders from Windows are to get a window of their own.
+    pub(super) fn wants_own_window(&self, paths: &[PathBuf]) -> bool {
+        let is_wanted = {
+            let settings = self.settings.borrow();
+            let has_folder = paths.iter().any(|path| path.is_dir());
+            if has_folder { settings.folders_in_new_window } else { settings.files_in_new_window }
+        };
+        let is_here = |path: &PathBuf| self.is_open_folder(path) || self.tab_of(path).is_some();
+        // A window with nothing in it takes the first.
+        let is_empty = !self.has_folder()
+            && self.tabs.borrow().len() == 1
+            && self.is_untouched()
+            && self.waiting.borrow().is_empty();
+        is_wanted && !is_empty && !paths.iter().all(is_here)
     }
 
     /// Whether the document can give way to another. The guide does, too.

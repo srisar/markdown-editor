@@ -58,7 +58,7 @@ use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown, WM_FIELD_PAINTED};
 use crate::folder;
 use crate::icons;
-use crate::instance::{self, Family};
+use crate::instance::{self, Family, Handed};
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
@@ -245,7 +245,7 @@ pub fn run() -> Result<()> {
         measure = arguments.next().map(PathBuf::from);
     }
     let is_guide = arguments.next_if(|argument| argument == GUIDE).is_some();
-    let is_new = arguments.next_if(|argument| argument == NEW_WINDOW).is_some();
+    let mut is_new = arguments.next_if(|argument| argument == NEW_WINDOW).is_some();
     let files: Vec<_> = arguments.map(|path| std::path::absolute(&path).unwrap_or(path.into())).collect();
 
     let config = config_folder();
@@ -256,8 +256,12 @@ pub fn run() -> Result<()> {
     if !is_apart {
         // Several files can be opened at once, each with a program of its own. The first of them opens the window.
         lock = family.lock(if is_new { 0 } else { WAIT_FOR_OTHERS });
-        if !files.is_empty() && !is_new && family.hand_over(&files) {
-            return Ok(());
+        if !files.is_empty() && !is_new {
+            match family.hand_over(&files) {
+                Handed::Taken => return Ok(()),
+                Handed::OwnWindow => is_new = true,
+                Handed::Nobody => {}
+            }
         }
     }
 
@@ -2095,7 +2099,7 @@ impl App {
                 let mut recent = Menu::new()?;
                 let paths = self.settings.borrow().recent_folders.clone();
                 for (index, path) in paths.iter().enumerate() {
-                    recent.folder(cmd::RECENT_FOLDER + index as u16, path, self.is_open_folder(path));
+                    recent.folder(cmd::RECENT_FOLDER + index as u16, path, self.is_open_folder(Path::new(path)));
                 }
                 menu.submenu(icons::FOLDER, "Recent folders", recent, !paths.is_empty());
                 menu.separator();
@@ -2386,7 +2390,7 @@ impl App {
                 let path = self.settings.borrow().recent_folders.get(index).cloned();
                 match path {
                     // It stays as it is.
-                    Some(path) if self.is_open_folder(&path) => self.show_explorer(true),
+                    Some(path) if self.is_open_folder(Path::new(&path)) => self.show_explorer(true),
                     Some(path) if Path::new(&path).is_dir() => self.open_folder(Path::new(&path)),
                     Some(path) => self.notify(&format!("{path} doesn't exist any more")),
                     None => {}
@@ -2601,6 +2605,15 @@ impl App {
             WM_COPYDATA if std::thread::panicking() => {}
             WM_COPYDATA => match instance::received(lparam) {
                 Some(files) => {
+                    if self.wants_own_window(&files) {
+                        if wparam.0 == instance::CAN_OPEN {
+                            return Some(LRESULT(instance::OWN_WINDOW));
+                        }
+                        // An older one, such as the installed one, ends now. This asks the windows once more.
+                        if start_another(&files).is_ok() {
+                            return Some(LRESULT(1));
+                        }
+                    }
                     self.waiting.borrow_mut().extend(files);
                     self.open_waiting_later();
                     // Anything but 0 says that they arrived.
