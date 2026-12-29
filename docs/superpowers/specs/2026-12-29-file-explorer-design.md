@@ -76,9 +76,17 @@ Enter opens, F2 renames, Delete deletes, a letter goes to the next name with it,
 
 ### Changes from outside
 
-Files that other programs make, rename or delete appear by themselves within a second. Where Windows doesn't tell, such as
-on some network drives, open folders are read again when the window comes to the front. If the folder itself is gone, the
-panel says so and offers to open another. A tab whose file is gone stays, as today.
+Files that other programs make, rename or delete appear by themselves within a second. The rows in sight stay where they
+are, and so does a name that is being typed. If the selected file is gone, no other is selected, so that Delete can't
+hit the wrong one.
+
+Windows doesn't always tell, such as on some network drives, so open folders are also read again when the window comes
+to the front. Drives that can be taken out are only read then, as Windows couldn't let go of a drive that is watched. If
+the folder itself is gone, the panel says so and offers to open another, and shows it again if it comes back. A tab
+whose file is gone stays, as today.
+
+While a folder is open, Windows doesn't let other programs rename the folders above it. The folder itself and all in it
+can be renamed.
 
 ### Settings
 
@@ -115,6 +123,8 @@ For the control:
   Each result carries a number, so one for a folder that was closed meanwhile is dropped.
 - `src/file_work.rs`: new, rename and delete, with `IFileOperation` for the recycle bin.
 - `src/app/explorer.rs`: the panel, with its keys, mouse, menus and typing of names.
+- `src/app/explorer/reading.rs`: when folders are read, and what follows. A folder is never read twice at the same time,
+  as the older answer could come last.
 - `src/app.rs`: `arrange` gives the text, the preview and the tabs what the panel leaves. The bar for Find and Replace stays
   as wide as the window.
 - A folder is read when it is opened, not before. Links to folders are shown and can be opened, but the search doesn't

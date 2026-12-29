@@ -50,6 +50,41 @@ pub struct Tree {
     open: HashSet<PathBuf>,
 }
 
+/// Names in the folder that other programs made, deleted or changed.
+#[derive(Default)]
+pub struct Changes {
+    /// These and the folders they are in, in small letters.
+    names: HashSet<String>,
+    folders: HashSet<String>,
+    /// Whether there were too many to know them.
+    pub is_all: bool,
+}
+
+impl Changes {
+    /// Adds something with its path in the folder `root`.
+    pub fn add(&mut self, root: &Path, name: &Path) {
+        let path = root.join(name);
+        let folder = name.parent().unwrap_or(Path::new(""));
+        self.is_all |= folder.iter().any(is_short);
+        self.folders.insert(small(path.parent().unwrap_or(root)));
+        self.names.insert(small(&path));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty() && !self.is_all
+    }
+}
+
+/// Whether this may be the short name that Windows gave to a long one, such as `PROGRA~1`.
+fn is_short(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.split_once('~').is_some_and(|(_, end)| end.starts_with(|letter: char| letter.is_ascii_digit()))
+}
+
+fn small(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
 /// Folders that are full of files which nobody edits.
 pub fn is_skipped(name: &OsStr) -> bool {
     [".git", "node_modules"].iter().any(|skipped| name.eq_ignore_ascii_case(skipped))
@@ -73,8 +108,34 @@ impl Tree {
         if self.read.get(folder) == Some(&entries) {
             return false;
         }
-        self.read.insert(folder.to_path_buf(), entries);
+        let before = self.read.insert(folder.to_path_buf(), entries).unwrap_or_default();
+        // A folder that is gone can come back with other files in it.
+        let names = |entries: &[Entry]| -> HashSet<OsString> {
+            entries.iter().filter(|entry| entry.is_folder).map(|entry| entry.name.clone()).collect()
+        };
+        let now = names(&self.read[folder]);
+        let gone: Vec<_> = names(&before).difference(&now).map(|name| folder.join(name)).collect();
+        if !gone.is_empty() {
+            self.read.retain(|read, _| !gone.iter().any(|gone| read.starts_with(gone)));
+        }
         true
+    }
+
+    /// The folder itself, and those in it that can be seen and are open.
+    pub fn shown(&self) -> Vec<PathBuf> {
+        let open = self.rows().into_iter().filter(|row| row.is_open).map(|row| row.path);
+        std::iter::once(self.root.clone()).chain(open).collect()
+    }
+
+    /// Those of them to read again after changes.
+    pub fn touched(&self, changes: &Changes) -> Vec<PathBuf> {
+        let mut folders = self.shown();
+        folders.retain(|folder| {
+            // Instead of a folder, there can be another one with its name now.
+            let is_other = |path: &Path| changes.names.contains(&small(path));
+            changes.is_all || changes.folders.contains(&small(folder)) || folder.ancestors().any(is_other)
+        });
+        folders
     }
 
     pub fn open(&mut self, folder: &Path) {

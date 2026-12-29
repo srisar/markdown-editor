@@ -1,4 +1,6 @@
 //! The panel with the files of a folder, beside the text.
+use std::collections::HashMap;
+
 use mdcore::explorer::{self as tree, Found, Row, Tree};
 use mdcore::languages::kind_by_name;
 use mdcore::minimap::Scroll;
@@ -7,14 +9,16 @@ use windows::Win32::UI::Controls::ODS_SELECTED;
 use super::tab_bar::{HEIGHT as HEADER, dot_colour, show_in_folder};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
-use crate::folder;
+use crate::folder::{self, Watch};
 use crate::gloss::{Behind, Button, EDGE, ROUND};
 use crate::picker::name_window;
 use crate::tip::Tip;
 
 mod changing;
+mod reading;
 
 use changing::{NameBox, folder_of, name_frame};
+use reading::Reading;
 
 /// Sizes at 96 dots per inch: the least width of the panel, what is left for the text, and how much of the inner edge
 /// can be dragged.
@@ -63,6 +67,10 @@ pub(super) struct Explorer {
     trouble: RefCell<String>,
     /// Counts the folders that were opened, so that what is read of one doesn't end up in the next.
     number: Cell<usize>,
+    /// The folders that are being read.
+    reading: RefCell<HashMap<PathBuf, Reading>>,
+    /// Tells what other programs do in the folder. There is none if Windows can't tell.
+    watch: RefCell<Option<Watch>>,
     /// The file to show once the folders above it were read.
     wanted: RefCell<Option<PathBuf>>,
     /// The file in use and those that aren't saved, in small letters.
@@ -122,6 +130,8 @@ impl Explorer {
                 rows: RefCell::default(),
                 trouble: RefCell::default(),
                 number: Cell::default(),
+                reading: RefCell::default(),
+                watch: RefCell::default(),
                 wanted: RefCell::default(),
                 current: RefCell::default(),
                 unsaved: RefCell::default(),
@@ -547,9 +557,7 @@ impl App {
             None => return,
         };
         self.list_rows(None);
-        for folder in unread {
-            self.read_folder(folder);
-        }
+        self.read_new(unread);
     }
 
     fn set_tree(&self, mut tree: Option<Tree>) {
@@ -558,7 +566,9 @@ impl App {
             tree.shows_hidden = self.settings.borrow().explorer_hidden;
         }
         panel.number.set(panel.number.get() + 1);
+        panel.reading.take();
         panel.tree.replace(tree);
+        self.watch_folder();
         panel.trouble.take();
         panel.wanted.take();
         panel.wants_focus.set(false);
@@ -574,68 +584,19 @@ impl App {
         self.list_rows(None);
     }
 
-    fn read_folder(&self, folder: PathBuf) {
-        folder::read_later(self.hwnd, WM_FOLDER_READ, self.explorer.number.get(), folder);
-    }
-
-    pub(super) fn folder_was_read(&self, read: folder::Read) {
-        let panel = &self.explorer;
-        if read.number != panel.number.get() {
-            return;
-        }
-        let mut is_other = true;
-        let mut trouble = None;
-        let mut unread = Vec::new();
-        if let Some(tree) = panel.tree.borrow_mut().as_mut() {
-            match read.entries {
-                Ok(entries) => {
-                    is_other = tree.fill(&read.folder, entries);
-                    if is_other {
-                        // Those in other folders were asked for already.
-                        unread = tree.unread();
-                        unread.retain(|folder| folder.parent() == Some(&read.folder));
-                    }
-                }
-                Err(error) => {
-                    trouble = Some(format!("Can't read {}: {error}", read.folder.display()));
-                    tree.close(&read.folder);
-                    panel.wanted.take();
-                    if tree.root() == read.folder {
-                        *panel.trouble.borrow_mut() = "This folder can't be read".to_string();
-                    } else if let Some(above) = read.folder.parent() {
-                        // It may be gone, and then its row has to go, too.
-                        self.read_folder(above.to_path_buf());
-                    }
-                }
-            }
-        }
-        if let Some(trouble) = trouble {
-            self.notify(&trouble);
-        }
-        if is_other {
-            self.list_rows(None);
-        }
-        for folder in unread {
-            self.read_folder(folder);
-        }
-        let wanted = panel.wanted.take();
-        if let Some(path) = wanted {
-            self.reveal(path, false);
-        }
-    }
-
     // ---- The rows
 
     /// Fills the list. Selects `chosen` and brings it into sight, or else leaves the list as it was.
     fn list_rows(&self, chosen: Option<&Path>) {
         let panel = &self.explorer;
-        let mut rows = panel.tree.borrow().as_ref().map(Tree::rows).unwrap_or_default();
+        let is_there = !self.needs_folder();
+        let mut rows = panel.tree.borrow().as_ref().filter(|_| is_there).map(Tree::rows).unwrap_or_default();
         let has_place = panel.name.add_row(&mut rows, panel.tree.borrow().as_ref());
         if !has_place {
             self.drop_name_box();
         }
         let before = panel.selected().map(|row| panel.rows.borrow()[row].path.clone());
-        let first = panel.scroll().first;
+        let first = self.first_row_in(&rows);
         let selected = chosen.or(before.as_deref()).and_then(|path| tree::position(&rows, path));
         panel.hot_row.set(None);
         panel.ask(WM_SETREDRAW, 0, 0);
@@ -760,7 +721,7 @@ impl App {
             (Found::Here(path), _) => self.list_rows(Some(&path)),
             (Found::Unread(folder), _) => {
                 panel.wanted.replace(Some(path));
-                self.read_folder(folder);
+                self.read_new(vec![folder]);
             }
             // It may have been saved there just now.
             (Found::Nowhere, Some(folder)) if is_first && is_known => {

@@ -82,12 +82,15 @@ const NEW_WINDOW: &str = "--new";
 const GUIDE_MARK: PCWSTR = w!("StrykGuide");
 /// `lparam` is a `Box<Parsed>`.
 const WM_PARSED: u32 = WM_APP + 1;
+/// `wparam` is 1 if the window came to the front.
 const WM_CHECK_FILE: u32 = WM_APP + 2;
 /// There may be files that other programs handed over.
 const WM_OPEN_FILES: u32 = WM_APP + 3;
 /// `lparam` is a `Box<folder::Read>`.
 const WM_FOLDER_READ: u32 = WM_APP + 4;
 const WM_FOLLOW_TABS: u32 = WM_APP + 5;
+/// `lparam` is a `Box<folder::Changed>`.
+const WM_FOLDER_CHANGED: u32 = WM_APP + 6;
 /// How long to wait for others that start at the same time, in milliseconds.
 const WAIT_FOR_OTHERS: u32 = 5000;
 
@@ -2512,7 +2515,7 @@ impl App {
             WM_ACTIVATE if wparam.0 & 0xFFFF != 0 => unsafe {
                 instance::was_used(self.hwnd);
                 // Asking a question from here would interfere with activation.
-                let _ = PostMessageW(Some(self.hwnd), WM_CHECK_FILE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(self.hwnd), WM_CHECK_FILE, WPARAM(1), LPARAM(0));
                 return None;
             },
             WM_CTLCOLOREDIT if self.find.is_field(HWND(lparam.0 as _)) => {
@@ -2544,8 +2547,14 @@ impl App {
                 return None;
             }
             // Not during another question. When that is closed, this window becomes active, and this comes again.
-            WM_CHECK_FILE if self.is_asking() => {}
-            WM_CHECK_FILE => self.check_file(),
+            WM_CHECK_FILE => {
+                if wparam.0 == 1 {
+                    self.check_folder();
+                }
+                if !self.is_asking() {
+                    self.check_file();
+                }
+            }
             WM_NOTIFY => unsafe {
                 if (*(lparam.0 as *const NMHDR)).hwndFrom == self.sci.hwnd {
                     self.notified(&*(lparam.0 as *const Notification));
@@ -2627,6 +2636,7 @@ impl App {
             }
             WM_PARSED => self.parsed(*unsafe { Box::from_raw(lparam.0 as *mut Parsed) }),
             WM_FOLDER_READ => self.folder_was_read(*unsafe { Box::from_raw(lparam.0 as *mut folder::Read) }),
+            WM_FOLDER_CHANGED => self.folder_changed(*unsafe { Box::from_raw(lparam.0 as *mut folder::Changed) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_VIEWER_SCROLLED => {

@@ -1,18 +1,23 @@
-//! Reads folders for the explorer, on threads of their own, as a drive can take long to answer.
+//! Reads and watches folders for the explorer, on threads of their own, as a drive can take long to answer.
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{FileTypeExt, MetadataExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use mdcore::explorer::{Entry, is_skipped};
-use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, WPARAM};
+use mdcore::explorer::{Changes, Entry, is_skipped};
+use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{HSTRING, PWSTR, Result};
+use windows::core::{HSTRING, PCWSTR, PWSTR, Result};
 
 /// Asks for a folder, at first showing `start`.
 pub fn choose(owner: HWND, start: Option<&Path>) -> Result<Option<PathBuf>> {
@@ -48,13 +53,145 @@ pub fn read_later(window: HWND, message: u32, number: usize, folder: PathBuf) {
     let window = window.0 as isize;
     std::thread::spawn(move || {
         let entries = read(&folder);
-        let read = Box::into_raw(Box::new(Read { number, folder, entries }));
-        unsafe {
-            if PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(read as isize)).is_err() {
-                drop(Box::from_raw(read));
-            }
+        send(window, message, Read { number, folder, entries });
+    });
+}
+
+/// Sends `message` with a `Box<T>` in `lparam`.
+fn send<T>(window: isize, message: u32, content: T) {
+    let content = Box::into_raw(Box::new(content));
+    unsafe {
+        if PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(content as isize)).is_err() {
+            drop(Box::from_raw(content));
+        }
+    }
+}
+
+/// What other programs did in a folder.
+pub struct Changed {
+    /// That of the request.
+    pub number: usize,
+    /// `None` if Windows can't tell, or no longer. Then nothing more comes.
+    pub changes: Option<Changes>,
+}
+
+/// Looks out for changes until it is dropped.
+pub struct Watch(Arc<OwnedHandle>);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        signal(&self.0);
+    }
+}
+
+/// Watches a folder with all that is in it, and sends `message` to the window, with a `Box<Changed>` in `lparam`.
+pub fn watch(window: HWND, message: u32, number: usize, folder: PathBuf) -> Option<Watch> {
+    let (window, stop) = (window.0 as isize, event(true).ok()?);
+    let watch = Watch(stop.clone());
+    std::thread::spawn(move || {
+        let tell = |changes| send(window, message, Changed { number, changes });
+        if follow(&folder, &stop, |changes| tell(Some(changes))).is_err() {
+            tell(None);
         }
     });
+    Some(watch)
+}
+
+/// Programs often change many files at once. They are told together after this time.
+const GATHER: Duration = Duration::from_millis(250);
+
+/// Tells what files and folders were made, deleted or have another name, until `stop` is set or Windows can't tell.
+fn follow(folder: &Path, stop: &OwnedHandle, tell: impl Fn(Changes)) -> Result<()> {
+    if is_removable(folder) {
+        // Windows couldn't let go of a drive that someone wants to take out.
+        return Err(ERROR_NOT_SUPPORTED.into());
+    }
+    let handle = |owned: &OwnedHandle| HANDLE(owned.as_raw_handle());
+    let place = unsafe {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED;
+        let (name, access) = (HSTRING::from(folder), FILE_LIST_DIRECTORY.0);
+        let place = CreateFileW(&name, access, share, None, OPEN_EXISTING, flags, None)?;
+        OwnedHandle::from_raw_handle(place.0)
+    };
+    let ready = event(false)?;
+    // Network drives take no more than 64 KB. In units of 4 bytes, as that is how what Windows writes is aligned.
+    let mut buffer = vec![0u32; 16 * 1024];
+    let mut changes = Changes::default();
+    let mut due: Option<Instant> = None;
+    loop {
+        let mut state = OVERLAPPED { hEvent: handle(&ready), ..Default::default() };
+        let names = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
+        let (room, size) = (buffer.as_mut_ptr().cast(), 4 * buffer.len() as u32);
+        unsafe {
+            ReadDirectoryChangesW(handle(&place), room, size, true, names, None, Some(&mut state), None)?;
+        }
+        loop {
+            if due.is_some_and(|due| due <= Instant::now()) {
+                due = None;
+                tell(std::mem::take(&mut changes));
+            }
+            // A bit longer, as it would wait for 0 ms again and again in the last one.
+            let left = due.map(|due| due.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
+            let events = [handle(stop), handle(&ready)];
+            let event = unsafe { WaitForMultipleObjects(&events, false, left.unwrap_or(INFINITE)) };
+            if event.0 == WAIT_OBJECT_0.0 + 1 {
+                break;
+            }
+            if event != WAIT_TIMEOUT {
+                // Windows still writes into the buffer until this is done.
+                unsafe {
+                    let _ = CancelIoEx(handle(&place), Some(&state));
+                    let _ = GetOverlappedResult(handle(&place), &state, &mut 0, true);
+                }
+                return Ok(());
+            }
+        }
+        let mut len = 0;
+        match unsafe { GetOverlappedResult(handle(&place), &state, &mut len, false) } {
+            Err(error) if error.code() == ERROR_NOTIFY_ENUM_DIR.to_hresult() => len = 0,
+            result => result?,
+        }
+        if len == 0 {
+            // There were more than there is room for.
+            changes.is_all = true;
+        }
+        for name in names_in(&buffer[..(len as usize).div_ceil(4)]) {
+            changes.add(folder, Path::new(&name));
+        }
+        due.get_or_insert_with(|| Instant::now() + GATHER);
+    }
+}
+
+/// The names in what Windows tells about changes: the place of the next one, what happened, the length and the name.
+fn names_in(mut told: &[u32]) -> Vec<OsString> {
+    let mut names = Vec::new();
+    while let [next, _, len, rest @ ..] = told {
+        let units = rest.iter().flat_map(|two| [*two as u16, (two >> 16) as u16]);
+        names.push(OsString::from_wide(&units.take(*len as usize / 2).collect::<Vec<_>>()));
+        told = if *next == 0 { &[] } else { told.get(*next as usize / 4..).unwrap_or_default() };
+    }
+    names
+}
+
+fn is_removable(folder: &Path) -> bool {
+    const DRIVE_REMOVABLE: u32 = 2;
+    let mut drive = [0; MAX_PATH as usize + 1];
+    unsafe {
+        GetVolumePathNameW(&HSTRING::from(folder), &mut drive).is_ok()
+            && GetDriveTypeW(PCWSTR(drive.as_ptr())) == DRIVE_REMOVABLE
+    }
+}
+
+/// Something to wait for. It stays set if `stays`, or else until one waited for it.
+fn event(stays: bool) -> Result<Arc<OwnedHandle>> {
+    unsafe { Ok(Arc::new(OwnedHandle::from_raw_handle(CreateEventW(None, stays, false, None)?.0))) }
+}
+
+fn signal(event: &OwnedHandle) {
+    unsafe {
+        let _ = SetEvent(HANDLE(event.as_raw_handle()));
+    }
 }
 
 /// Folders first, and each in the order of their names.
@@ -108,6 +245,49 @@ mod tests {
         let mut theirs: Vec<_> = names.to_vec();
         theirs.sort_by(|one, other| unsafe { StrCmpLogicalW(&HSTRING::from(*one), &HSTRING::from(*other)) }.cmp(&0));
         assert_eq!(ours, theirs);
+    }
+
+    #[test]
+    fn a_watched_folder_tells_what_is_different() {
+        let dir = std::env::temp_dir().join(format!("stryk-test-{}-watch", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Src")).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let stop = event(true).unwrap();
+        let (folder, ask) = (dir.clone(), stop.clone());
+        let thread = std::thread::spawn(move || follow(&folder, &ask, |changes| tell.send(changes).unwrap()));
+        let mut tree = mdcore::explorer::Tree::new(dir.clone());
+        let entries = read(&dir).unwrap();
+        tree.fill(&dir, entries);
+        tree.open(&dir.join("Src"));
+        let next = || told.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        // It takes a moment until Windows listens.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::write(dir.join("Src").join("new.rs"), "").unwrap();
+        assert_eq!(tree.touched(&next()), [dir.join("Src")]);
+        // Only names count, not what is in the files.
+        std::fs::write(dir.join("Src").join("new.rs"), "text").unwrap();
+        assert!(told.recv_timeout(std::time::Duration::from_millis(600)).is_err());
+        // What happens in quick succession is told together.
+        for number in 0..200 {
+            std::fs::write(dir.join(format!("{number}.txt")), "").unwrap();
+        }
+        std::fs::remove_file(dir.join("Src").join("new.rs")).unwrap();
+        let (mut touched, mut count) = (std::collections::HashSet::new(), 0);
+        while touched.len() < 2 {
+            touched.extend(tree.touched(&next()));
+            count += 1;
+        }
+        assert!(count < 10, "{count} messages");
+        // Asked to stop, it lets go of the folder.
+        signal(&stop);
+        thread.join().unwrap().unwrap();
+        // It ends by itself when the folder is gone.
+        let (folder, ask) = (dir.clone(), event(true).unwrap());
+        let thread = std::thread::spawn(move || follow(&folder, &ask, |_| {}));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(thread.join().unwrap().is_err());
     }
 
     #[test]

@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use mdcore::explorer::{
-    Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, moved, next_with, other_part, parent, position,
-    stem_len, width,
+    Changes, Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, moved, next_with, other_part, parent,
+    position, stem_len, width,
 };
 use mdcore::text::is_text;
 
@@ -47,6 +47,72 @@ fn folders_open_in_place() {
     assert_eq!(tree.rows()[3].path, at("src/main.rs"));
     tree.close(&at("src"));
     assert_eq!(shown(&tree), ["+docs", "+src", "README.md"]);
+}
+
+/// The folders to read again after these names were made, deleted or are no longer used.
+fn touched(tree: &Tree, names: &[&str]) -> Vec<PathBuf> {
+    let mut changes = Changes::default();
+    for name in names {
+        changes.add(&root(), &name.split('/').collect::<PathBuf>());
+    }
+    tree.touched(&changes)
+}
+
+#[test]
+fn a_change_touches_the_folder_it_is_in() {
+    let mut tree = tree();
+    tree.open(&at("src"));
+    assert_eq!(touched(&tree, &["new.txt"]), [root()]);
+    assert_eq!(touched(&tree, &["src/new.rs"]), [at("src")]);
+    assert_eq!(touched(&tree, &["SRC/New.rs"]), [at("src")]);
+    assert_eq!(touched(&tree, &["src/a.rs", "src/b.rs", "c.txt"]), [root(), at("src")]);
+    assert_eq!(touched(&tree, &[]), [PathBuf::new(); 0]);
+    // Nobody sees what is in a closed folder, and it is read when it opens.
+    assert_eq!(touched(&tree, &["docs/new.md", "src/old/deep/new.rs", ".git/index.lock"]), [PathBuf::new(); 0]);
+}
+
+#[test]
+fn another_folder_with_the_same_name_is_read_again() {
+    let mut tree = tree();
+    tree.open(&at("src"));
+    tree.open(&at("src/old"));
+    assert_eq!(touched(&tree, &["src"]), [root(), at("src"), at("src/old")]);
+    assert_eq!(touched(&tree, &["src/old"]), [at("src"), at("src/old")]);
+    // Only the same name, not a longer one.
+    assert_eq!(touched(&tree, &["sr", "src2"]), [root()]);
+}
+
+#[test]
+fn all_folders_are_read_again_if_the_changes_are_not_known() {
+    let mut tree = tree();
+    tree.open(&at("src"));
+    let mut changes = Changes::default();
+    assert!(changes.is_empty());
+    changes.is_all = true;
+    assert!(!changes.is_empty());
+    assert_eq!(tree.touched(&changes), [root(), at("src")]);
+    // Windows can tell the short name of a folder, which the tree doesn't know.
+    assert_eq!(touched(&tree, &["PROGRA~1/new.txt"]), [root(), at("src")]);
+    assert_eq!(touched(&tree, &["~$letter.docx"]), [root()]);
+    assert_eq!(touched(&tree, &["LONGNA~1.TXT"]), [root()]);
+}
+
+#[test]
+fn a_folder_that_comes_back_is_open_and_read_again() {
+    let mut tree = tree();
+    tree.open(&at("src"));
+    tree.open(&at("src/old"));
+    tree.fill(&at("src/old"), vec![file("a.rs")]);
+    tree.fill(&root(), vec![folder("docs"), file("README.md")]);
+    assert_eq!(shown(&tree), ["+docs", "README.md"]);
+    assert!(!tree.was_read(&at("src")) && !tree.was_read(&at("src/old")));
+    tree.fill(&root(), vec![folder("docs"), folder("src"), file("README.md")]);
+    assert_eq!(shown(&tree), ["+docs", "-src", "README.md"]);
+    assert_eq!(tree.unread(), [at("src")]);
+    // A file with this name isn't the folder.
+    tree.fill(&at("src"), vec![folder("old")]);
+    tree.fill(&root(), vec![folder("docs"), file("src")]);
+    assert!(!tree.was_read(&at("src")));
 }
 
 #[test]
