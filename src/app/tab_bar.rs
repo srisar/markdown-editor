@@ -6,8 +6,10 @@ use super::*;
 use crate::canvas::{Canvas, Round, mix};
 use crate::tip::Tip;
 
-/// Sizes at 96 dots per inch.
-pub(super) const HEIGHT: i32 = 33;
+/// Sizes at 96 dots per inch. Below this height, there can be a shelf.
+const HEIGHT: i32 = 33;
+/// The strip that the tab in use stands on.
+const SHELF: i32 = 2;
 /// Above the tabs.
 const TOP: i32 = 4;
 const MARGIN: i32 = 6;
@@ -47,34 +49,66 @@ struct Drag {
 }
 
 /// The colours of the row. Several shades go from top to bottom.
-struct Skin {
-    back: [u32; 2],
+pub(super) struct Skin {
+    pub back: [u32; 2],
     line: u32,
-    /// The tab in use, which joins the text below it.
+    /// The tab in use, which joins the text below it, or the shelf.
     tab: [u32; 2],
-    border: u32,
+    pub border: u32,
     /// How much a button under the mouse differs from the row.
-    hover: (u32, u32),
+    pub hover: (u32, u32),
+    /// Whether a strip in the colour of the tab in use goes below all tabs, and also below the name of the folder.
+    pub has_shelf: bool,
 }
 
-const GROUPS_DARK: Skin =
-    Skin { back: [0x24272B; 2], line: 0x15171A, tab: [0x1C1E21; 2], border: 0x3A3F46, hover: (0xFFFFFF, 18) };
-const GROUPS_LIGHT: Skin =
-    Skin { back: [0xE3E9F1; 2], line: 0xB9C4D2, tab: [0xFFFFFF; 2], border: 0xB9C4D2, hover: (0xFFFFFF, 130) };
-const GLOSSY_DARK: Skin = Skin {
-    back: [0x202327, 0x2B2F34],
-    line: 0x141618,
-    tab: [0x434950, 0x1C1E21],
-    border: 0x14161A,
+const GROUPS_DARK: Skin = Skin {
+    back: [0x24272B; 2],
+    line: 0x15171A,
+    tab: [0x1C1E21; 2],
+    border: 0x3A3F46,
     hover: (0xFFFFFF, 18),
+    has_shelf: false,
+};
+const GROUPS_LIGHT: Skin = Skin {
+    back: [0xE3E9F1; 2],
+    line: 0xB9C4D2,
+    tab: [0xFFFFFF; 2],
+    border: 0xB9C4D2,
+    hover: (0xFFFFFF, 130),
+    has_shelf: false,
+};
+const GLOSSY_DARK: Skin = Skin {
+    back: [0x2D3136, 0x1D2023],
+    line: 0x0E1012,
+    tab: [0x4C525A, 0x363B41],
+    border: 0x101214,
+    hover: (0xFFFFFF, 18),
+    has_shelf: true,
 };
 const GLOSSY_LIGHT: Skin = Skin {
-    back: [0xC9CED6, 0xDDE1E7],
-    line: 0xA9B0BA,
-    tab: [0xF1F3F6, 0xFFFFFF],
+    back: [0xE2E6EB, 0xC3C9D1],
+    line: 0x98A1AC,
+    tab: [0xFFFFFF, 0xEDF0F3],
     border: 0x9DA5B0,
     hover: (0xFFFFFF, 110),
+    has_shelf: true,
 };
+
+impl Skin {
+    pub fn of(look: &menu::Look) -> &'static Skin {
+        match (look.glossy.get(), look.theme().dark) {
+            (true, true) => &GLOSSY_DARK,
+            (true, false) => &GLOSSY_LIGHT,
+            (false, true) => &GROUPS_DARK,
+            (false, false) => &GROUPS_LIGHT,
+        }
+    }
+
+    /// How high the shelf is, with the line below it.
+    fn foot(&self, scale: impl Fn(i32) -> i32) -> i32 {
+        if self.has_shelf { scale(SHELF) + scale(1).max(1) } else { 0 }
+    }
+}
 
 pub(super) struct TabBar {
     pub hwnd: HWND,
@@ -161,7 +195,17 @@ impl App {
     /// there is nothing to show in it.
     pub(super) fn tab_bar_height(&self) -> i32 {
         let has_row = self.tabs.borrow().len() > 1 || self.explorer_width() > 0;
-        if has_row && !self.shows_guide() && !self.is_blank() { self.scale(HEIGHT) } else { 0 }
+        if has_row && !self.shows_guide() && !self.is_blank() { self.tab_row_height() } else { 0 }
+    }
+
+    /// The row of tabs is as high as the part of the explorer beside it, with the name of the folder.
+    pub(super) fn tab_row_height(&self) -> i32 {
+        self.scale(HEIGHT) + Skin::of(&self.menu_look()).foot(|size| self.scale(size))
+    }
+
+    /// Where the tabs are in the height of the row: names and buttons are in the middle of this.
+    pub(super) fn tab_room(&self) -> std::ops::Range<i32> {
+        self.scale(TOP)..self.scale(HEIGHT)
     }
 
     /// Something about the tabs is different. Shows the one in use.
@@ -220,8 +264,8 @@ impl App {
 
     /// The button for closing in a tab.
     fn cross(&self, tab: &std::ops::Range<i32>) -> RECT {
-        let (size, height) = (self.scale(CROSS), self.tab_bar.size().1);
-        let (right, top) = (tab.end - self.scale(6), (height + self.scale(TOP) - size) / 2);
+        let (size, room) = (self.scale(CROSS), self.tab_room());
+        let (right, top) = (tab.end - self.scale(6), (room.start + room.end - size) / 2);
         RECT { left: right - size, top, right, bottom: top + size }
     }
 
@@ -423,19 +467,14 @@ impl App {
         let (width, height) = bar.size();
         let (row, names, active) = (self.tab_row(None), self.tab_names(), self.tab.get());
         let theme = look.theme();
-        let skin = match (look.glossy.get(), theme.dark) {
-            (true, true) => &GLOSSY_DARK,
-            (true, false) => &GLOSSY_LIGHT,
-            (false, true) => &GROUPS_DARK,
-            (false, false) => &GROUPS_LIGHT,
-        };
+        let (skin, scale) = (Skin::of(&look), |size| look.scale(size));
         let pixel = look.scale(1).max(1);
-        let top = look.scale(TOP);
-        let area = |part: &std::ops::Range<i32>| RECT { left: part.start, top, right: part.end, bottom: height };
+        let std::ops::Range { start: top, end: floor } = self.tab_room();
+        let area = |part: &std::ops::Range<i32>| RECT { left: part.start, top, right: part.end, bottom: floor };
 
         let mut canvas = Canvas::new(width, height);
-        canvas.fill(RECT { left: 0, top: 0, right: width, bottom: height }, &skin.back);
-        canvas.fill(RECT { left: 0, top: height - pixel, right: width, bottom: height }, &[skin.line]);
+        let whole = RECT { left: 0, top: 0, right: width, bottom: height };
+        draw_row(&mut canvas, whole, skin, scale);
         let mut places = row.tabs.clone();
         if let Some(drag) = bar.drag.get().filter(|drag| drag.is_moving) {
             let size = places[active].end - places[active].start;
@@ -450,7 +489,7 @@ impl App {
         for (index, place) in places.iter().enumerate().filter(|(index, _)| *index != active) {
             let is_beside = |tab: usize| tab == index || tab == index + 1;
             if !is_beside(active) && !hot_tab.is_some_and(is_beside) && index + 1 < places.len() {
-                let (middle, half) = ((height + look.scale(TOP)) / 2, look.scale(8));
+                let (middle, half) = ((floor + top) / 2, look.scale(8));
                 canvas.fill(
                     RECT { left: place.end - pixel, top: middle - half, right: place.end, bottom: middle + half },
                     &[mix(skin.back[1], theme.faint, 128)],
@@ -458,11 +497,11 @@ impl App {
             }
         }
         if let Some(place) = hot_tab.and_then(|tab| places.get(tab)) {
-            draw_tab(&mut canvas, area(place), skin, false, |size| look.scale(size));
+            draw_tab(&mut canvas, area(place), skin, false, scale);
         }
         let modified: Vec<_> = (0..names.len()).map(|tab| self.is_tab_modified(tab)).collect();
         let dot = |canvas: &mut Canvas, index: usize| {
-            let (size, middle) = (look.scale(7), (height + look.scale(TOP)) / 2);
+            let (size, middle) = (look.scale(7), (floor + top) / 2);
             let left = places[index].start + (look.scale(BEFORE) - size) / 2 + pixel;
             let area = RECT { left, top: middle - size / 2, right: left + size, bottom: middle - size / 2 + size };
             canvas.shape(area, Round::all(size), &[dot_colour(look.accent(), theme)], 256);
@@ -471,7 +510,8 @@ impl App {
             dot(&mut canvas, index);
         }
         let shown = area(&places[active]);
-        draw_tab(&mut canvas, shown, skin, true, |size| look.scale(size));
+        draw_tab(&mut canvas, shown, skin, true, scale);
+        draw_foot(&mut canvas, whole, skin, scale);
         if modified[active] {
             dot(&mut canvas, active);
         }
@@ -484,17 +524,16 @@ impl App {
         let buttons = RECT { left: row.room.end, top: 0, right: width, bottom: height };
         let margin = RECT { left: 0, top: 0, right: row.room.start, bottom: height };
         for area in [buttons, margin] {
-            canvas.fill(area, &skin.back);
-            canvas.fill(RECT { top: height - pixel, ..area }, &[skin.line]);
+            draw_row(&mut canvas, area, skin, scale);
         }
         for (part, place) in [(Part::Add, Some(&row.add)), (Part::List, row.list.as_ref())] {
             if let Some(place) = place.filter(|_| hot == Some(part)) {
                 let side = look.scale(3);
                 let area = RECT {
                     left: place.start + side,
-                    top: look.scale(TOP) + side,
+                    top: top + side,
                     right: place.end - side,
-                    bottom: height - side - pixel,
+                    bottom: floor - side - pixel,
                 };
                 canvas.shape(area, Round::all(look.scale(5)), &[skin.hover.0], skin.hover.1);
             }
@@ -553,17 +592,43 @@ impl App {
     }
 }
 
+/// The row without its tabs, with a line below them.
+pub(super) fn draw_row(canvas: &mut Canvas, area: RECT, skin: &Skin, scale: impl Fn(i32) -> i32 + Copy) {
+    let floor = area.bottom - skin.foot(scale);
+    canvas.fill(area, &skin.back);
+    canvas.fill(RECT { top: floor - scale(1).max(1), bottom: floor, ..area }, &[skin.line]);
+    draw_foot(canvas, area, skin, scale);
+}
+
+/// The shelf, if there is one. It covers the ends of the tabs.
+fn draw_foot(canvas: &mut Canvas, area: RECT, skin: &Skin, scale: impl Fn(i32) -> i32 + Copy) {
+    if skin.has_shelf {
+        canvas.fill(RECT { top: area.bottom - skin.foot(scale), ..area }, &[skin.tab[1]]);
+        canvas.fill(RECT { top: area.bottom - scale(1).max(1), ..area }, &[skin.line]);
+    }
+}
+
 /// Draws the tab in use, or the one under the mouse: a little lower and fainter, and still above the line.
 fn draw_tab(canvas: &mut Canvas, area: RECT, skin: &Skin, is_active: bool, scale: impl Fn(i32) -> i32) {
     let pixel = scale(1).max(1);
     // Its lower edge is out of sight, so that the sides go straight down.
     let whole = RECT { bottom: area.bottom + scale(ROUND) + pixel, ..area };
     let round = Round::all(scale(ROUND));
-    if is_active {
-        return canvas.framed(whole, round, pixel, skin.border, &skin.tab);
+    let top = if is_active { area.top } else { area.top + scale(LOWER) };
+    let [first, last] = [0, 1].map(|end| mix(skin.back[end], skin.tab[end], if is_active { 256 } else { 144 }));
+    // The last shade is where the tab ends, and goes on out of sight.
+    let rows = (area.bottom - top - pixel - 1).max(1);
+    let shade = |row: i32| mix(first, last, (row.min(rows) * 256 / rows) as u32);
+    let shades: Vec<_> = (0..(whole.bottom - top - 2 * pixel).max(1)).map(shade).collect();
+    canvas.framed(RECT { top, ..whole }, round, pixel, skin.border, &shades);
+    if skin.has_shelf {
+        // Light falls on its upper edge.
+        let (left, width) = (area.left + scale(ROUND), area.right - area.left - 2 * scale(ROUND));
+        canvas.tint(left, top + pixel, width, pixel, 0xFFFFFF, 36);
     }
-    let shades = [0, 1].map(|end| mix(skin.back[end], skin.tab[end], 144));
-    canvas.framed(RECT { top: area.top + scale(LOWER), ..whole }, round, pixel, skin.border, &shades);
+    if is_active {
+        return;
+    }
     canvas.fill(RECT { top: area.bottom - pixel, ..area }, &[skin.line]);
 }
 
@@ -604,35 +669,55 @@ mod tests {
         }
     }
 
+    const SKINS: [&Skin; 4] = [&GROUPS_DARK, &GROUPS_LIGHT, &GLOSSY_DARK, &GLOSSY_LIGHT];
+
+    /// A row with one tab, or without any, and where its tabs end.
+    fn row(skin: &Skin, tab: Option<bool>) -> (Canvas, i32) {
+        let (scale, floor) = (|size| size, HEIGHT);
+        let whole = RECT { left: 0, top: 0, right: 140, bottom: floor + skin.foot(scale) };
+        let mut canvas = Canvas::new(whole.right, whole.bottom);
+        draw_row(&mut canvas, whole, skin, scale);
+        if let Some(is_active) = tab {
+            draw_tab(&mut canvas, RECT { left: 10, top: TOP, right: 130, bottom: floor }, skin, is_active, scale);
+            draw_foot(&mut canvas, whole, skin, scale);
+        }
+        (canvas, floor)
+    }
+
     #[test]
     fn a_tab_under_the_mouse_has_the_shape_of_the_one_in_use() {
-        for skin in [&GROUPS_DARK, &GROUPS_LIGHT, &GLOSSY_DARK, &GLOSSY_LIGHT] {
-            let (width, height) = (140, HEIGHT);
-            let row = |tab: Option<bool>| {
-                let mut canvas = Canvas::new(width, height);
-                canvas.fill(RECT { left: 0, top: 0, right: width, bottom: height }, &skin.back);
-                canvas.fill(RECT { left: 0, top: height - 1, right: width, bottom: height }, &[skin.line]);
-                if let Some(is_active) = tab {
-                    let area = RECT { left: 10, top: TOP, right: 130, bottom: height };
-                    draw_tab(&mut canvas, area, skin, is_active, |size| size);
-                }
-                canvas
-            };
-            let (none, hot, active) = (row(None), row(Some(false)), row(Some(true)));
+        for skin in SKINS {
+            let [(none, floor), (hot, _), (active, _)] = [None, Some(false), Some(true)].map(|tab| row(skin, tab));
             for (tab, top) in [(&hot, TOP + LOWER), (&active, TOP)] {
                 // Round at the top, and straight sides all the way down.
                 for x in [10, 129] {
                     assert_eq!(tab.at(x, top), none.at(x, top));
-                    assert_eq!(tab.at(x, height - 2), skin.border);
+                    assert_eq!(tab.at(x, floor - 2), skin.border);
                 }
                 assert_eq!(tab.at(70, top), skin.border);
                 assert_eq!(tab.at(70, top - 1), none.at(70, top - 1));
             }
-            // Only the one in use joins the text.
-            assert_eq!(hot.at(70, height - 1), skin.line);
-            assert_ne!(active.at(70, height - 1), skin.line);
-            assert_ne!(hot.at(70, height - 2), none.at(70, height - 2));
-            assert_ne!(hot.at(70, height - 2), active.at(70, height - 2));
+            // Only the one in use has no line below it.
+            assert_eq!(hot.at(70, floor - 1), skin.line);
+            assert_eq!(active.at(70, floor - 1), skin.tab[1]);
+            assert_ne!(hot.at(70, floor - 2), none.at(70, floor - 2));
+            assert_ne!(hot.at(70, floor - 2), active.at(70, floor - 2));
         }
+    }
+
+    #[test]
+    fn the_glossy_tab_in_use_stands_on_a_shelf() {
+        for skin in [&GLOSSY_DARK, &GLOSSY_LIGHT] {
+            for tab in [None, Some(false), Some(true)] {
+                let (canvas, floor) = row(skin, tab);
+                // It has the colour of the tab, from one end of the row to the other, and a line below.
+                for x in [0, 10, 70, 129, 139] {
+                    assert_eq!([canvas.at(x, floor), canvas.at(x, floor + SHELF - 1)], [skin.tab[1]; 2]);
+                    assert_eq!(canvas.at(x, floor + SHELF), skin.line);
+                }
+                assert_eq!(canvas.at(0, floor - 1), skin.line);
+            }
+        }
+        assert_eq!([&GROUPS_DARK, &GROUPS_LIGHT].map(|skin| skin.foot(|size| size)), [0; 2]);
     }
 }
