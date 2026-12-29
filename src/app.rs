@@ -500,6 +500,29 @@ impl App {
 
     /// Positions the tabs, the editor and the preview.
     fn arrange(&self) {
+        self.arrange_text();
+        self.arrange_find();
+        self.redraw();
+    }
+
+    /// The same while the mouse drags an edge between them. Windows only paints when no message from the mouse is
+    /// waiting, so without this, nothing could be seen until it rests.
+    fn arrange_for_drag(&self) {
+        self.arrange_text();
+        let client = self.client();
+        let top = self.top() - self.tab_bar_height();
+        let below = RECT { top, bottom: client.bottom - self.scale(STATUS), ..client };
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), Some(&below), false);
+            // In this order nothing is painted twice. The last one is for all that is left, such as the scroll bars.
+            for window in [self.hwnd, self.sci.hwnd, self.map.hwnd] {
+                let _ = RedrawWindow(Some(window), None, None, RDW_UPDATENOW | RDW_NOCHILDREN);
+            }
+            let _ = RedrawWindow(Some(self.hwnd), None, None, RDW_UPDATENOW | RDW_ALLCHILDREN);
+        }
+    }
+
+    fn arrange_text(&self) {
         let client = self.client();
         let (top, tabs) = (self.top(), self.tab_bar_height());
         let (area, before) = (self.text_area(), self.tab_bar.size().0);
@@ -565,8 +588,6 @@ impl App {
         let preview = preview.filter(|_| self.viewer_ready.get());
         place(self.viewer.hwnd, preview.map(|(x, width)| (x, (width - bar).max(0))), 0, 0);
         place_bar(&self.viewer.bar, preview.map(|(x, width)| (x + width - bar, bar)), 0);
-        self.arrange_find();
-        self.redraw();
     }
 
     /// Positions the fields of the bar for Find and Replace.
@@ -897,7 +918,10 @@ impl App {
             if let Some(above) = self.above_map() {
                 fill(above, self.map_background());
             }
-            self.toolbar.draw(dc, client.right, &look);
+            // It takes the longest, and dragging an edge doesn't change it.
+            if paint.rcPaint.top < bar - self.tab_bar_height() {
+                self.toolbar.draw(dc, client.right, &look);
+            }
             if let Some(places) = self.toolbar.find_places(client.right, &look) {
                 self.find.draw(dc, &places, &look);
             }
@@ -2538,7 +2562,7 @@ impl App {
                     let area = self.text_area();
                     let width = (area.end - area.start).max(1);
                     self.settings.borrow_mut().split = ((x - area.start) as f32 / width as f32).clamp(0.1, 0.9);
-                    self.arrange();
+                    self.arrange_for_drag();
                 } else {
                     self.set_hot(self.toolbar.button_at(x, y));
                     self.set_status_hot(self.status_at(x, y));

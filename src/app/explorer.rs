@@ -418,7 +418,7 @@ impl App {
         let wanted = (width.clamp(least, most.max(least)) * 96 + dots / 2) / dots;
         if self.settings.borrow().explorer_width != wanted {
             self.settings.borrow_mut().explorer_width = wanted;
-            self.arrange();
+            self.arrange_for_drag();
         }
     }
 
@@ -794,6 +794,18 @@ impl App {
                 }
                 return Some(LRESULT(units.len() as isize));
             }
+            // Windows would wipe the whole list in each new size. The rows are drawn over what was there.
+            WM_ERASEBKGND => unsafe {
+                let mut below = RECT::default();
+                let _ = GetClientRect(panel.list, &mut below);
+                let Scroll { lines, first, .. } = panel.scroll();
+                let height = panel.ask(LB_GETITEMHEIGHT, 0, 0).max(1) as usize;
+                below.top = ((lines - first.min(lines)) * height).min(below.bottom as usize) as i32;
+                let brush = GetStockObject(DC_BRUSH);
+                SetDCBrushColor(HDC(wparam.0 as _), COLORREF(bgr(back(&self.menu_look())) as u32));
+                FillRect(HDC(wparam.0 as _), &below, HBRUSH(brush.0));
+                return Some(LRESULT(1));
+            },
             WM_SETFOCUS | WM_KILLFOCUS => {
                 if let Some(row) = panel.selected() {
                     panel.redraw_row(row);
