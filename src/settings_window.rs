@@ -299,7 +299,7 @@ pub fn show(
     let choices = defaults.map(|default| {
         let with = |first: String| std::iter::once(first).chain(families.iter().cloned()).collect();
         List {
-            title: "fonts",
+            title: "fonts".into(),
             names: with(format!("Default ({default})")),
             fonts: with(default.to_string()),
             sample: "",
@@ -512,7 +512,7 @@ impl SettingsWindow<'_> {
         let mut fonts = names.clone();
         fonts[0].clear();
         let choices = List {
-            title: "fonts",
+            title: "fonts".into(),
             names,
             fonts,
             sample: script.sample,

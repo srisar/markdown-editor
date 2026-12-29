@@ -463,7 +463,7 @@ impl App {
             let (size, middle) = (look.scale(7), (height + look.scale(TOP)) / 2);
             let left = places[index].start + (look.scale(BEFORE) - size) / 2 + pixel;
             let area = RECT { left, top: middle - size / 2, right: left + size, bottom: middle - size / 2 + size };
-            canvas.shape(area, Round::all(size), &[look.accent()], 256);
+            canvas.shape(area, Round::all(size), &[dot_colour(look.accent(), theme)], 256);
         };
         for index in (0..names.len()).filter(|index| *index != active && modified[*index]) {
             dot(&mut canvas, index);
@@ -576,9 +576,31 @@ fn show_in_folder(path: &Path) -> Result<()> {
     }
 }
 
+/// The dot of a tab that isn't saved.
+fn dot_colour(accent: u32, theme: &Theme) -> u32 {
+    mix(accent, theme.text, 72)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mdcore::settings::Accent;
+
+    use crate::canvas::contrast;
+    use crate::gloss::Gloss;
+    use crate::theme::{DARK, LIGHT};
+
+    #[test]
+    fn the_dot_of_a_changed_tab_can_be_seen() {
+        for (theme, groups, glossy) in [(&DARK, &GROUPS_DARK, &GLOSSY_DARK), (&LIGHT, &GROUPS_LIGHT, &GLOSSY_LIGHT)] {
+            for (_, accent) in Accent::ALL {
+                for (skin, gloss) in [(groups, Gloss::soft(theme, accent)), (glossy, Gloss::new(theme, accent))] {
+                    let (dot, back) = (dot_colour(gloss.accent, theme), mix(skin.back[0], skin.back[1], 128));
+                    assert!(contrast(dot, back) >= 3.0, "{accent:?} {} {dot:x} {back:x}", contrast(dot, back));
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_tab_under_the_mouse_has_the_shape_of_the_one_in_use() {

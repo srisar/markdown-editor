@@ -15,13 +15,13 @@ in it depends on the file:
 | File | Groups |
 |---|---|
 | Markdown | Style, Text, Lists, Blocks, Insert, as before |
-| Code | Language · Lines: comment, duplicate, move up, move down · Blocks: fold all, unfold all, matching bracket · Go to: line · Show |
-| Plain text | Type · Lines: sort, remove duplicates, remove empty lines, remove spaces at the ends, move up, move down · Text: UPPER CASE, lower case, date and time · Go to: line · Show |
+| Code | Lines: comment, duplicate, move up, move down · Blocks: fold all, unfold all, matching bracket · Go to: line · Show |
+| Plain text | Lines: sort, remove duplicates, remove empty lines, remove spaces at the ends, move up, move down · Text: UPPER CASE, lower case, date and time · Go to: line · Show |
 
 - **Show** has switches for wrapping long lines, line numbers, spaces and line ends, and the minimap. They are lit
   while they are on.
-- The first button has the name of the language, or "Plain text". It opens the same list as the status bar, below the
-  button.
+- The language isn't here: its name in the status bar and **View > Language** open the list. A first version also had
+  it in the row, which was too much.
 - What does nothing is grey, such as Comment in a language without comments, or folding in one that doesn't fold.
 - An arrow at the right end of the first row hides or shows the second one. **View > Row with tools** and
   **Settings > Toolbar** do the same.
@@ -46,5 +46,4 @@ Choosing which buttons there are, and new tools: everything here already is in a
   between `text_buttons` (markdown), `code_buttons` and `plain_buttons`. The buttons at the right end can be several
   groups now: the views, only for markdown, and the arrow.
 - `src/app.rs`: fills in the state for every kind of file, and again after one of the switches has changed.
-- `src/app/plain_text.rs`: the list of languages opens where it was asked for.
 - `src/commands.rs`: `TOOLBAR` and the button for more aren't only about markdown any more.

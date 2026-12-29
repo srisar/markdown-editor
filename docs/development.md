@@ -59,8 +59,8 @@ administrator rights. Its script is `installer/stryk.iss`.
 - `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus. `src/menu_bar.rs`: going
   from one open menu to the next.
   `src/clipboard.rs`: copying and pasting.
-- `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glossy menus, lists
-  and buttons. `src/find_bar.rs`: the bar for Find and Replace; `src/app/finding.rs` has what it does.
+- `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glass of
+  what is chosen, and the look of menus, lists and buttons. `src/find_bar.rs`: the bar for Find and Replace; `src/app/finding.rs` has what it does.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
 - Tabs: `src/app/tabs.rs` keeps the documents that aren't in use, and `src/app/tab_bar.rs` has the row, with the rules for
   both in `core/src/tabs.rs`. `src/unsaved.rs` asks about several unsaved files. `src/instance.rs` hands files over to a
@@ -78,7 +78,8 @@ administrator rights. Its script is `installer/stryk.iss`.
   sends them to the printer.
 - `src/about.rs`: the window about the program. `src/updates.rs` and `core/src/update.rs`: looking for a newer version.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
-  `src/settings_window.rs`. `src/picker.rs`: the searchable list of fonts and languages.
+  `src/settings_window.rs`. `src/picker.rs`: lists that open, with or without a search.
+  `src/scroll_bar.rs`: the thin scroll bars of the editor, the preview and tables.
 - `src/viewer.rs`: the preview. `src/sci.rs`: the connection to Scintilla.
 - Typing in the preview: `core/src/typing.rs` has the rules within a text, `core/src/flow.rs` those between paragraphs,
   `core/src/cells.rs` and `core/src/table.rs` those of tables, and `core/src/listing.rs` those of code.

@@ -65,6 +65,20 @@ pub fn mix(under: u32, over: u32, amount: u32) -> u32 {
     part(16) | part(8) | part(0)
 }
 
+/// How much two colours stand out from each other, as the rules for accessible pages count it.
+#[cfg(test)]
+pub fn contrast(one: u32, two: u32) -> f32 {
+    let light = |colour: u32| {
+        let part = |shift: u32| {
+            let part = (colour >> shift & 0xFF) as f32 / 255.0;
+            if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) + 0.05
+    };
+    let (one, two) = (light(one), light(two));
+    one.max(two) / one.min(two)
+}
+
 /// The colour in row `row` of `rows`, from the first shade at the top to the last at the bottom.
 fn shade(shades: &[u32], row: i32, rows: i32) -> u32 {
     let steps = shades.len() as i32 - 1;

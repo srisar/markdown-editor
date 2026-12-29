@@ -9,7 +9,9 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices, PROPID_ACC_NAME};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -37,6 +39,9 @@ const AROUND: i32 = 7;
 const LEAST: i32 = 24;
 const SAMPLE: f32 = 16.0;
 
+/// `MK_LBUTTON`
+const LEFT_IS_DOWN: usize = 1;
+
 const EDIT: i32 = 1;
 const LIST: i32 = 2;
 
@@ -45,7 +50,7 @@ const TYPED: usize = usize::MAX;
 
 /// What can be chosen.
 pub struct List {
-    pub title: &'static str,
+    pub title: String,
     /// What each choice is called.
     pub names: Vec<String>,
     /// The font to show each name in, for a list of fonts.
@@ -72,6 +77,8 @@ struct Picker<'a> {
     look: &'a Look,
     names: &'a List,
     chosen: Option<usize>,
+    /// How many names can be seen at once.
+    rows: i32,
     background: HBRUSH,
     /// Behind the names.
     surface: HBRUSH,
@@ -85,8 +92,11 @@ struct Picker<'a> {
     is_hot: Cell<bool>,
     /// How far the wheel has turned that wasn't enough for a row yet.
     wheel: Cell<i32>,
-    /// Whether the button went down on the list. The window can open while it is still down from a double-click.
+    /// Whether letting go of the button chooses a name: it went down on the list, or came there from the field.
+    /// The window can also open under the mouse while the button is still down from a double-click.
     pressed: Cell<bool>,
+    /// Where the mouse came to the list with the button down.
+    came: Cell<Option<(i32, i32)>>,
     done: Cell<bool>,
     picked: RefCell<Option<Picked>>,
 }
@@ -125,9 +135,9 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
         RegisterClassExW(&class);
         let drawing = Drawing::new(look)?;
         let owner = GetAncestor(owner, GA_ROOT);
-        let area = place(field, look, names);
+        let (area, rows) = place(field, look, names);
         let window = CreateWindowExW(
-            WS_EX_TOOLWINDOW, w!("StrykPicker"), &HSTRING::from(names.title), WS_POPUP | WS_CLIPCHILDREN,
+            WS_EX_TOOLWINDOW, w!("StrykPicker"), &HSTRING::from(names.title.as_str()), WS_POPUP | WS_CLIPCHILDREN,
             area.left, area.top, area.right - area.left, area.bottom - area.top,
             Some(owner), None, Some(instance), None,
         )?;
@@ -160,6 +170,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             look,
             names,
             chosen,
+            rows,
             background: CreateSolidBrush(COLORREF(bgr(look.theme().editor) as u32)),
             surface: CreateSolidBrush(COLORREF(bgr(surface(look)) as u32)),
             drawing,
@@ -169,6 +180,7 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             is_hot: Cell::new(false),
             wheel: Cell::new(0),
             pressed: Cell::new(false),
+            came: Cell::new(None),
             done: Cell::new(false),
             picked: RefCell::new(None),
         };
@@ -203,8 +215,8 @@ fn surface(look: &Look) -> u32 {
     if look.glossy.get() { look.gloss().flat() } else { look.theme().editor }
 }
 
-/// Under the field, or above it where there is no room below.
-unsafe fn place(around: RECT, look: &Look, names: &List) -> RECT {
+/// Under the field, or above it where there is no room below. And how many names can be seen at once.
+unsafe fn place(around: RECT, look: &Look, names: &List) -> (RECT, i32) {
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         let _ = GetMonitorInfoW(MonitorFromRect(&around, MONITOR_DEFAULTTONEAREST), &mut monitor);
@@ -214,12 +226,27 @@ unsafe fn place(around: RECT, look: &Look, names: &List) -> RECT {
     let width = if names.can_search { look.scale(WIDTH).max(field) } else { field };
     // What is searched stays as high, however many names match.
     let rows = if names.can_search { ROWS } else { ROWS.min(names.names.len() as i32) };
-    let height = header(look, names) + rows * look.scale(ROW) + 2 * edge(look) + 1;
-    let below = around.bottom + gap;
-    let above = around.top - gap - height;
-    let top = if below + height > screen.bottom && above >= screen.top { above } else { below };
+    let (rest, row) = (header(look, names) + 2 * edge(look) + 1, look.scale(ROW));
+    let (top, rows) = fit((around.top - gap, around.bottom + gap), (screen.top, screen.bottom), rest, row, rows);
     let left = around.left.min(screen.right - width).max(screen.left);
-    RECT { left, top, right: left + width, bottom: top + height }
+    (RECT { left, top, right: left + width, bottom: top + rest + rows * row }, rows)
+}
+
+/// The top of a list between the ends of the `screen`, and how many rows it has room for. It goes below the field if
+/// all of it fits there, or else above, or else where there is more room. `rest` is its height without the rows.
+fn fit((above, below): (i32, i32), screen: (i32, i32), rest: i32, row: i32, rows: i32) -> (i32, i32) {
+    let height = rest + rows * row;
+    if below + height <= screen.1 {
+        return (below, rows);
+    }
+    if above - height >= screen.0 {
+        return (above - height, rows);
+    }
+    let room = (above - screen.0).max(screen.1 - below);
+    let rows = ((room - rest) / row).clamp(1, rows.max(1));
+    let height = rest + rows * row;
+    let top = if screen.1 - below >= above - screen.0 { below } else { above - height };
+    (top.min(screen.1 - height).max(screen.0), rows)
 }
 
 impl Picker<'_> {
@@ -235,6 +262,8 @@ impl Picker<'_> {
             self.fill();
             let _ = ShowWindow(self.window, SW_SHOW);
             if self.names.can_search {
+                // Not needed to use the list, so it opens without this too.
+                let _ = self.name_search();
                 let _ = SetFocus(Some(self.edit));
             } else {
                 let _ = ShowWindow(self.edit, SW_HIDE);
@@ -250,7 +279,7 @@ impl Picker<'_> {
                 }
                 // A click on the field closes the list. It must not open it again as well.
                 let on_field = PtInRect(&field, message.pt).as_bool();
-                if self.done.get() && on_field && message.message == WM_LBUTTONDOWN {
+                if self.done.get() && on_field && matches!(message.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
                     break;
                 }
                 let _ = TranslateMessage(&message);
@@ -267,6 +296,15 @@ impl Picker<'_> {
 
     fn cue(&self) -> String {
         if self.names.can_type { "Search, or type another name".into() } else { format!("Search {}", self.names.title) }
+    }
+
+    /// Tells screen readers what the search box is for.
+    unsafe fn name_search(&self) -> Result<()> {
+        unsafe {
+            let names: IAccPropServices = CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER)?;
+            let itself = CHILDID_SELF;
+            names.SetHwndPropStr(self.edit, OBJID_CLIENT.0 as u32, itself, PROPID_ACC_NAME, &HSTRING::from(self.cue()))
+        }
     }
 
     /// Writes what the empty search box is for. Windows would do it in a grey that is hard to read on a dark
@@ -330,7 +368,7 @@ impl Picker<'_> {
         }
         self.make_room();
         self.ask(self.list, LB_SETCURSEL, current, 0);
-        self.ask(self.list, LB_SETTOPINDEX, current.saturating_sub(ROWS as usize / 2), 0);
+        self.ask(self.list, LB_SETTOPINDEX, current.saturating_sub(self.rows as usize / 2), 0);
         self.ask(self.list, WM_SETREDRAW, 1, 0);
         unsafe {
             // An empty list makes room for a message.
@@ -345,7 +383,7 @@ impl Picker<'_> {
 
     fn scroll(&self) -> Scroll {
         let first = self.ask(self.list, LB_GETTOPINDEX, 0, 0).max(0) as usize;
-        Scroll { lines: self.shown.borrow().len(), first, page: ROWS as usize, rows: 0 }
+        Scroll { lines: self.shown.borrow().len(), first, page: self.rows as usize, rows: 0 }
     }
 
     fn client(&self) -> RECT {
@@ -396,7 +434,7 @@ impl Picker<'_> {
                 SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut rows).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             );
         }
-        let rows = rows.min(ROWS as u32) as i32;
+        let rows = rows.min(self.rows as u32) as i32;
         let turned = self.wheel.get() + (wparam.0 >> 16) as i16 as i32 * rows;
         let step = WHEEL_DELTA as i32;
         self.wheel.set(turned % step);
@@ -473,8 +511,8 @@ impl Picker<'_> {
         match key {
             VK_DOWN => self.move_by(1),
             VK_UP => self.move_by(-1),
-            VK_NEXT => self.move_by(ROWS as isize - 1),
-            VK_PRIOR => self.move_by(1 - ROWS as isize),
+            VK_NEXT => self.move_by((self.rows as isize - 1).max(1)),
+            VK_PRIOR => self.move_by((1 - self.rows as isize).min(-1)),
             // F4 also opens the lists of a dialog.
             VK_RETURN | VK_F4 => self.pick_current(),
             VK_ESCAPE | VK_TAB => self.close(None),
@@ -847,6 +885,17 @@ extern "system" fn list_procedure(
                 result
             }
             WM_MOUSEMOVE => {
+                let at = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+                if wparam.0 & LEFT_IS_DOWN == 0 {
+                    picker.came.set(None);
+                } else if let Some(from) = picker.came.get() {
+                    let far = picker.look.scale(4);
+                    if (at.0 - from.0).abs() > far || (at.1 - from.1).abs() > far {
+                        picker.pressed.set(true);
+                    }
+                } else {
+                    picker.came.set(Some(at));
+                }
                 if picker.mouse.replace(lparam) != lparam
                     && let Some(row) = under_mouse()
                     && picker.ask(list, LB_GETCURSEL, 0, 0) != row as isize
@@ -874,5 +923,31 @@ extern "system" fn list_procedure(
             }
             _ => DefSubclassProc(list, message, wparam, lparam),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_never_leaves_the_screen() {
+        // A field from 531 to 576, with a gap around it, and rows of 48.
+        let fit = |field: (i32, i32), rows| fit((field.0 - 4, field.1 + 4), (0, 1008), 79, 48, rows);
+        assert_eq!(fit((100, 145), 11), (149, 11));
+        assert_eq!(fit((900, 945), 11), (900 - 4 - 79 - 11 * 48, 11));
+        // Neither side has room for all of it.
+        assert_eq!(fit((531, 576), 11), (527 - 79 - 9 * 48, 9));
+        assert_eq!(fit((431, 476), 11), (480, 9));
+        for top in 0..1000 {
+            let (at, rows) = fit((top, top + 45), 11);
+            assert!(rows >= 1 && at >= 0 && at + 79 + rows * 48 <= 1008, "{top}: {at}, {rows}");
+        }
+    }
+
+    #[test]
+    fn a_list_on_a_tiny_screen_has_a_name() {
+        let (top, rows) = fit((36, 90), (0, 120), 79, 48, 11);
+        assert_eq!((top, rows), (0, 1));
     }
 }

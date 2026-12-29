@@ -83,8 +83,8 @@ impl App {
         }
     }
 
-    /// Shows the list of what the document can be, at the button in the toolbar or in the status bar.
-    pub(super) fn choose_kind(&self) {
+    /// Shows the list of what the document can be, at its name in the status bar.
+    fn choose_kind(&self) {
         let mut names = vec!["Markdown".to_string(), "Plain text".to_string()];
         let mut words = vec!["Markdown md".to_string(), "Plain text txt".to_string()];
         let mut kinds = vec![Kind::Markdown, Kind::Plain];
@@ -96,7 +96,7 @@ impl App {
         let chosen = kinds.iter().position(|kind| *kind == self.kind());
         let Some(area) = self.status_place(cmd::MODE_MENU) else { return };
         let fonts = Vec::new();
-        let list = List { title: "languages", names, fonts, sample: "", words, can_type: false, can_search: true };
+        let list = List { title: "languages".into(), names, fonts, sample: "", words, can_type: false, can_search: true };
         self.set_status_hot(Some(cmd::MODE_MENU));
         let picked = picker::pick(self.hwnd, area, &self.menu_look(), &list, chosen);
         self.set_status_hot(None);

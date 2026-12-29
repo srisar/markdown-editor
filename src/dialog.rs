@@ -367,7 +367,7 @@ impl Dialog {
             let count = SendMessageW(list, CB_GETCOUNT, None, None).0.max(0) as usize;
             let title = self.searched.borrow().iter().find(|searched| searched.0 == id).map(|searched| searched.1);
             let choices = List {
-                title: title.unwrap_or("choices"),
+                title: title.map_or_else(|| label_of(list), str::to_string),
                 names: (0..count).map(|index| choice_text(list, index)).collect(),
                 fonts: Vec::new(),
                 sample: "",
@@ -820,6 +820,16 @@ extern "system" fn table_procedure(
 
 /// Draws lists ourselves, because Windows only lets a program draw what is inside the frame, and opens them in our
 /// own drop-down.
+/// The text of the label before a control.
+fn label_of(control: HWND) -> String {
+    unsafe {
+        let label = GetWindow(control, GW_HWNDPREV).unwrap_or_default();
+        let mut units = [0u16; 64];
+        let len = GetWindowTextW(label, &mut units) as usize;
+        String::from_utf16_lossy(&units[..len])
+    }
+}
+
 extern "system" fn list_procedure(
     list: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
 ) -> LRESULT {
