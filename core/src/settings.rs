@@ -106,6 +106,20 @@ impl MapBackground {
         [("soft", MapBackground::Soft), ("darker", MapBackground::Darker), ("same", MapBackground::Same)];
 }
 
+/// How the places with what was searched for stand out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoundStyle {
+    Outline,
+    Solid,
+    Underline,
+}
+
+impl FoundStyle {
+    /// With their names in the settings file.
+    pub const ALL: [(&str, FoundStyle); 3] =
+        [("outline", FoundStyle::Outline), ("solid", FoundStyle::Solid), ("underline", FoundStyle::Underline)];
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Font {
     /// Empty for the program's own choice.
@@ -136,6 +150,7 @@ pub struct Settings {
     pub minimap_side: Side,
     pub minimap_colour: MapColour,
     pub minimap_background: MapBackground,
+    pub found_style: FoundStyle,
     /// Whether the toolbar has its second row.
     pub toolbar: bool,
     pub toolbar_style: ToolbarStyle,
@@ -223,6 +238,7 @@ impl Default for Settings {
             minimap_side: Side::Right,
             minimap_colour: MapColour::Text,
             minimap_background: MapBackground::Soft,
+            found_style: FoundStyle::Outline,
             toolbar: true,
             toolbar_style: ToolbarStyle::Glossy,
             glossy_accent: Accent::Blue,
@@ -311,6 +327,7 @@ impl Settings {
                 ("minimap_side", "right") => s.minimap_side = Side::Right,
                 ("minimap_colour", name) => read_name(name, &MapColour::ALL, &mut s.minimap_colour),
                 ("minimap_background", name) => read_name(name, &MapBackground::ALL, &mut s.minimap_background),
+                ("found_style", name) => read_name(name, &FoundStyle::ALL, &mut s.found_style),
                 ("coloured_icons", _) => read_bool(value, &mut s.coloured_icons),
                 ("maximized", _) => read_bool(value, &mut s.maximized),
                 ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
@@ -457,11 +474,12 @@ impl Settings {
             out += &format!("{key}_accent={}\n", name_of(accent, &Accent::ALL));
         }
         out += &format!(
-            "minimap_width={}\nminimap_side={}\nminimap_colour={}\nminimap_background={}\n",
+            "minimap_width={}\nminimap_side={}\nminimap_colour={}\nminimap_background={}\nfound_style={}\n",
             self.minimap_width,
             side_name(self.minimap_side),
             name_of(self.minimap_colour, &MapColour::ALL),
             name_of(self.minimap_background, &MapBackground::ALL),
+            name_of(self.found_style, &FoundStyle::ALL),
         );
         let side = side_name(self.explorer_side);
         out += &format!("explorer_width={}\nexplorer_side={side}\n", self.explorer_width);

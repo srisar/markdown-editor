@@ -66,11 +66,12 @@ impl App {
             self.sci.mark(range.clone());
         }
         bar.matches.replace(matches);
+        self.place_marks();
         self.show_current();
         self.show_count();
     }
 
-    /// Takes the mark from the match that is selected, so that it looks different from the others.
+    /// Gives the match that is selected another mark than the others.
     pub(super) fn show_current(&self) {
         let bar = &self.find;
         if !bar.is_open() || bar.stale.get() {
@@ -85,12 +86,14 @@ impl App {
             return;
         }
         if let Some(before) = before {
+            self.sci.unmark(matches[before].clone());
             self.sci.mark(matches[before].clone());
         }
         if let Some(current) = current {
-            self.sci.unmark(matches[current].clone());
+            self.sci.mark_current(matches[current].clone());
         }
         drop(matches);
+        self.show_marks();
         self.show_count();
     }
 
@@ -122,6 +125,16 @@ impl App {
             self.go_to_selection();
         }
         self.show_current();
+    }
+
+    /// Goes to the match whose mark beside the text was clicked.
+    pub(super) fn go_to_match(&self, index: usize) {
+        if self.find.stale.get() {
+            self.look_up();
+        }
+        let Some(found) = self.find.matches.borrow().get(index).cloned() else { return };
+        self.select_found(found.clone());
+        self.scroll_around(found.start);
     }
 
     /// What to look for is different: goes to the nearest match from where the selection starts.

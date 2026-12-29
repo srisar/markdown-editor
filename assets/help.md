@@ -180,6 +180,10 @@ The bar above a code block changes its language and copies the code.
 | Replace all | Ctrl+Alt+Enter |
 | Close the bar | Esc |
 
+All matches are marked in the text, and the one you are at is orange. **File > Settings > Editor** has other ways to
+mark them. Small marks in the scroll bar show where they are in the whole file. The minimap has them too, for the part
+that it shows. Click a mark to go there.
+
 ## The row with tools
 
 The second row of the toolbar has the tools for the file you are in: formatting for markdown, sorting and tidying lines

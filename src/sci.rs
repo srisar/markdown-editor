@@ -4,9 +4,11 @@ use std::ffi::{CStr, CString};
 use std::ops::Range;
 
 use mdcore::languages::Kind;
+use mdcore::settings::FoundStyle;
 use mdcore::style::{State, Tok, style_line};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::NMHDR;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
@@ -47,6 +49,12 @@ pub struct Notification {
 
 /// One of several documents that Scintilla can show. It must go back to `Sci::release`.
 pub struct Text(isize);
+
+/// The indicators for what was found, and for the one that is selected. Two are between them, see `code_colours`.
+const FOUND: usize = INDICATOR_CONTAINER as usize;
+const FOUND_MORE: usize = FOUND + 3;
+const CURRENT: usize = FOUND + 4;
+const CURRENT_TEXT: usize = FOUND + 5;
 
 pub struct Sci {
     pub hwnd: HWND,
@@ -110,17 +118,41 @@ impl Sci {
         self.send(SCI_SETWHITESPACESIZE, 2, 0);
         self.configure_code();
         self.configure_text();
-        // The marks on what was found.
-        let mark = INDICATOR_CONTAINER as usize;
-        self.send(SCI_INDICSETSTYLE, mark, INDIC_STRAIGHTBOX as isize);
-        self.send(SCI_INDICSETUNDER, mark, 1);
-        self.send(SCI_INDICSETALPHA, mark, 255);
-        self.send(SCI_INDICSETOUTLINEALPHA, mark, 255);
+    }
+
+    /// How the marks on what was found look.
+    pub fn set_found_look(&self, theme: &Theme, style: FoundStyle) {
+        let dots = unsafe { GetDpiForWindow(self.hwnd) } as isize;
+        let set = |mark: usize, style: u32, colour: u32, fill: isize, line: isize| {
+            self.send(SCI_INDICSETSTYLE, mark, style as isize);
+            self.send(SCI_INDICSETUNDER, mark, 1);
+            self.send(SCI_INDICSETFORE, mark, bgr(colour));
+            self.send(SCI_INDICSETALPHA, mark, fill);
+            self.send(SCI_INDICSETOUTLINEALPHA, mark, line);
+            // In hundredths of a pixel, but only whole ones are sharp.
+            self.send(SCI_INDICSETSTROKEWIDTH, mark, ((dots + 48) / 96).max(1) * 100);
+        };
+        let [line, back] = theme.found;
+        match style {
+            FoundStyle::Outline => {
+                set(FOUND, INDIC_STRAIGHTBOX, line, 45, 255);
+                set(FOUND_MORE, INDIC_HIDDEN, line, 0, 0);
+            }
+            FoundStyle::Solid => {
+                set(FOUND, INDIC_STRAIGHTBOX, back, 255, 255);
+                set(FOUND_MORE, INDIC_TEXTFORE, theme.on_found, 0, 0);
+            }
+            FoundStyle::Underline => {
+                set(FOUND, INDIC_STRAIGHTBOX, line, 45, 45);
+                set(FOUND_MORE, INDIC_COMPOSITIONTHICK, line, 255, 255);
+            }
+        }
+        set(CURRENT, INDIC_STRAIGHTBOX, theme.current, 255, 255);
+        set(CURRENT_TEXT, INDIC_TEXTFORE, theme.on_found, 0, 0);
     }
 
     /// What Scintilla forgets when it shows another document.
     fn configure_text(&self) {
-        self.send(SCI_SETINDICATORCURRENT, INDICATOR_CONTAINER as usize, 0);
         for end in [c"\r\n", c"\n", c"\r"] {
             // Which kind it is, is in the status bar.
             self.send(SCI_SETREPRESENTATION, end.as_ptr() as usize, c"↵".as_ptr() as isize);
@@ -148,7 +180,6 @@ impl Sci {
         self.set_code_marks(theme);
         self.send(SCI_SETCARETFORE, bgr(theme.text) as usize, 0);
         self.send(SCI_SETCARETWIDTH, 2, 0);
-        self.send(SCI_INDICSETFORE, INDICATOR_CONTAINER as usize, bgr(theme.mark));
         let opaque = |colour| bgr(colour) | 0xFF00_0000;
         self.send(SCI_SETELEMENTCOLOUR, SC_ELEMENT_WHITE_SPACE as usize, opaque(theme.faint));
         self.faint.set(opaque(theme.faint));
@@ -300,11 +331,24 @@ impl Sci {
 
     /// Marks a place as found.
     pub fn mark(&self, range: Range<usize>) {
-        self.send(SCI_INDICATORFILLRANGE, range.start, range.len() as isize);
+        self.put_marks(&[FOUND, FOUND_MORE], SCI_INDICATORFILLRANGE, range);
+    }
+
+    /// Marks the one of them that is selected.
+    pub fn mark_current(&self, range: Range<usize>) {
+        self.unmark(range.clone());
+        self.put_marks(&[CURRENT, CURRENT_TEXT], SCI_INDICATORFILLRANGE, range);
     }
 
     pub fn unmark(&self, range: Range<usize>) {
-        self.send(SCI_INDICATORCLEARRANGE, range.start, range.len() as isize);
+        self.put_marks(&[FOUND, FOUND_MORE, CURRENT, CURRENT_TEXT], SCI_INDICATORCLEARRANGE, range);
+    }
+
+    fn put_marks(&self, marks: &[usize], message: u32, range: Range<usize>) {
+        for mark in marks {
+            self.send(SCI_SETINDICATORCURRENT, *mark, 0);
+            self.send(message, range.start, range.len() as isize);
+        }
     }
 
     /// Finds text and returns where it is. Searches backwards when `range` is reversed.

@@ -65,7 +65,7 @@ use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
 use crate::sci::*;
 use crate::script_fonts::{self, ScriptFonts};
-use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED};
+use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED, WM_MARK_PRESSED};
 use crate::settings_window;
 use crate::table_grid;
 use crate::theme::{self, LIGHT, Theme, bgr};
@@ -660,6 +660,8 @@ impl App {
         let Font { name, size } = self.settings.borrow().editor_font.clone();
         script_fonts::set_editor(ScriptFonts::new(&self.settings.borrow()));
         self.sci.set_look(theme, if name.is_empty() { EDITOR_FONT } else { &name }, size);
+        self.sci.set_found_look(theme, self.settings.borrow().found_style);
+        self.place_marks();
         self.apply_zoom();
         unsafe {
             let value = windows::core::BOOL::from(dark);
@@ -800,6 +802,9 @@ impl App {
             self.apply_look();
         } else if code_look(&before) != code_look(settings) {
             self.apply_zoom();
+        }
+        if before.found_style != settings.found_style {
+            self.sci.set_found_look(self.theme.get(), settings.found_style);
         }
         if before.syntax != settings.syntax {
             self.text_changed();
@@ -2589,6 +2594,7 @@ impl App {
             },
             WM_DPICHANGED => {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
+                self.sci.set_found_look(self.theme.get(), self.settings.borrow().found_style);
                 self.toolbar.set_look(&self.menu_look());
                 self.tab_bar.set_look(&self.menu_look());
                 self.explorer.set_look(&self.menu_look());
@@ -2759,6 +2765,7 @@ impl App {
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
+            WM_MARK_PRESSED => self.go_to_match(wparam.0),
             WM_VIEWER_SCROLLED => {
                 if self.view() == View::Split {
                     self.sync_editor();

@@ -84,6 +84,8 @@ administrator rights. Its script is `installer/stryk.iss`.
 - Source code: `core/src/languages.rs` has the languages, how to tell them from a file, and what the style numbers of
   Lexilla mean. `src/code_colours.rs` gives Scintilla the module and the colours, and `src/lexers.cxx` finds a module.
 - The minimap: `src/app/minimap.rs`, with where things are and lead in `core/src/minimap.rs`
+- Marks beside the text: `Marks` in `src/scroll_bar.rs`, for the scroll bar and the minimap. They are for what was
+  found, and can be for anything else that has places in the text.
 - Editing code: `src/app/source.rs`, with the rules in `core/src/comments.rs` and `core/src/indent.rs`
 - Fonts for other languages: `core/src/scripts.rs` knows which letters belong to which, and `src/script_fonts.rs` gives
   them their fonts in the editor, the preview and on paper.
