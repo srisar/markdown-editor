@@ -1,5 +1,6 @@
 //! Popup menus, drawn by us because Windows ignores the program's font and colours in its own.
 use std::cell::Cell;
+use std::path::Path;
 
 use mdcore::settings::Accent;
 use windows::Win32::Foundation::*;
@@ -30,6 +31,9 @@ const CHECKS: i32 = 26;
 const GAP: i32 = 32;
 /// Text sizes for the heading levels in the heading menu.
 const HEADING_POINTS: [i32; 6] = [19, 16, 14, 12, 11, 10];
+/// The size of the line below a label, in percent of the label, and what it can be wide.
+const DETAIL_SIZE: i32 = 85;
+const DETAIL_WIDTH: i32 = 440;
 
 /// Where the items of a menu are on the screen, all together. `None` if it isn't shown.
 pub unsafe fn items_area(menu: HMENU) -> Option<RECT> {
@@ -46,6 +50,8 @@ pub unsafe fn items_area(menu: HMENU) -> Option<RECT> {
 /// What an item shows. Windows hands back a pointer to it when the item is measured or drawn.
 struct Item {
     label: String,
+    /// A smaller line below the label, or nothing.
+    detail: String,
     shortcut: String,
     separator: bool,
     submenu: bool,
@@ -197,11 +203,23 @@ impl Look {
         if item.heading == 0 {
             return body(self.text);
         }
+        let change = |font: &mut LOGFONTW| {
+            font.lfHeight = -HEADING_POINTS[item.heading - 1] * self.dpi / 72;
+            font.lfWeight = FW_SEMIBOLD.0 as i32;
+        };
+        self.with_other_font(change, body)
+    }
+
+    /// The same for the line below it.
+    fn with_detail_font<T>(&self, body: impl FnOnce(HFONT) -> T) -> T {
+        self.with_other_font(|font| font.lfHeight = font.lfHeight * DETAIL_SIZE / 100, body)
+    }
+
+    fn with_other_font<T>(&self, change: impl FnOnce(&mut LOGFONTW), body: impl FnOnce(HFONT) -> T) -> T {
         unsafe {
             let mut font = LOGFONTW::default();
             GetObjectW(self.text.into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()));
-            font.lfHeight = -HEADING_POINTS[item.heading - 1] * self.dpi / 72;
-            font.lfWeight = FW_SEMIBOLD.0 as i32;
+            change(&mut font);
             let font = CreateFontIndirectW(&font);
             let result = body(font);
             let _ = DeleteObject(font.into());
@@ -227,6 +245,17 @@ impl Menu {
         self.item(command, text, true, checked);
         if let Some(item) = self.items.last_mut() {
             item.heading = level;
+        }
+    }
+
+    /// A folder, with its name above the whole path.
+    pub fn folder(&mut self, command: u16, path: &str, checked: bool) {
+        let name = Path::new(path).file_name().map(|name| name.to_string_lossy());
+        let Some(name) = name else { return self.item(command, path, true, checked) };
+        // Both are for screen readers.
+        self.item(command, &format!("{name}, {path}"), true, checked);
+        if let Some(item) = self.items.last_mut() {
+            (item.label, item.detail) = (name.into_owned(), path.to_string());
         }
     }
 
@@ -265,6 +294,7 @@ impl Menu {
         let (label, shortcut) = text.split_once('\t').unwrap_or((text, ""));
         let item = Box::new(Item {
             label: label.to_string(),
+            detail: String::new(),
             shortcut: shortcut.to_string(),
             separator: kind.contains(MFT_SEPARATOR),
             submenu: submenu.is_some(),
@@ -406,6 +436,11 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
         let label = look.with_label_font(item, |font| measure(&item.label, font));
         width += label.cx + measure(&item.shortcut, look.text).cx;
         height = height.max(label.cy + look.scale(6));
+        if !item.detail.is_empty() {
+            let detail = look.with_detail_font(|font| measure(&item.detail, font));
+            width += (detail.cx.min(look.scale(DETAIL_WIDTH)) - label.cx).max(0);
+            height = label.cy + detail.cy + look.scale(10);
+        }
         let _ = DeleteDC(dc);
         // Windows adds room for its own check mark, which isn't used. It is about this much, not exactly.
         width -= GetSystemMetrics(SM_CXMENUCHECK);
@@ -461,7 +496,16 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
         };
         let [check, icon, label] = item.lefts().map(|left| area.left + look.scale(left));
         let middle = RECT { left: label, right: area.right - side, ..area };
-        look.with_label_font(item, |font| write(&item.label, font, text, middle, DT_LEFT));
+        if item.detail.is_empty() {
+            look.with_label_font(item, |font| write(&item.label, font, text, middle, DT_LEFT));
+        } else {
+            let (top, bottom) = (area.top + look.scale(5), area.bottom - look.scale(5));
+            let name = RECT { top, bottom: top + look.text_height(), ..middle };
+            write(&item.label, look.text, text, name, DT_LEFT);
+            // The menu can be a little narrower than what was asked for, but only long paths are to be cut.
+            let path = RECT { top: name.bottom, bottom, right: middle.right + side / 2, ..middle };
+            look.with_detail_font(|font| write(&item.detail, font, muted, path, DT_LEFT | DT_PATH_ELLIPSIS));
+        }
         write(&item.shortcut, look.text, muted, middle, DT_RIGHT);
         if has(ODS_CHECKED) {
             write(icons::CHECK, look.icons, text, RECT { left: check, right: if icon > check { icon } else { label }, ..area }, DT_CENTER);
@@ -571,17 +615,40 @@ mod tests {
         let (glossy, coloured) = (Cell::new(true), Cell::new(true));
         let look = Look { shown, colour, text: none, icons: none, small_icons: none, dpi: 96, glossy, coloured };
         let heights = || -> Vec<(&str, u32)> {
-            let height = |item: &Item| {
-                let data = std::ptr::from_ref(item) as usize;
-                let mut request = MEASUREITEMSTRUCT { itemData: data, ..Default::default() };
-                unsafe { measure(&mut request, &look) };
-                request.itemHeight
-            };
-            menu.items.iter().map(|item| (item.label.as_str(), height(item))).collect()
+            menu.items.iter().map(|item| (item.label.as_str(), size(item, &look)[1])).collect()
         };
         assert_eq!(heights(), [("b", 32), ("a", 36), ("c", 28), ("d", 32)]);
         look.glossy.set(false);
         assert_eq!(heights(), [("b", 32), ("a", 36), ("c", 28), ("d", 32)]);
+    }
+
+    fn size(item: &Item, look: &Look) -> [u32; 2] {
+        let data = std::ptr::from_ref(item) as usize;
+        let mut request = MEASUREITEMSTRUCT { itemData: data, ..Default::default() };
+        unsafe { measure(&mut request, look) };
+        [request.itemWidth, request.itemHeight]
+    }
+
+    #[test]
+    fn folders_have_their_name_above_the_path() {
+        let mut menu = Menu::new().unwrap();
+        let long = format!(r"D:\{}\end", "long name\\".repeat(60));
+        for path in ["D:\\", r"D:\work & more\app", r"\\server\share", &long] {
+            menu.folder(1, path, false);
+        }
+        let shown: Vec<_> = menu.items.iter().map(|item| (item.label.as_str(), item.detail.as_str())).collect();
+        let share = r"\\server\share";
+        assert_eq!(shown[..3], [("D:\\", ""), ("app", r"D:\work & more\app"), (share, "")]);
+        assert_eq!(shown[3], ("end", long.as_str()));
+
+        let none = HFONT::default();
+        let (shown, colour) = (Cell::new(&crate::theme::DARK), Cell::new(Accent::Blue));
+        let (glossy, coloured) = (Cell::new(true), Cell::new(true));
+        let look = Look { shown, colour, text: none, icons: none, small_icons: none, dpi: 96, glossy, coloured };
+        let [drive, app, _, long] = [0, 1, 2, 3].map(|index| size(&menu.items[index], &look));
+        assert!(app[1] >= drive[1] + 10, "{app:?} {drive:?}");
+        // Not as wide as the screen.
+        assert!(long[0] > app[0] && long[0] < 600, "{long:?}");
     }
 
     #[test]

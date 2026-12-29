@@ -2095,7 +2095,7 @@ impl App {
                 let mut recent = Menu::new()?;
                 let paths = self.settings.borrow().recent_folders.clone();
                 for (index, path) in paths.iter().enumerate() {
-                    recent.item(cmd::RECENT_FOLDER + index as u16, path, true, self.is_open_folder(path));
+                    recent.folder(cmd::RECENT_FOLDER + index as u16, path, self.is_open_folder(path));
                 }
                 menu.submenu(icons::FOLDER, "Recent folders", recent, !paths.is_empty());
                 menu.separator();
