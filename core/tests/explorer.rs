@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use mdcore::explorer::{
-    Changes, Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, is_reachable, moved, next_with, other_part,
-    parent, position, stem_len, width,
+    Changes, Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, is_reachable, moved, next_with,
+    other_part, parent, position, stem_len, width,
 };
 use mdcore::text::is_text;
 

@@ -340,7 +340,8 @@ impl App {
     /// The files below a path that are in tabs and on the drive, and whether each has changes that aren't saved. A tab
     /// whose file is gone already may have the only copy of its text.
     pub(super) fn files_in_tabs(&self, path: &Path) -> Vec<(PathBuf, bool)> {
-        let files = (0..self.tabs.borrow().len()).filter_map(|tab| Some((self.path_of(tab)?, self.is_tab_modified(tab))));
+        let count = self.tabs.borrow().len();
+        let files = (0..count).filter_map(|tab| Some((self.path_of(tab)?, self.is_tab_modified(tab))));
         files.filter(|(file, _)| moved(file, path, path).is_some() && !files::is_gone(file)).collect()
     }
 
