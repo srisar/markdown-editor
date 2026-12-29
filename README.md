@@ -72,7 +72,7 @@ remove it, use **Settings > Apps** in Windows.
 
 To open `.md` files with a double click, start the program, go to **File > Settings > Files** and choose it there.
 
-Any other file opens with a right click and **Open with Stryk**. In Windows 11 that is below **Show more options**, or use Shift and a right click. The same page of the settings takes it out of the menu.
+Any other file, or a folder, opens with a right click and **Open with Stryk**. In Windows 11 that is below **Show more options**, or use Shift and a right click. The same page of the settings takes it out of the menu.
 
 ## Using it
 

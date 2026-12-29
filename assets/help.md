@@ -49,6 +49,8 @@ Right click on a file or folder for the rest: a new file or folder, copying the 
 the last file, the same menu is about the whole folder. The button with the three dots has a menu to move the explorer
 to the other side, or to close the folder. Drag the edge of the explorer to change its width.
 
+**File > Recent folders** has the last ten folders, to go back to another one.
+
 What other programs do in the folder is shown by itself. `.git`, `node_modules` and hidden files are left out. Files
 that aren't text, such as pictures, aren't opened.
 
@@ -72,8 +74,8 @@ If there are more tabs than fit, turn the mouse wheel over them, or click the ar
 
 **File > Settings > Files** has a setting to open the files from last time when Stryk starts.
 
-There you can also add **Open with Stryk** to the menu that Windows shows when you right click on a file, or take it
-away. In Windows 11 it is below **Show more options**. Shift and a right click shows that menu at once.
+There you can also add **Open with Stryk** to the menu that Windows shows when you right click on a file or folder,
+or take it away. In Windows 11 it is below **Show more options**. Shift and a right click shows that menu at once.
 
 ## The minimap
 

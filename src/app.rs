@@ -2092,6 +2092,12 @@ impl App {
                     recent.item(cmd::RECENT + index as u16, path, true, false);
                 }
                 menu.submenu(icons::HISTORY, "Recent files", recent, !paths.is_empty());
+                let mut recent = Menu::new()?;
+                let paths = self.settings.borrow().recent_folders.clone();
+                for (index, path) in paths.iter().enumerate() {
+                    recent.item(cmd::RECENT_FOLDER + index as u16, path, true, self.is_open_folder(path));
+                }
+                menu.submenu(icons::FOLDER, "Recent folders", recent, !paths.is_empty());
                 menu.separator();
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
@@ -2374,6 +2380,17 @@ impl App {
                 };
                 self.apply_look();
                 self.sync_viewer();
+            }
+            cmd::RECENT_FOLDER..cmd::TAB => {
+                let index = (command - cmd::RECENT_FOLDER) as usize;
+                let path = self.settings.borrow().recent_folders.get(index).cloned();
+                match path {
+                    // It stays as it is.
+                    Some(path) if self.is_open_folder(&path) => self.show_explorer(true),
+                    Some(path) if Path::new(&path).is_dir() => self.open_folder(Path::new(&path)),
+                    Some(path) => self.notify(&format!("{path} doesn't exist any more")),
+                    None => {}
+                }
             }
             cmd::RECENT.. => {
                 let path = self.settings.borrow().recent.get((command - cmd::RECENT) as usize).cloned();

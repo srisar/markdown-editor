@@ -435,8 +435,8 @@ pub fn show(
     files.section(&dialog, icons::SETTINGS, "Open them with Stryk", help)?;
     files.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, files.top, 220)?);
     files.top += ROW;
-    let help = "For every file. Windows 11 has it below Show more options, or use Shift + right click.";
-    files.section(&dialog, icons::MOUSE, "Right-click menu of files in Windows", help)?;
+    let help = "For files and folders. In Windows 11, use Show more options or Shift + right click.";
+    files.section(&dialog, icons::MOUSE, "Right-click menu in Windows", help)?;
     let (name, on) = ("Open with Stryk", default_app::in_menu());
     files.controls.push(dialog.check_box(IN_MENU, name, on, LEFT - 6, files.top, INNER + 6)?);
     for id in [SCRIPT, LANGUAGE] {

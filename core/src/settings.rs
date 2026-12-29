@@ -182,6 +182,8 @@ pub struct Settings {
     pub code_language: String,
     /// Most recent first.
     pub recent: Vec<String>,
+    /// The same for the folders of the explorer.
+    pub recent_folders: Vec<String>,
     /// Open the files again that were open the last time.
     pub reopen: bool,
     /// These files, in their order, and which of them was in front.
@@ -246,6 +248,7 @@ impl Default for Settings {
             code_indent: 0,
             code_language: String::new(),
             recent: Vec::new(),
+            recent_folders: Vec::new(),
             reopen: false,
             open: Vec::new(),
             front: 0,
@@ -368,6 +371,7 @@ impl Settings {
                 ("folder", _) => s.folder = value.to_string(),
                 ("folder_open", _) => s.folders.push(value.to_string()),
                 ("recent", _) if s.recent.len() < MAX_RECENT => s.recent.push(value.to_string()),
+                ("recent_folder", _) if s.recent_folders.len() < MAX_RECENT => s.recent_folders.push(value.to_string()),
                 _ => {}
             }
         }
@@ -462,6 +466,9 @@ impl Settings {
         for path in &self.recent {
             out += &format!("recent={path}\n");
         }
+        for path in &self.recent_folders {
+            out += &format!("recent_folder={path}\n");
+        }
         // Without this, nobody expects their names to be kept.
         if self.reopen {
             for path in &self.open {
@@ -482,13 +489,8 @@ impl Settings {
     /// from `before`, when this window read or saved its own, counts more than theirs.
     pub fn merged(&self, before: &Settings, saved: &Settings) -> Settings {
         let mut all = self.merged_by_key(before, saved);
-        if self.recent != before.recent && saved.recent != before.recent && !self.recent.is_empty() {
-            // Both opened files.
-            all.recent = saved.recent.clone();
-            for path in self.recent.iter().filter(|path| !before.recent.contains(path)).rev() {
-                all.add_recent(path);
-            }
-        }
+        put_together(&mut all.recent, &self.recent, &before.recent, &saved.recent);
+        put_together(&mut all.recent_folders, &self.recent_folders, &before.recent_folders, &saved.recent_folders);
         all
     }
 
@@ -503,9 +505,27 @@ impl Settings {
     }
 
     pub fn add_recent(&mut self, path: &str) {
-        self.recent.retain(|other| other.to_lowercase() != path.to_lowercase());
-        self.recent.insert(0, path.to_string());
-        self.recent.truncate(MAX_RECENT);
+        put_first(&mut self.recent, path);
+    }
+
+    pub fn add_recent_folder(&mut self, path: &str) {
+        put_first(&mut self.recent_folders, path);
+    }
+}
+
+fn put_first(recent: &mut Vec<String>, path: &str) {
+    recent.retain(|other| other.to_lowercase() != path.to_lowercase());
+    recent.insert(0, path.to_string());
+    recent.truncate(MAX_RECENT);
+}
+
+/// The most recent paths if two windows have opened some since `before`.
+fn put_together(all: &mut Vec<String>, own: &[String], before: &[String], saved: &[String]) {
+    if own != before && saved != before && !own.is_empty() {
+        *all = saved.to_vec();
+        for path in own.iter().filter(|path| !before.contains(path)).rev() {
+            put_first(all, path);
+        }
     }
 }
 

@@ -15,6 +15,7 @@ $command = 'HKCU:\Software\Classes\MarkdownEditor.Document\shell\open\command'
 $openWith = 'HKCU:\Software\Classes\.md\OpenWithProgids'
 # Without -LiteralPath, the star would mean every key.
 $menu = 'HKCU:\Software\Classes\*\shell\Stryk'
+$folderMenu = 'HKCU:\Software\Classes\Directory\shell\Stryk'
 $anyFile = 'HKCU:\Software\Classes\Applications\stryk.exe\shell\open\command'
 $env:STRYK_CONFIG = Join-Path ([IO.Path]::GetTempPath()) "stryk-$PID"
 
@@ -42,8 +43,10 @@ Check 'Start menu entry' (Test-Path $shortcut)
 Check 'opens files' ((Get-ItemProperty $command).'(default)' -eq "`"$exe`" `"%1`"")
 Check 'offered under Open with' (Test-OpenWith)
 Check 'offered for every file' ((Get-ItemProperty $anyFile).'(default)' -eq "`"$exe`" `"%1`"")
-Check 'in the right-click menu' (
-    (Get-ItemProperty -LiteralPath "$menu\command").'(default)' -eq "`"$exe`" `"%1`"")
+foreach ($key in $menu, $folderMenu) {
+    Check "in the right-click menu: $key" (
+        (Get-ItemProperty -LiteralPath "$key\command").'(default)' -eq "`"$exe`" `"%1`"")
+}
 $types = Get-Associations
 Check 'offered as default app' ($types.'.md' -eq 'MarkdownEditor.Document' -and $types.'.txt' -eq 'MarkdownEditor.Text')
 
@@ -55,13 +58,13 @@ Invoke-Quietly $Setup
 Check 'open program closed for the update' ($running.WaitForExit(5000) -and $running.ExitCode -eq 0)
 
 # What the switch in the settings does.
-Remove-Item -LiteralPath $menu -Recurse
+Remove-Item -LiteralPath $menu, $folderMenu -Recurse
 Set-ItemProperty 'HKCU:\Software\Stryk' RightClickMenu off
 Invoke-Quietly $Setup
-Check 'update leaves the right-click menu switched off' (-not (Test-Path -LiteralPath $menu))
+Check 'update leaves the right-click menu switched off' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $true)
 Remove-ItemProperty 'HKCU:\Software\Stryk' RightClickMenu
 Invoke-Quietly $Setup
-Check 'right-click menu back' (Test-Path -LiteralPath $menu)
+Check 'right-click menu back' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $false)
 
 Copy-Item $exe $oldExe
 Copy-Item $shortcut $oldShortcut
@@ -84,5 +87,6 @@ for ($i = 0; $i -lt 50 -and (Test-Path $app); $i++) { Start-Sleep -Milliseconds 
 Check 'program removed' (-not (Test-Path $app))
 Check 'Start menu entry removed' (-not (Test-Path $shortcut))
 Check 'file type removed' (-not (Test-Path $command) -and -not (Test-OpenWith))
-Check 'right-click menu removed' (-not (Test-Path -LiteralPath $menu) -and -not (Test-Path $anyFile))
+Check 'right-click menu removed' (
+    (Test-Path -LiteralPath $menu, $folderMenu) -notcontains $true -and -not (Test-Path $anyFile))
 Check 'default app removed' (-not (Get-Associations) -and -not (Test-Path 'HKCU:\Software\Stryk'))

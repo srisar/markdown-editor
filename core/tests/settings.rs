@@ -45,6 +45,7 @@ fn settings_round_trip() {
         code_indent: 2,
         code_language: "c++".into(),
         recent: vec![r"C:\a=b\é.md".into(), "D:/x.md".into()],
+        recent_folders: vec![r"C:\a=b\é".into(), "D:/x".into()],
         reopen: true,
         open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
         front: 1,
@@ -156,6 +157,32 @@ fn recent_files_are_unique_ignoring_case_and_capped() {
     assert_eq!(s.recent.len(), MAX_RECENT);
     assert_eq!(s.recent[0], "5.MD");
     assert_eq!(s.recent.iter().filter(|r| r.eq_ignore_ascii_case("5.md")).count(), 1);
+}
+
+#[test]
+fn recent_folders_are_kept_apart_from_files() {
+    let mut s = Settings::default();
+    s.add_recent("a.md");
+    for i in 0..12 {
+        s.add_recent_folder(&format!("D:/{i}"));
+    }
+    s.add_recent_folder("d:/5");
+    assert_eq!((s.recent.len(), s.recent_folders.len()), (1, MAX_RECENT));
+    assert_eq!(s.recent_folders[..2], ["d:/5", "D:/11"]);
+    // They stay when the folder is closed, or isn't opened again at the start.
+    let kept = Settings { explorer_reopen: false, folder: String::new(), ..s.clone() };
+    assert_eq!(Settings::parse(&kept.serialize()).recent_folders, s.recent_folders);
+}
+
+#[test]
+fn recent_folders_of_two_windows_are_put_together() {
+    let with = |folders: &[&str]| Settings {
+        recent_folders: folders.iter().map(|folder| folder.to_string()).collect(),
+        ..Settings::default()
+    };
+    let (before, own, theirs) = (with(&["a"]), with(&["c", "a"]), with(&["d", "a"]));
+    assert_eq!(own.merged(&before, &theirs).recent_folders, ["c", "d", "a"]);
+    assert_eq!(before.merged(&before, &theirs).recent_folders, ["d", "a"]);
 }
 
 #[test]

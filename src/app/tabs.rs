@@ -304,9 +304,12 @@ impl App {
 
     /// A file, or the folder of some, has another name now. The tabs keep all they have.
     pub(super) fn rename_tabs(&self, from: &Path, to: &Path) {
-        for path in &mut self.settings.borrow_mut().recent {
-            if let Some(now) = moved(Path::new(path), from, to) {
-                *path = now.to_string_lossy().into_owned();
+        {
+            let settings = &mut *self.settings.borrow_mut();
+            for path in settings.recent.iter_mut().chain(&mut settings.recent_folders) {
+                if let Some(now) = moved(Path::new(path), from, to) {
+                    *path = now.to_string_lossy().into_owned();
+                }
             }
         }
         let count = self.tabs.borrow().len();

@@ -405,6 +405,12 @@ impl App {
         self.explorer.tree.borrow().is_some()
     }
 
+    /// Whether the explorer has this folder.
+    pub(super) fn is_open_folder(&self, path: &str) -> bool {
+        let tree = self.explorer.tree.borrow();
+        tree.as_ref().is_some_and(|tree| tree.root().to_string_lossy().to_lowercase() == path.to_lowercase())
+    }
+
     /// Positions the panel and what is in it, between the toolbar and the status bar.
     pub(super) fn arrange_explorer(&self, top: i32, bottom: i32) {
         let (panel, width) = (&self.explorer, self.explorer_width());

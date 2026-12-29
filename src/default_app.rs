@@ -52,25 +52,30 @@ fn entries(exe: &Path) -> Vec<(String, &'static str, String)> {
     entries
 }
 
-/// The entry in the right-click menu of every file. `base` is "Software", or another place for tests.
-fn menu_key(base: &str) -> String {
-    format!(r"{base}\Classes\*\shell\{APP}")
+/// The entries in the right-click menus of every file and folder. `base` is "Software", or another place for tests.
+fn menu_keys(base: &str) -> [String; 2] {
+    ["*", "Directory"].map(|kind| format!(r"{base}\Classes\{kind}\shell\{APP}"))
 }
 
 fn menu_entries(base: &str, exe: &Path) -> Vec<(String, &'static str, String)> {
-    let (key, exe) = (menu_key(base), exe.display());
-    vec![
-        (key.clone(), "", format!("Open with {APP}")),
-        (key.clone(), "Icon", format!("{exe},0")),
-        // Or a double click on a file that no program opens could open it here.
-        (key.clone(), "NeverDefault", String::new()),
-        (format!(r"{key}\command"), "", format!("\"{exe}\" \"%1\"")),
-    ]
+    let exe = exe.display();
+    let entries = |key: String| {
+        [
+            (key.clone(), "", format!("Open with {APP}")),
+            (key.clone(), "Icon", format!("{exe},0")),
+            // Or a double click on a folder, or on a file that no program opens, could open it here.
+            (key.clone(), "NeverDefault", String::new()),
+            (format!(r"{key}\command"), "", format!("\"{exe}\" \"%1\"")),
+        ]
+    };
+    menu_keys(base).into_iter().flat_map(entries).collect()
 }
 
 fn is_in_menu(base: &str) -> bool {
-    let command = read(&format!(r"{}\command", menu_key(base)), "");
-    command.as_deref().and_then(program).is_some_and(|exe| exe.is_file())
+    menu_keys(base).iter().all(|key| {
+        let command = read(&format!(r"{key}\command"), "");
+        command.as_deref().and_then(program).is_some_and(|exe| exe.is_file())
+    })
 }
 
 fn write_menu(base: &str, exe: &Path, on: bool) -> Result<()> {
@@ -84,7 +89,10 @@ fn write_menu(base: &str, exe: &Path, on: bool) -> Result<()> {
         });
     }
     write(&switch, MENU_SWITCH, "off")?;
-    remove(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(menu_key(base))) })
+    for key in menu_keys(base) {
+        remove(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key)) })?;
+    }
+    Ok(())
 }
 
 /// What wasn't there doesn't have to be removed.
@@ -92,7 +100,7 @@ fn remove(result: WIN32_ERROR) -> Result<()> {
     if result == ERROR_FILE_NOT_FOUND { Ok(()) } else { result.ok() }
 }
 
-/// Whether the right-click menu of files in Windows has "Open with Stryk".
+/// Whether the right-click menus of files and folders in Windows have "Open with Stryk".
 pub fn in_menu() -> bool {
     is_in_menu("Software")
 }
@@ -235,17 +243,19 @@ mod tests {
         assert!(!is_in_menu(&base));
         write_menu(&base, &exe, true).unwrap();
         assert!(is_in_menu(&base));
-        let key = format!(r"{base}\Classes\*\shell\Stryk");
-        assert_eq!(read(&key, "").as_deref(), Some("Open with Stryk"));
-        assert_eq!(read(&format!(r"{key}\command"), ""), Some(format!("\"{}\" \"%1\"", exe.display())));
-        // Without this, a double click on a file that no program opens could open it here.
-        assert_eq!(read(&key, "NeverDefault").as_deref(), Some(""));
+        let keys = ["*", "Directory"].map(|kind| format!(r"{base}\Classes\{kind}\shell\Stryk"));
+        for key in &keys {
+            assert_eq!(read(key, "").as_deref(), Some("Open with Stryk"));
+            assert_eq!(read(&format!(r"{key}\command"), ""), Some(format!("\"{}\" \"%1\"", exe.display())));
+            // Without this, a double click on a folder, or on a file that no program opens, could open it here.
+            assert_eq!(read(key, "NeverDefault").as_deref(), Some(""));
+        }
         assert_eq!(read(&format!(r"{base}\Stryk"), "RightClickMenu"), None);
 
         // The next setup has to know that it isn't wanted.
         write_menu(&base, &exe, false).unwrap();
         assert!(!is_in_menu(&base));
-        assert_eq!(read(&key, ""), None);
+        assert_eq!(keys.map(|key| read(&key, "")), [None, None]);
         assert_eq!(read(&format!(r"{base}\Stryk"), "RightClickMenu").as_deref(), Some("off"));
         // Twice does no harm.
         write_menu(&base, &exe, false).unwrap();
