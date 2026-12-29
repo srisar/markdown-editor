@@ -185,6 +185,23 @@ fn recent_folders_of_two_windows_are_put_together() {
     let (before, own, theirs) = (with(&["a"]), with(&["c", "a"]), with(&["d", "a"]));
     assert_eq!(own.merged(&before, &theirs).recent_folders, ["c", "d", "a"]);
     assert_eq!(before.merged(&before, &theirs).recent_folders, ["d", "a"]);
+    // One that was in the list already, and was opened again here.
+    let (before, own, theirs) = (with(&["a", "b"]), with(&["b", "a"]), with(&["d", "a", "b"]));
+    assert_eq!(own.merged(&before, &theirs).recent_folders, ["b", "d", "a"]);
+    assert_eq!(theirs.merged(&before, &own).recent_folders, ["d", "b", "a"]);
+    // It isn't lost when the list is full.
+    let before = with(&["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    let (mut own, mut theirs) = (before.clone(), before.clone());
+    own.add_recent_folder("9");
+    theirs.add_recent_folder("new");
+    assert_eq!(own.merged(&before, &theirs).recent_folders[..3], ["9", "new", "0"]);
+}
+
+#[test]
+fn a_new_name_is_not_twice_in_the_list() {
+    let mut settings = Settings { recent_folders: vec!["D:/New".into(), "a".into(), "d:/new".into()], ..Settings::default() };
+    settings.remove_doubles();
+    assert_eq!(settings.recent_folders, ["D:/New", "a"]);
 }
 
 #[test]

@@ -487,6 +487,10 @@ impl Dialog {
         unsafe { GetDlgItem(Some(self.window), id) }.unwrap_or_default()
     }
 
+    pub fn set_checked(&self, id: i32, on: bool) {
+        unsafe { SendMessageW(self.control(id), BM_SETCHECK, Some(WPARAM(on as usize)), None) };
+    }
+
     pub fn is_checked(&self, id: i32) -> bool {
         unsafe { SendMessageW(self.control(id), BM_GETCHECK, None, None) }.0 != 0
     }

@@ -58,7 +58,7 @@ use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown, WM_FIELD_PAINTED};
 use crate::folder;
 use crate::icons;
-use crate::instance::{self, Family, Handed};
+use crate::instance::{self, Family};
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
@@ -150,6 +150,8 @@ pub struct App {
     saved: RefCell<Settings>,
     /// Where the program put this window beside another one.
     aside: Cell<Option<RECT>>,
+    /// Whether a file was open in this window.
+    had_files: Cell<bool>,
     config: Option<PathBuf>,
     family: Family,
     /// Files that other programs handed over, and that aren't open yet.
@@ -246,7 +248,7 @@ pub fn run() -> Result<()> {
     }
     let is_guide = arguments.next_if(|argument| argument == GUIDE).is_some();
     let mut is_new = arguments.next_if(|argument| argument == NEW_WINDOW).is_some();
-    let files: Vec<_> = arguments.map(|path| std::path::absolute(&path).unwrap_or(path.into())).collect();
+    let mut files: Vec<_> = arguments.map(|path| std::path::absolute(&path).unwrap_or(path.into())).collect();
 
     let config = config_folder();
     let family = Family::new(config.as_deref());
@@ -256,13 +258,26 @@ pub fn run() -> Result<()> {
     if !is_apart {
         // Several files can be opened at once, each with a program of its own. The first of them opens the window.
         lock = family.lock(if is_new { 0 } else { WAIT_FOR_OTHERS });
-        if !files.is_empty() && !is_new {
-            match family.hand_over(&files) {
-                Handed::Taken => return Ok(()),
-                Handed::OwnWindow => is_new = true,
-                Handed::Nobody => {}
+    }
+    let settings = config
+        .as_ref()
+        .and_then(|folder| files::read_settings(folder))
+        .map_or_else(Settings::default, |text| Settings::parse(&text));
+    if !is_apart && !is_new && !files.is_empty() {
+        let folders: Vec<_> = files.iter().filter(|path| path.is_dir()).cloned().collect();
+        let has_folder = !folders.is_empty();
+        let wants_own = if has_folder { settings.folders_in_new_window } else { settings.files_in_new_window };
+        if wants_own && folders.len() > 1 {
+            // A window has one folder.
+            files.retain(|path| !folders[1..].contains(path));
+            for folder in &folders[1..] {
+                start_another([folder])?;
             }
         }
+        if family.hand_over(&files, has_folder, wants_own) {
+            return Ok(());
+        }
+        is_new = wants_own && family.count() > 0;
     }
 
     unsafe {
@@ -285,10 +300,6 @@ pub fn run() -> Result<()> {
         )?;
         set_window_icons(hwnd, GetDpiForWindow(hwnd));
 
-        let settings = config
-            .as_ref()
-            .and_then(|folder| files::read_settings(folder))
-            .map_or_else(Settings::default, |text| Settings::parse(&text));
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let mono = viewer::mono_font(&dwrite);
         let (parser, jobs) = channel();
@@ -366,6 +377,7 @@ pub fn run() -> Result<()> {
             saved: RefCell::new(settings.clone()),
             settings: RefCell::new(settings),
             aside: Cell::new(None),
+            had_files: Cell::new(false),
         });
         APP.set(Some(app.clone()));
         save_text_on_crash();
@@ -453,8 +465,9 @@ impl App {
             let settings = self.settings.borrow();
             (settings.window, settings.maximized && !self.shows_guide())
         };
-        // These are beside the window that is there, and not exactly on top of it.
-        let aside = if self.shows_guide() || is_new { self.scale(40) } else { 0 };
+        // These are beside the windows that are there, and not exactly on top of one.
+        let steps = if self.shows_guide() { 1 } else { self.family.count().saturating_sub(2) as i32 % 8 + 1 };
+        let aside = if self.shows_guide() || is_new { self.scale(40 * steps) } else { 0 };
         unsafe {
             if let Some([x, y, width, height]) = window {
                 let (x, y) = (x + aside, y + aside);
@@ -741,6 +754,7 @@ impl App {
 
     /// `page` is the one to show first.
     fn show_settings(&self, page: usize) {
+        self.follow_saved();
         let field = self.find.focused();
         let shown = viewer::font_families("").and_then(|families| {
             let settings = self.settings.borrow().clone();
@@ -823,6 +837,7 @@ impl App {
 
     fn update_title(&self) {
         let path = self.path.borrow();
+        self.had_files.set(self.had_files.get() || path.is_some());
         let name = path.as_deref().and_then(Path::file_name).map_or("Untitled".into(), |n| n.to_string_lossy());
         let name = if self.shows_guide() { "Help".into() } else { name };
         let mark = if self.modified() { "● " } else { "" };
@@ -1392,6 +1407,21 @@ impl App {
         }
     }
 
+    /// Takes over what other windows have saved: the last files and folders, and which windows open new ones.
+    fn follow_saved(&self) {
+        let text = self.config.as_ref().and_then(|folder| files::read_settings(folder));
+        let Some(text) = text.filter(|text| !text.trim().is_empty()) else { return };
+        let (own, before) = (&mut *self.settings.borrow_mut(), &mut *self.saved.borrow_mut());
+        let saved = Settings::parse(&text);
+        let all = own.merged(before, &saved);
+        for (settings, from) in [(own, &all), (before, &saved)] {
+            settings.recent.clone_from(&from.recent);
+            settings.recent_folders.clone_from(&from.recent_folders);
+            settings.files_in_new_window = from.files_in_new_window;
+            settings.folders_in_new_window = from.folders_in_new_window;
+        }
+    }
+
     fn save_settings(&self) {
         let mut placement =
             WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
@@ -1419,9 +1449,14 @@ impl App {
             let _lock = self.family.lock_settings();
             let saved = files::read_settings(folder).filter(|text| !text.trim().is_empty());
             let saved = saved.map(|text| Settings::parse(&text));
-            let mut all = saved.map_or(own.clone(), |saved| own.merged(&self.saved.borrow(), &saved));
+            let mut all = saved.as_ref().map_or(own.clone(), |saved| own.merged(&self.saved.borrow(), saved));
             if guide.is_none() {
-                (all.open, all.front) = (own.open.clone(), own.front);
+                // One that only had a folder leaves the files of the others.
+                if self.had_files.get() {
+                    (all.open, all.front) = (own.open.clone(), own.front);
+                } else if let Some(saved) = &saved {
+                    (all.open, all.front) = (saved.open.clone(), saved.front);
+                }
                 if self.has_folder() {
                     (all.explorer, all.folder, all.folders) = (own.explorer, own.folder.clone(), own.folders.clone());
                 }
@@ -2084,6 +2119,7 @@ impl App {
         let lines = editing && !self.in_preview();
         match which {
             cmd::FILE_MENU => {
+                self.follow_saved();
                 menu.item(cmd::NEW, "New\tCtrl+N", true, false);
                 menu.item(cmd::NEW_WINDOW, "New window", true, false);
                 menu.item(cmd::OPEN, "Open…\tCtrl+O", true, false);
@@ -2392,7 +2428,7 @@ impl App {
                     // It stays as it is.
                     Some(path) if self.is_open_folder(Path::new(&path)) => self.show_explorer(true),
                     Some(path) if Path::new(&path).is_dir() => self.open_folder(Path::new(&path)),
-                    Some(path) => self.notify(&format!("{path} doesn't exist any more")),
+                    Some(path) => self.notify(&format!("{path} can't be found")),
                     None => {}
                 }
             }
@@ -2605,19 +2641,20 @@ impl App {
             WM_COPYDATA if std::thread::panicking() => {}
             WM_COPYDATA => match instance::received(lparam) {
                 Some(files) => {
-                    if self.wants_own_window(&files) {
-                        if wparam.0 == instance::CAN_OPEN {
-                            return Some(LRESULT(instance::OWN_WINDOW));
-                        }
-                        // An older one, such as the installed one, ends now. This asks the windows once more.
-                        if start_another(&files).is_ok() {
-                            return Some(LRESULT(1));
-                        }
+                    let is_refused = match wparam.0 {
+                        instance::IF_OPEN => !self.has_all(&files),
+                        instance::IF_EMPTY => !self.is_empty_window(),
+                        _ => false,
+                    };
+                    if is_refused {
+                        return Some(LRESULT(instance::REFUSED));
                     }
-                    self.waiting.borrow_mut().extend(files);
-                    self.open_waiting_later();
-                    // Anything but 0 says that they arrived.
-                    return Some(LRESULT(1));
+                    // An older program, such as the installed one, doesn't know the settings for this. A new one does.
+                    if wparam.0 != instance::FROM_OLDER || start_another(&files).is_err() {
+                        self.waiting.borrow_mut().extend(files);
+                        self.open_waiting_later();
+                    }
+                    return Some(LRESULT(instance::TAKEN));
                 }
                 None => return None,
             },

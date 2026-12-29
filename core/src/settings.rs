@@ -1,5 +1,5 @@
 //! User settings, stored as `key=value` lines.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::blocks::ListStyle;
 use crate::model::Syntax;
@@ -517,9 +517,21 @@ impl Settings {
         put_first(&mut self.recent, path);
     }
 
+    /// After files or folders got another name: there may have been one with that name before.
+    pub fn remove_doubles(&mut self) {
+        keep_first(&mut self.recent);
+        keep_first(&mut self.recent_folders);
+    }
+
     pub fn add_recent_folder(&mut self, path: &str) {
         put_first(&mut self.recent_folders, path);
     }
+}
+
+/// Of paths that are the same, the first one stays.
+fn keep_first(recent: &mut Vec<String>) {
+    let mut seen = HashSet::new();
+    recent.retain(|path| seen.insert(path.to_lowercase()));
 }
 
 fn put_first(recent: &mut Vec<String>, path: &str) {
@@ -532,10 +544,16 @@ fn put_first(recent: &mut Vec<String>, path: &str) {
 fn put_together(all: &mut Vec<String>, own: &[String], before: &[String], saved: &[String]) {
     if own != before && saved != before && !own.is_empty() {
         *all = saved.to_vec();
-        for path in own.iter().filter(|path| !before.contains(path)).rev() {
+        for path in own[..opened_since(own, before)].iter().rev() {
             put_first(all, path);
         }
     }
+}
+
+/// How many of the first paths were opened since `before`: the others are in the same order there.
+fn opened_since(own: &[String], before: &[String]) -> usize {
+    let mut others = before.iter().rev();
+    own.iter().rposition(|path| !others.any(|other| other == path)).map_or(0, |last| last + 1)
 }
 
 /// The lines of saved settings. Some keys have several.

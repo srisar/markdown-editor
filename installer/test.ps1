@@ -57,6 +57,8 @@ Start-Sleep 2
 Invoke-Quietly $Setup
 Check 'open program closed for the update' ($running.WaitForExit(5000) -and $running.ExitCode -eq 0)
 
+Check 'right-click menu is no double click' ((Get-Item -LiteralPath $menu).Property -contains 'NeverDefault' -and
+    (Get-Item -LiteralPath $folderMenu).Property -contains 'NeverDefault')
 # What the switch in the settings does.
 Remove-Item -LiteralPath $menu, $folderMenu -Recurse
 Set-ItemProperty 'HKCU:\Software\Stryk' RightClickMenu off

@@ -102,20 +102,16 @@ impl App {
         }
     }
 
-    /// Whether files and folders from Windows are to get a window of their own.
-    pub(super) fn wants_own_window(&self, paths: &[PathBuf]) -> bool {
-        let is_wanted = {
-            let settings = self.settings.borrow();
-            let has_folder = paths.iter().any(|path| path.is_dir());
-            if has_folder { settings.folders_in_new_window } else { settings.files_in_new_window }
-        };
-        let is_here = |path: &PathBuf| self.is_open_folder(path) || self.tab_of(path).is_some();
-        // A window with nothing in it takes the first.
-        let is_empty = !self.has_folder()
-            && self.tabs.borrow().len() == 1
-            && self.is_untouched()
-            && self.waiting.borrow().is_empty();
-        is_wanted && !is_empty && !paths.iter().all(is_here)
+    /// Whether all of these files and folders are open here.
+    pub(super) fn has_all(&self, paths: &[PathBuf]) -> bool {
+        let is_waiting = |path| self.waiting.borrow().contains(path);
+        paths.iter().all(|path| is_waiting(path) || self.is_open_folder(path) || self.tab_of(path).is_some())
+    }
+
+    /// Whether there is nothing in this window, and nothing on its way.
+    pub(super) fn is_empty_window(&self) -> bool {
+        let has_one_tab = self.tabs.borrow().len() == 1;
+        !self.has_folder() && has_one_tab && self.is_untouched() && self.waiting.borrow().is_empty()
     }
 
     /// Whether the document can give way to another. The guide does, too.
@@ -538,6 +534,7 @@ impl App {
             let settings = self.settings.borrow();
             (settings.open.clone(), settings.front)
         };
+        self.had_files.set(self.had_files.get() || !files.is_empty());
         let unread = |file: String| Tab { text: self.sci.new_text(), state: State::Unread(file.into()) };
         self.tabs.borrow_mut().extend(files.into_iter().map(unread));
         self.tabs_changed();

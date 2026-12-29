@@ -15,26 +15,23 @@ use windows::core::{HSTRING, PCWSTR, w};
 const PATIENCE: u32 = 2000;
 /// Says that the data of a message are paths, and in which form.
 const PATHS: usize = 0x5354_0001;
-/// Goes with it from a program that knows the answer `OWN_WINDOW`: it shall open them itself, in a new window. Up to
-/// version 0.28, there was only 0 for no answer.
-pub const CAN_OPEN: usize = 1;
-pub const OWN_WINDOW: isize = 2;
+/// Go with it: which windows are to take the paths. Up to version 0.25 it was 0, and every window took them.
+pub const FROM_OLDER: usize = 0;
+const ANY: usize = 1;
+pub const IF_OPEN: usize = 2;
+pub const IF_EMPTY: usize = 3;
+/// The answers. Without one, it is 0.
+pub const TAKEN: isize = 1;
+pub const REFUSED: isize = 2;
 
-/// Properties of a window: what it has in common with others, when it was last used, and the folder in its explorer.
+/// Properties of a window: what it has in common with others, when it was last used, the folder in its explorer, and
+/// that it knows `IF_OPEN` and `IF_EMPTY`.
 const FAMILY: PCWSTR = w!("StrykFamily");
 const USED: PCWSTR = w!("StrykUsed");
 const FOLDER: PCWSTR = w!("StrykFolder");
+const REFUSES: PCWSTR = w!("StrykRefuses");
 /// The bit in the number of a family that is set for windows that run as administrator.
 const ADMIN: usize = 2;
-
-/// What became of files for another window.
-pub enum Handed {
-    Taken,
-    /// They get a new one.
-    OwnWindow,
-    /// There is none that takes them.
-    Nobody,
-}
 
 /// The windows that share their settings. One that runs as administrator doesn't take files of others, nor they its.
 #[derive(Clone, Copy, PartialEq)]
@@ -55,6 +52,7 @@ impl Family {
     pub fn join(self, window: HWND) {
         unsafe {
             let _ = SetPropW(window, FAMILY, Some(HANDLE(self.0 as _)));
+            let _ = SetPropW(window, REFUSES, Some(HANDLE(1 as _)));
         }
         was_used(window);
     }
@@ -69,35 +67,27 @@ impl Family {
         Lock::new(&format!("Local\\Stryk-settings-{:x}", self.0 & !ADMIN), PATIENCE)
     }
 
-    /// Gives files to the window with their folder, or else to the one that was last used, and shows it.
-    pub fn hand_over(self, files: &[PathBuf]) -> Handed {
-        let window = files.first().and_then(|file| self.with_folder_of(file)).or_else(|| self.last_used());
-        let Some(window) = window else { return Handed::Nobody };
-        let text = pack(files);
-        let data = COPYDATASTRUCT {
-            dwData: PATHS,
-            cbData: size_of_val(&text[..]) as u32,
-            lpData: text.as_ptr().cast_mut().cast(),
+    /// Gives files or folders to a window that is open, and shows it. Returns false if they are to get a new one.
+    pub fn hand_over(self, paths: &[PathBuf], has_folder: bool, wants_own: bool) -> bool {
+        let refuses = |window: &HWND| unsafe {
+            !GetPropW(*window, REFUSES).is_invalid() && !IsHungAppWindow(*window).as_bool()
         };
-        let mut taken = 0;
-        unsafe {
-            SendMessageTimeoutW(
-                window, WM_COPYDATA, WPARAM(CAN_OPEN), LPARAM(&raw const data as isize), SMTO_ABORTIFHUNG, PATIENCE,
-                Some(&mut taken),
-            );
-            if taken == 0 {
-                return Handed::Nobody;
-            }
-            if taken as isize == OWN_WINDOW {
-                return Handed::OwnWindow;
-            }
-            if IsIconic(window).as_bool() {
-                let _ = ShowWindowAsync(window, SW_RESTORE);
-            }
-            // This program was just started by the user, and so it may do that. A dialog comes with its window.
-            let _ = SetForegroundWindow(GetLastActivePopup(window));
+        let windows: Vec<_> = self.windows().filter(refuses).collect();
+        let is_taken = |why| windows.iter().any(|window| ask(*window, why, paths));
+        if is_taken(IF_OPEN) {
+            return true;
         }
-        Handed::Taken
+        if wants_own {
+            return is_taken(IF_EMPTY);
+        }
+        let file = paths.first().filter(|_| !has_folder);
+        let window = file.and_then(|file| self.with_folder_of(file)).or_else(|| self.last_used());
+        window.is_some_and(|window| ask(window, ANY, paths))
+    }
+
+    /// How many windows are open.
+    pub fn count(self) -> usize {
+        self.windows().count()
     }
 
     /// Whether there is a window with the same settings, run as administrator or not.
@@ -119,6 +109,32 @@ impl Family {
     fn windows(self) -> impl Iterator<Item = HWND> {
         windows().into_iter().filter(move |(_, family)| *family == self.0).map(|(window, _)| window)
     }
+}
+
+/// Whether the window takes the paths. Then it is shown.
+fn ask(window: HWND, why: usize, paths: &[PathBuf]) -> bool {
+    let text = pack(paths);
+    let data = COPYDATASTRUCT {
+        dwData: PATHS,
+        cbData: size_of_val(&text[..]) as u32,
+        lpData: text.as_ptr().cast_mut().cast(),
+    };
+    let mut answer = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            window, WM_COPYDATA, WPARAM(why), LPARAM(&raw const data as isize), SMTO_ABORTIFHUNG, PATIENCE,
+            Some(&mut answer),
+        );
+        if answer == 0 || answer as isize == REFUSED {
+            return false;
+        }
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindowAsync(window, SW_RESTORE);
+        }
+        // This program was just started by the user, and so it may do that. A dialog comes with its window.
+        let _ = SetForegroundWindow(GetLastActivePopup(window));
+    }
+    true
 }
 
 /// FNV-1a, which stays the same in every version of the program.

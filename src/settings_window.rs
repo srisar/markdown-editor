@@ -94,6 +94,7 @@ const CHECK: i32 = 50;
 const SAMPLE: i32 = 90;
 /// The numbers before this one are for `CHECKS`.
 const THEME: i32 = 80;
+const _: () = assert!(PAGE as usize + PAGES.len() <= SCRIPT_TABLE as usize);
 const _: () = assert!(CHECK as usize + CHECKS.len() <= THEME as usize);
 const EXPLORER_SIDE: i32 = 81;
 const CLICKS: i32 = 82;
@@ -427,7 +428,7 @@ pub fn show(
     let mut files = Page::new();
     files.section(&dialog, icons::HISTORY, "When Stryk starts", "The tabs you had open when you closed it.")?;
     files.checks(&dialog, REOPEN..REOPEN + 1, &mut settings)?;
-    let help = "With a double click or a right click. A window with nothing in it is used first.";
+    let help = "With a double click or a right click. An empty window is used before a new one.";
     files.section(&dialog, icons::NEW_WINDOW, "When you open something in Windows", help)?;
     files.list(&dialog, FILES_IN, "Show files in", &PLACES, settings.files_in_new_window as usize)?;
     files.list(&dialog, FOLDERS_IN, "Show folders in", &PLACES, settings.folders_in_new_window as usize)?;
@@ -724,8 +725,9 @@ impl Content for SettingsWindow<'_> {
         }
     }
 
-    fn activated(&self, _dialog: &Dialog) {
+    fn activated(&self, dialog: &Dialog) {
         self.show_openers();
+        dialog.set_checked(IN_MENU, default_app::in_menu());
     }
 
     fn default_button(&self) -> i32 {
@@ -760,6 +762,7 @@ impl Content for SettingsWindow<'_> {
             }
         } else if id == IN_MENU {
             if let Err(error) = default_app::set_in_menu(dialog.is_checked(id)) {
+                dialog.set_checked(id, default_app::in_menu());
                 let text = HSTRING::from(format!("Can't change the menu of Windows: {error}"));
                 unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Stryk"), MB_ICONWARNING) };
             }

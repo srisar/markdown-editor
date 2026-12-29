@@ -74,7 +74,7 @@ To open `.md` files with a double click, start the program, go to **File > Setti
 
 Any other file, or a folder, opens with a right click and **Open with Stryk**. In Windows 11 that is below **Show more options**, or use Shift and a right click. The same page of the settings takes it out of the menu.
 
-A folder opens in a window of its own, and a file in the window you used last. **File > Settings > Files** can change both.
+A folder opens in a window of its own. A file opens in the window that has its folder, or else in the one you used last. **File > Settings > Files** can change both.
 
 ## Using it
 
