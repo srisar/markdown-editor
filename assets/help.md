@@ -49,7 +49,8 @@ Right click on a file or folder for the rest: a new file or folder, copying the 
 the last file, the same menu is about the whole folder. The button with the three dots has a menu to move the explorer
 to the other side, or to close the folder. Drag the edge of the explorer to change its width.
 
-**File > Recent folders** has the last ten folders, to go back to another one.
+**File > Close folder** closes the folder and keeps the open files. **File > Recent folders** has the last ten folders,
+to go back to another one.
 
 What other programs do in the folder is shown by itself. `.git`, `node_modules` and hidden files are left out. Files
 that aren't text, such as pictures, aren't opened.

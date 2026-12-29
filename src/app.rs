@@ -2144,6 +2144,7 @@ impl App {
                 menu.item(cmd::SAVE, "Save\tCtrl+S", true, false);
                 menu.item(cmd::SAVE_AS, "Save as…\tCtrl+Shift+S", true, false);
                 menu.item(cmd::TAB_CLOSE, "Close\tCtrl+W", true, false);
+                menu.item(cmd::CLOSE_FOLDER, "Close folder", has_folder, false);
                 menu.separator();
                 menu.item(cmd::PRINT, "Print…\tCtrl+P", true, false);
                 menu.separator();
