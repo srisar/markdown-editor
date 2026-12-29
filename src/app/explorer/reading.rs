@@ -103,6 +103,7 @@ impl App {
         let is_gone = error.kind() == io::ErrorKind::NotFound;
         let trouble = if is_gone { "This folder isn't there any more" } else { "This folder can't be read" };
         panel.wanted.take();
+        self.end_finding();
         if !is_quiet && let Some(tree) = panel.tree.borrow().as_ref() {
             self.notify(&format!("Can't read {}: {error}", tree.root().display()));
         }
@@ -139,6 +140,9 @@ impl App {
         if changed.number != panel.number.get() {
             return;
         }
+        if changed.changes.as_ref().is_some_and(|changes| changes.is_all || changes.is_seen) {
+            self.find_again();
+        }
         let folders = match (&changed.changes, panel.tree.borrow().as_ref()) {
             (Some(changes), Some(tree)) => tree.touched(changes),
             // Perhaps the folder itself is gone.
@@ -167,6 +171,7 @@ impl App {
         for folder in folders {
             self.read_again(folder);
         }
+        self.find_again();
     }
 
     /// The row to begin with, so that the rows in sight stay where they are when others come or go above them.

@@ -91,6 +91,8 @@ const WM_FOLDER_READ: u32 = WM_APP + 4;
 const WM_FOLLOW_TABS: u32 = WM_APP + 5;
 /// `lparam` is a `Box<folder::Changed>`.
 const WM_FOLDER_CHANGED: u32 = WM_APP + 6;
+/// `lparam` is a `Box<folder::Walked>`.
+const WM_FOLDER_WALKED: u32 = WM_APP + 7;
 /// How long to wait for others that start at the same time, in milliseconds.
 const WAIT_FOR_OTHERS: u32 = 5000;
 
@@ -2047,6 +2049,8 @@ impl App {
                 menu.item(cmd::NEW_WINDOW, "New window", true, false);
                 menu.item(cmd::OPEN, "Open…\tCtrl+O", true, false);
                 menu.item(cmd::OPEN_FOLDER, "Open folder…\tCtrl+Shift+O", true, false);
+                let has_folder = self.has_folder() && !self.shows_guide();
+                menu.item(cmd::FIND_FILE, "Find a file…\tCtrl+Shift+P", has_folder, false);
                 let mut recent = Menu::new()?;
                 let paths = self.settings.borrow().recent.clone();
                 for (index, path) in paths.iter().enumerate() {
@@ -2264,6 +2268,7 @@ impl App {
             cmd::SETTINGS => self.show_settings(0),
             cmd::EXPLORER_SETTINGS => self.show_settings(settings_window::EXPLORER_PAGE),
             cmd::EXPLORER_SIDE => self.switch_explorer_side(),
+            cmd::FIND_FILE => self.start_finding(),
             cmd::EXIT => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
@@ -2637,6 +2642,7 @@ impl App {
             WM_PARSED => self.parsed(*unsafe { Box::from_raw(lparam.0 as *mut Parsed) }),
             WM_FOLDER_READ => self.folder_was_read(*unsafe { Box::from_raw(lparam.0 as *mut folder::Read) }),
             WM_FOLDER_CHANGED => self.folder_changed(*unsafe { Box::from_raw(lparam.0 as *mut folder::Changed) }),
+            WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_VIEWER_SCROLLED => {

@@ -58,6 +58,8 @@ pub struct Changes {
     folders: HashSet<String>,
     /// Whether there were too many to know them.
     pub is_all: bool,
+    /// Whether one of them isn't in a folder that is skipped.
+    pub is_seen: bool,
 }
 
 impl Changes {
@@ -66,6 +68,7 @@ impl Changes {
         let path = root.join(name);
         let folder = name.parent().unwrap_or(Path::new(""));
         self.is_all |= folder.iter().any(is_short);
+        self.is_seen |= !name.iter().any(is_skipped);
         self.folders.insert(small(path.parent().unwrap_or(root)));
         self.names.insert(small(&path));
     }

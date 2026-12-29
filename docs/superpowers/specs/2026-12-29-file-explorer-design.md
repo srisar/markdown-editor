@@ -52,9 +52,15 @@ Not in this step: searching inside all files, marks for Git, several folders at 
 
 ### Finding a file
 
-The button turns the top of the tree into a search box. The list shows files from all folders whose name has the typed
-letters, with their folder in grey. Enter or a double click opens one, Esc goes back to the tree. It looks into the same
-folders as the tree shows.
+The button, **File > Find a file** and Ctrl+Shift+P open a search box above the tree. The list shows files from all
+folders whose name has the typed letters, with their folder in grey. It looks into the same folders as the tree shows.
+
+- Of several words, all have to be in the name. A word with a slash, such as `app/index`, looks at the folder too.
+- Names that are or begin with the letters come first, then those with a word that does, then the rest.
+- Up, Down and the Page keys select while one types. Enter or a double click opens the file, and the tree comes back
+  with that file selected. Esc goes back without opening one. What was typed is still there the next time.
+- The menu of a file only has what leaves it as it is: open, copy path, show in folder.
+- Files that other programs make or delete meanwhile come and go in the list, too.
 
 ### Changing files
 
@@ -123,6 +129,9 @@ For the control:
   Each result carries a number, so one for a folder that was closed meanwhile is dropped.
 - `src/file_work.rs`: new, rename and delete, with `IFileOperation` for the recycle bin.
 - `src/app/explorer.rs`: the panel, with its keys, mouse, menus and typing of names.
+- `core/src/file_search.rs`: which names fit the letters, and in which order.
+- `src/app/explorer/finder.rs`: the search box. All files are looked through when it opens, and forgotten when it
+  closes.
 - `src/app/explorer/reading.rs`: when folders are read, and what follows. A folder is never read twice at the same time,
   as the older answer could come last.
 - `src/app.rs`: `arrange` gives the text, the preview and the tabs what the panel leaves. The bar for Find and Replace stays

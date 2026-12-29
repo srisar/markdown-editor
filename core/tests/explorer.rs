@@ -98,6 +98,19 @@ fn all_folders_are_read_again_if_the_changes_are_not_known() {
 }
 
 #[test]
+fn changes_in_skipped_folders_are_told_apart() {
+    let is_seen = |names: &[&str]| {
+        let mut changes = Changes::default();
+        for name in names {
+            changes.add(&root(), &name.split('/').collect::<PathBuf>());
+        }
+        changes.is_seen
+    };
+    assert!(!is_seen(&[".git/index.lock", "node_modules/a/b.js", "app/Node_Modules/c.js"]));
+    assert!(is_seen(&[".git/index.lock", "src/main.rs"]));
+}
+
+#[test]
 fn a_folder_that_comes_back_is_open_and_read_again() {
     let mut tree = tree();
     tree.open(&at("src"));

@@ -210,6 +210,28 @@ fn edge(look: &Look) -> i32 {
     look.scale(EDGE)
 }
 
+/// Writes what an empty search box is for. Windows would do it in a grey that is hard to read on a dark background.
+pub fn paint_cue(edit: HWND, cue: &str, look: &Look) {
+    unsafe {
+        if GetWindowTextLengthW(edit) > 0 {
+            return;
+        }
+        let mut units: Vec<u16> = cue.encode_utf16().collect();
+        let mut area = RECT::default();
+        // Where typed text goes.
+        SendMessageW(edit, EM_GETRECT, None, Some(LPARAM(&raw mut area as isize)));
+        let _ = HideCaret(Some(edit));
+        let dc = GetDC(Some(edit));
+        let before = SelectObject(dc, look.text.into());
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(bgr(look.theme().muted) as u32));
+        DrawTextW(dc, &mut units, &mut area, DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, before);
+        ReleaseDC(Some(edit), dc);
+        let _ = ShowCaret(Some(edit));
+    }
+}
+
 /// Tells screen readers what a control without a label is for.
 pub fn name_window(window: HWND, name: &str) -> Result<()> {
     unsafe {
@@ -310,29 +332,6 @@ impl Picker<'_> {
     /// Tells screen readers what the search box is for.
     fn name_search(&self) -> Result<()> {
         name_window(self.edit, &self.cue())
-    }
-
-    /// Writes what the empty search box is for. Windows would do it in a grey that is hard to read on a dark
-    /// background.
-    unsafe fn paint_cue(&self) {
-        unsafe {
-            if GetWindowTextLengthW(self.edit) > 0 {
-                return;
-            }
-            let mut units: Vec<u16> = self.cue().encode_utf16().collect();
-            let mut area = RECT::default();
-            // Where typed text goes.
-            self.ask(self.edit, EM_GETRECT, 0, &raw mut area as isize);
-            let _ = HideCaret(Some(self.edit));
-            let dc = GetDC(Some(self.edit));
-            let before = SelectObject(dc, self.look.text.into());
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(bgr(self.look.theme().muted) as u32));
-            DrawTextW(dc, &mut units, &mut area, DT_SINGLELINE | DT_NOPREFIX);
-            SelectObject(dc, before);
-            ReleaseDC(Some(self.edit), dc);
-            let _ = ShowCaret(Some(self.edit));
-        }
     }
 
     /// What is in the search box.
@@ -847,7 +846,7 @@ extern "system" fn edit_procedure(
             WM_KEYDOWN if picker.key(VIRTUAL_KEY(wparam.0 as u16)) => LRESULT(0),
             WM_PAINT => {
                 let result = DefSubclassProc(edit, message, wparam, lparam);
-                picker.paint_cue();
+                paint_cue(edit, &picker.cue(), picker.look);
                 result
             }
             // Without this, Windows beeps for keys the box can't use.

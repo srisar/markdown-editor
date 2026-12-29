@@ -6,6 +6,7 @@ pub mod comments;
 pub mod edit;
 pub mod emoji;
 pub mod explorer;
+pub mod file_search;
 pub mod flow;
 pub mod indent;
 pub mod insert;

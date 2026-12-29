@@ -170,7 +170,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::MOVE_DOWN => ARROW_DOWN,
         cmd::COLUMN_LEFT => ARROW_LEFT,
         cmd::COLUMN_RIGHT => ARROW_RIGHT,
-        cmd::FIND => FIND,
+        cmd::FIND | cmd::FIND_FILE => FIND,
         cmd::FIND_NEXT => DOWN,
         cmd::FIND_PREVIOUS => UP,
         cmd::REPLACE => REPLACE,

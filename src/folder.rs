@@ -1,4 +1,5 @@
 //! Reads and watches folders for the explorer, on threads of their own, as a drive can take long to answer.
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -6,9 +7,11 @@ use std::os::windows::fs::{FileTypeExt, MetadataExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mdcore::explorer::{Changes, Entry, is_skipped};
+use mdcore::file_search::Files;
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
 use windows::Win32::Storage::FileSystem::*;
@@ -65,6 +68,78 @@ fn send<T>(window: isize, message: u32, content: T) {
             drop(Box::from_raw(content));
         }
     }
+}
+
+/// All files of a folder and of those in it.
+pub struct Walked {
+    /// That of the request.
+    pub number: usize,
+    pub files: Files,
+    /// How long it took.
+    pub time: Duration,
+}
+
+/// Looks through folders until it is done or dropped.
+pub struct Walk(Arc<AtomicBool>);
+
+impl Drop for Walk {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// How many files, and how many folders, are looked at. A whole drive could have millions.
+pub const MOST: usize = 100_000;
+
+/// Waits for `delay`, looks through a folder and sends `message` to the window, with a `Box<Walked>` in `lparam`.
+pub fn walk_later(
+    window: HWND, message: u32, number: usize, folder: PathBuf, shows_hidden: bool, delay: Duration,
+) -> Walk {
+    let (window, stop) = (window.0 as isize, Arc::new(AtomicBool::new(false)));
+    let walk_there = Walk(stop.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let start = Instant::now();
+        if let Some(files) = walk(&folder, shows_hidden, MOST, &stop) {
+            send(window, message, Walked { number, files, time: start.elapsed() });
+        }
+    });
+    walk_there
+}
+
+/// The files that the tree would show if all folders were open, sorted by their names. Those further up are looked at
+/// first. `None` if it was stopped.
+fn walk(root: &Path, shows_hidden: bool, most: usize, stop: &AtomicBool) -> Option<Files> {
+    let mut files = Files::default();
+    let mut waiting = VecDeque::from([PathBuf::new()]);
+    while let Some(folder) = waiting.pop_front() {
+        // What can't be read has no files that could be opened.
+        let mut entries = list(&root.join(&folder)).unwrap_or_default();
+        entries.retain(|(entry, _)| shows_hidden || !entry.is_hidden);
+        let number = files.add_folder(folder.clone());
+        for (entry, is_link) in entries {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            // Links to folders can lead in circles.
+            if entry.is_folder && !is_link {
+                if number + waiting.len() + 1 < most {
+                    waiting.push_back(folder.join(entry.name));
+                } else {
+                    files.is_cut = true;
+                }
+            } else if !entry.is_folder {
+                if files.len() == most {
+                    files.is_cut = true;
+                    waiting.clear();
+                    break;
+                }
+                files.add(number, entry.name);
+            }
+        }
+    }
+    files.sort_by_key(order);
+    Some(files)
 }
 
 /// What other programs did in a folder.
@@ -194,20 +269,27 @@ fn signal(event: &OwnedHandle) {
     }
 }
 
-/// Folders first, and each in the order of their names.
-fn read(folder: &Path) -> io::Result<Vec<Entry>> {
+/// What is in a folder in any order, and whether each is a link to another place.
+fn list(folder: &Path) -> io::Result<Vec<(Entry, bool)>> {
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         // Windows gave these together with the name, so they cost nothing.
         let (kind, attributes) = (entry.file_type()?, entry.metadata()?.file_attributes());
         let name = entry.file_name();
-        entries.push(Entry {
+        let entry = Entry {
             is_folder: kind.is_dir() || kind.is_symlink_dir(),
             is_hidden: attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM).0 != 0 || is_skipped(&name),
             name,
-        });
+        };
+        entries.push((entry, kind.is_symlink()));
     }
+    Ok(entries)
+}
+
+/// Folders first, and each in the order of their names.
+fn read(folder: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries: Vec<_> = list(folder)?.into_iter().map(|(entry, _)| entry).collect();
     entries.sort_by_cached_key(|entry| (!entry.is_folder, order(&entry.name), entry.name.clone()));
     Ok(entries)
 }
@@ -245,6 +327,31 @@ mod tests {
         let mut theirs: Vec<_> = names.to_vec();
         theirs.sort_by(|one, other| unsafe { StrCmpLogicalW(&HSTRING::from(*one), &HSTRING::from(*other)) }.cmp(&0));
         assert_eq!(ours, theirs);
+    }
+
+    #[test]
+    fn all_files_are_collected_but_not_those_of_skipped_folders() {
+        let dir = std::env::temp_dir().join(format!("stryk-test-{}-walk", std::process::id()));
+        for folder in ["src/app", ".git", "docs"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        for file in ["b10.txt", "src/b9.txt", "src/app/a.txt", ".git/config", "docs/c.txt"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let names = |shows_hidden, most| {
+            let files = walk(&dir, shows_hidden, most, &stop).unwrap();
+            let name = |file| files.path(file).to_string_lossy().replace('\\', "/");
+            (files.find("").into_iter().map(name).collect::<Vec<_>>(), files.is_cut)
+        };
+        let all = ["src/app/a.txt", "src/b9.txt", "b10.txt", "docs/c.txt"];
+        assert_eq!(names(false, 100), (all.map(String::from).to_vec(), false));
+        assert!(names(true, 100).0.contains(&".git/config".to_string()));
+        // Those further up come first.
+        assert_eq!(names(false, 1), (vec!["b10.txt".to_string()], true));
+        stop.store(true, Ordering::Relaxed);
+        assert!(walk(&dir, false, 100, &stop).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

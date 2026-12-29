@@ -15,9 +15,11 @@ use crate::picker::name_window;
 use crate::tip::Tip;
 
 mod changing;
+mod finder;
 mod reading;
 
 use changing::{NameBox, folder_of, name_frame};
+use finder::Finder;
 use reading::Reading;
 
 /// Sizes at 96 dots per inch: the least width of the panel, what is left for the text, and how much of the inner edge
@@ -44,6 +46,8 @@ enum Part {
     Name,
     /// The button for a new file.
     New,
+    /// The button for finding a file.
+    Find,
     More,
     /// The button for opening a folder, while there is none.
     Open,
@@ -59,6 +63,7 @@ pub(super) struct Explorer {
     tip: Tip,
     /// Where the name of something new is typed, or another name.
     name: NameBox,
+    finder: Finder,
     /// Whether it is wanted. There can be no room for it.
     is_shown: Cell<bool>,
     tree: RefCell<Option<Tree>>,
@@ -125,6 +130,7 @@ impl Explorer {
                 bar: ScrollBar::new(hwnd, list, hwnd, false)?,
                 tip: Tip::new(hwnd),
                 name: NameBox::new(hwnd, instance)?,
+                finder: Finder::new(hwnd, instance)?,
                 is_shown: Cell::default(),
                 tree: RefCell::default(),
                 rows: RefCell::default(),
@@ -155,8 +161,8 @@ impl Explorer {
         self.tip.set_look(look);
         self.bar.set_look(look.theme(), back(look));
         self.ask(LB_SETITEMHEIGHT, 0, look.scale(ROW) as isize);
-        unsafe {
-            SendMessageW(self.name.edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1)));
+        for edit in [self.name.edit, self.finder.edit] {
+            unsafe { SendMessageW(edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1))) };
         }
         self.redraw();
     }
@@ -174,7 +180,18 @@ impl Explorer {
 
     /// Whether the keyboard works in the panel when it is in this window.
     pub fn is_part(&self, window: HWND) -> bool {
-        window == self.list || window == self.name.edit
+        [self.list, self.name.edit, self.finder.edit].contains(&window)
+    }
+
+    /// Where the keyboard works in the panel at the moment.
+    fn target(&self) -> HWND {
+        if self.name.is_open() {
+            self.name.edit
+        } else if self.finder.is_open() {
+            self.finder.edit
+        } else {
+            self.list
+        }
     }
 
     pub fn remember_focus(&self) {
@@ -183,7 +200,7 @@ impl Explorer {
 
     /// Gives the keyboard back to the list. Returns false if that didn't have it.
     pub fn restore_focus(&self) -> bool {
-        let is_back = self.had_focus.take() && unsafe { IsWindowVisible(self.list) }.as_bool();
+        let is_back = self.had_focus.take() && unsafe { IsWindowVisible(self.target()) }.as_bool();
         if is_back {
             self.focus();
         }
@@ -192,7 +209,7 @@ impl Explorer {
 
     fn focus(&self) {
         unsafe {
-            let _ = SetFocus(Some(if self.name.is_open() { self.name.edit } else { self.list }));
+            let _ = SetFocus(Some(self.target()));
         }
     }
 
@@ -201,15 +218,15 @@ impl Explorer {
     }
 
     fn row_at(&self, x: i32, y: i32) -> Option<usize> {
-        let place = (y as u16 as isize) << 16 | x as u16 as isize;
-        let found = self.ask(LB_ITEMFROMPOINT, 0, place);
-        // The other half says that the mouse is outside of the rows.
-        (found >> 16 == 0 && !self.rows.borrow().is_empty()).then_some(found as u16 as usize).filter(|&row| {
-            let mut area = RECT::default();
-            // Windows only counts to 65535 above.
-            let is_row = self.ask(LB_GETITEMRECT, row, &raw mut area as isize) != LB_ERR as isize;
-            is_row && (area.top..area.bottom).contains(&y)
-        })
+        let mut area = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.list, &mut area);
+        }
+        // Asked for the row at a place, Windows would only count to 65535.
+        let Scroll { lines, first, .. } = self.scroll();
+        let height = self.ask(LB_GETITEMHEIGHT, 0, 0).max(1) as i32;
+        let is_in = (0..area.right).contains(&x) && (0..area.bottom).contains(&y);
+        Some(first + (y / height) as usize).filter(|&row| is_in && row < lines)
     }
 
     fn scroll(&self) -> Scroll {
@@ -402,7 +419,8 @@ impl App {
         let (panel, (width, height)) = (&self.explorer, self.explorer.size());
         let is_empty = panel.rows.borrow().is_empty();
         let gap = self.scale(EDGE);
-        let (top, pixel) = (self.scale(HEADER) + gap, self.scale(1).max(1));
+        let top = self.scale(HEADER) + gap + self.place_find_box();
+        let pixel = self.scale(1).max(1);
         // The line along the text stays free, and the scroll bar also leaves the place for dragging.
         let (left, right, bar_right) =
             if self.is_explorer_right() { (pixel, width, width) } else { (0, width - pixel, width - self.scale(GRIP)) };
@@ -558,6 +576,7 @@ impl App {
         };
         self.list_rows(None);
         self.read_new(unread);
+        self.find_again();
     }
 
     fn set_tree(&self, mut tree: Option<Tree>) {
@@ -565,6 +584,8 @@ impl App {
         if let Some(tree) = &mut tree {
             tree.shows_hidden = self.settings.borrow().explorer_hidden;
         }
+        self.end_finding();
+        panel.finder.forget();
         panel.number.set(panel.number.get() + 1);
         panel.reading.take();
         panel.tree.replace(tree);
@@ -578,6 +599,7 @@ impl App {
     }
 
     pub(super) fn close_folders(&self) {
+        self.end_finding();
         if let Some(tree) = self.explorer.tree.borrow_mut().as_mut() {
             tree.close_all();
         }
@@ -590,7 +612,8 @@ impl App {
     fn list_rows(&self, chosen: Option<&Path>) {
         let panel = &self.explorer;
         let is_there = !self.needs_folder();
-        let mut rows = panel.tree.borrow().as_ref().filter(|_| is_there).map(Tree::rows).unwrap_or_default();
+        let rows_of = |tree: &Tree| if panel.finder.is_open() { panel.finder.rows(tree.root()) } else { tree.rows() };
+        let mut rows = panel.tree.borrow().as_ref().filter(|_| is_there).map(rows_of).unwrap_or_default();
         let has_place = panel.name.add_row(&mut rows, panel.tree.borrow().as_ref());
         if !has_place {
             self.drop_name_box();
@@ -598,6 +621,8 @@ impl App {
         let before = panel.selected().map(|row| panel.rows.borrow()[row].path.clone());
         let first = self.first_row_in(&rows);
         let selected = chosen.or(before.as_deref()).and_then(|path| tree::position(&rows, path));
+        // Enter opens the one that fits best.
+        let selected = selected.or((panel.finder.has_letters() && !rows.is_empty()).then_some(0));
         panel.hot_row.set(None);
         panel.ask(WM_SETREDRAW, 0, 0);
         let count = rows.len();
@@ -615,7 +640,7 @@ impl App {
             self.show_row(row);
         }
         let is_empty = panel.rows.borrow().is_empty();
-        if is_empty && panel.has_focus() {
+        if is_empty && panel.has_focus() && !panel.finder.is_open() {
             self.focus_document();
         } else if !is_empty && self.explorer_width() > 0 && panel.wants_focus.take() {
             panel.focus();
@@ -653,7 +678,14 @@ impl App {
             return self.set_folder_open(&row.path, !row.is_open);
         }
         match starts_as_text(&row.path) {
-            Ok(true) => self.open_file(&row.path),
+            Ok(true) => {
+                let was_finding = self.end_finding();
+                self.open_file(&row.path);
+                if was_finding {
+                    self.reveal(row.path, false);
+                    self.focus_document();
+                }
+            }
             Ok(false) => self.notify(&format!("{} isn't text", row.name())),
             Err(error) => {
                 self.notify(&format!("Can't open {}: {error}", row.name()));
@@ -797,7 +829,9 @@ impl App {
             LB_GETTEXT | LB_GETTEXTLEN => {
                 let rows = panel.rows.borrow();
                 let Some(row) = rows.get(wparam.0) else { return Some(LRESULT(LB_ERR as isize)) };
-                let units: Vec<u16> = spoken(row).encode_utf16().collect();
+                let folder = if panel.finder.is_open() { self.folder_in_tree(&row.path) } else { None };
+                let text = folder.map_or_else(|| spoken(row), |folder| format!("{}, in {folder}", row.name()));
+                let units: Vec<u16> = text.encode_utf16().collect();
                 if message == LB_GETTEXT {
                     // Whoever asks has made room for as many letters as the other message says, and a zero.
                     let room = lparam.0 as *mut u16;
@@ -834,6 +868,9 @@ impl App {
     /// Returns false for keys that the list handles by itself.
     fn tree_key(&self, key: VIRTUAL_KEY) -> bool {
         let panel = &self.explorer;
+        if panel.finder.is_open() {
+            return self.finder_key(key);
+        }
         if key == VK_ESCAPE {
             self.focus_document();
             return true;
@@ -885,6 +922,12 @@ impl App {
                     self.name_typed();
                 }
             }
+            WM_COMMAND if lparam.0 == panel.finder.edit.0 as isize => {
+                if (wparam.0 >> 16) as u32 == EN_CHANGE {
+                    self.finder_typed();
+                }
+            }
+            WM_TIMER => self.finder_waited(),
             WM_CTLCOLOREDIT => unsafe {
                 let (dc, look) = (HDC(wparam.0 as _), self.menu_look());
                 let colour = COLORREF(bgr(look.theme().editor) as u32);
@@ -947,6 +990,12 @@ impl App {
                 match pressed.filter(|_| self.explorer_part_at(x, y) == pressed) {
                     Some(Part::Open) => self.choose_folder(),
                     Some(Part::New) => self.start_new_here(false),
+                    Some(Part::Find) if panel.finder.is_open() => {
+                        self.end_finding();
+                    }
+                    Some(Part::Find) => self.start_finding(),
+                    // The frame around the box.
+                    None if panel.finder.is_open() => panel.focus(),
                     _ => {}
                 }
             }
@@ -973,16 +1022,17 @@ impl App {
             return;
         }
         // Only the buttons look different below the mouse.
-        if [before, part].iter().any(|part| matches!(part, Some(Part::New | Part::More | Part::Open))) {
+        if [before, part].iter().any(|part| matches!(part, Some(Part::New | Part::Find | Part::More | Part::Open))) {
             unsafe {
                 let _ = InvalidateRect(Some(panel.hwnd), None, false);
             }
         }
-        let header = RECT { left: 0, top: 0, right: self.new_button().left, bottom: self.scale(HEADER) };
+        let header = RECT { left: 0, top: 0, right: self.find_button().left, bottom: self.scale(HEADER) };
         match (part, panel.tree.borrow().as_ref()) {
             (Some(Part::Name), Some(tree)) => panel.tip.show(0, header, &tree.root().to_string_lossy()),
             (Some(Part::More), _) => panel.tip.show(1, self.more_button(), "More"),
             (Some(Part::New), _) => panel.tip.show(2, self.new_button(), "New file"),
+            (Some(Part::Find), _) => panel.tip.show(3, self.find_button(), "Find a file (Ctrl+Shift+P)"),
             _ => panel.tip.hide(),
         }
     }
@@ -996,6 +1046,11 @@ impl App {
     fn new_button(&self) -> RECT {
         let (more, step) = (self.more_button(), self.scale(MORE + 2));
         RECT { left: more.left - step, right: more.right - step, ..more }
+    }
+
+    fn find_button(&self) -> RECT {
+        let (new, step) = (self.new_button(), self.scale(MORE + 2));
+        RECT { left: new.left - step, right: new.right - step, ..new }
     }
 
     fn open_button(&self) -> RECT {
@@ -1015,6 +1070,8 @@ impl App {
             Some(Part::More)
         } else if is_in(self.new_button()) {
             Some(Part::New)
+        } else if is_in(self.find_button()) {
+            Some(Part::Find)
         } else {
             (y < self.scale(HEADER)).then_some(Part::Name)
         }
@@ -1074,15 +1131,22 @@ impl App {
             let _ = ClientToScreen(panel.list, &mut at);
         }
         let row = row.map(|row| panel.rows.borrow()[row].clone());
+        // Among the files that were found, only what leaves them as they are.
+        let is_tree = !panel.finder.is_open();
+        if !is_tree && row.is_none() {
+            return;
+        }
         let Ok(mut menu) = Menu::new() else { return };
         if let Some(row) = &row {
             menu.item(cmd::TREE_OPEN, if row.is_open { "Close" } else { "Open" }, true, false);
             menu.separator();
         }
-        menu.item(cmd::TREE_NEW_FILE, "New file", true, false);
-        menu.item(cmd::TREE_NEW_FOLDER, "New folder", true, false);
-        menu.separator();
-        if row.is_some() {
+        if is_tree {
+            menu.item(cmd::TREE_NEW_FILE, "New file", true, false);
+            menu.item(cmd::TREE_NEW_FOLDER, "New folder", true, false);
+            menu.separator();
+        }
+        if row.is_some() && is_tree {
             menu.item(cmd::TREE_RENAME, "Rename\tF2", true, false);
             menu.item(cmd::TREE_DELETE, "Delete\tDel", true, false);
             menu.separator();
@@ -1128,17 +1192,25 @@ impl App {
         let edge = if is_right { RECT { right: pixel, ..whole } } else { RECT { left: width - pixel, ..whole } };
         canvas.fill(edge, &[theme.border]);
         let needs_folder = self.needs_folder();
-        let (new, more, open) = (self.new_button(), self.more_button(), self.open_button());
+        let (find, new, more) = (self.find_button(), self.new_button(), self.more_button());
+        let open = self.open_button();
+        let is_finding = panel.finder.is_open();
         if needs_folder {
             let pressed = panel.pressed.get() == Some(Part::Open);
             let button = Button { is_glass: false, pressed, focus: panel.hot.get() == Some(Part::Open), round: ROUND };
             gloss.draw_button(&mut canvas, open, button, look.dpi);
         } else {
             canvas.fill(RECT { top: header - pixel, bottom: header, ..whole }, &[theme.border]);
-            for (part, area) in [(Part::New, new), (Part::More, more)] {
-                if panel.hot.get() == Some(part) {
-                    canvas.shape(area, Round::all(look.scale(ROUND)), &[hover(&look)], 256);
+            for (part, area) in [(Part::Find, find), (Part::New, new), (Part::More, more)] {
+                let is_on = part == Part::Find && is_finding;
+                if is_on || panel.hot.get() == Some(part) {
+                    let fill = if is_on { mix(back(&look), gloss.accent, 60) } else { hover(&look) };
+                    canvas.shape(area, Round::all(look.scale(ROUND)), &[fill], 256);
                 }
+            }
+            if is_finding {
+                let border = if panel.has_focus() { gloss.accent } else { theme.border };
+                canvas.framed(self.find_frame(), Round::all(look.scale(ROUND)), pixel, border, &[theme.editor]);
             }
         }
         unsafe {
@@ -1162,15 +1234,26 @@ impl App {
                 write(dc, text, look.text, area, theme.muted, middle);
                 write(dc, OPEN_LABEL, look.text, open, theme.text, DT_CENTER | line);
             } else if let Some(tree) = panel.tree.borrow().as_ref() {
-                let area = RECT { left: side, right: new.left - look.scale(4), bottom: header, ..whole };
+                let area = RECT { left: side, right: find.left - look.scale(4), bottom: header, ..whole };
                 let root = tree.root();
                 let name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy();
                 write(dc, &name, look.text, area, theme.text, line);
+                let colour = if is_finding { theme.text } else { theme.muted };
+                write(dc, icons::FIND, look.small_icons, find, colour, DT_CENTER | line);
                 write(dc, icons::NEW_FILE, look.small_icons, new, theme.muted, DT_CENTER | line);
                 write(dc, icons::MORE, look.icons, more, theme.muted, DT_CENTER | line);
-                if tree.was_read(root) && panel.rows.borrow().is_empty() {
-                    let area = RECT { left: side, right: width - side, top: header + look.scale(28), ..whole };
-                    write(dc, "This folder is empty", look.text, area, theme.muted, middle);
+                let is_empty = tree.was_read(root) && panel.rows.borrow().is_empty();
+                let mut top = header;
+                if is_finding {
+                    let frame = self.find_frame();
+                    let icon = RECT { right: frame.left + look.scale(finder::ICON), ..frame };
+                    write(dc, icons::FIND, look.small_icons, icon, theme.muted, DT_CENTER | line);
+                    top = frame.bottom;
+                }
+                if is_empty {
+                    let area = RECT { left: side, right: width - side, top: top + look.scale(28), ..whole };
+                    let text = if is_finding { panel.finder.message() } else { "This folder is empty" };
+                    write(dc, text, look.text, area, theme.muted, middle);
                 }
             }
             let _ = BitBlt(screen, 0, 0, width, height, Some(dc), 0, 0, SRCCOPY);
@@ -1226,7 +1309,9 @@ impl App {
         let colour = icons::colour(kind, theme.dark).filter(|_| look.coloured.get() && !is_current).unwrap_or(quiet);
         let line = DT_VCENTER | DT_SINGLELINE;
         let left = look.scale(EDGE + STEP * row.depth as i32);
-        let arrow = RECT { left, right: left + look.scale(ARROW), ..whole };
+        // Only files are found, and those have no arrow.
+        let is_finding = panel.finder.is_open();
+        let arrow = RECT { left, right: left + look.scale(if is_finding { 3 } else { ARROW }), ..whole };
         let picture = RECT { left: arrow.right, right: arrow.right + look.scale(ICON), ..whole };
         let is_unsaved = panel.unsaved.borrow().contains(&path);
         let right = width - look.scale(if is_unsaved { 28 } else { 10 });
@@ -1251,6 +1336,13 @@ impl App {
             let name = RECT { left: picture.right + look.scale(GAP), right, ..whole };
             if !is_naming {
                 write(dc, &row.name(), look.text, name, text, line | DT_END_ELLIPSIS);
+            }
+            if is_finding && let Some(folder) = self.folder_in_tree(&row.path) {
+                let area = RECT { left: name.left + look.text_width(&row.name()) + look.scale(8), ..name };
+                // Less than this only has dots in it.
+                if area.right - area.left > look.scale(24) {
+                    write(dc, &folder, look.text, area, quiet, line | DT_PATH_ELLIPSIS);
+                }
             }
             let _ = BitBlt(item.hDC, area.left, area.top, width, height, Some(dc), 0, 0, SRCCOPY);
             SelectObject(dc, before);

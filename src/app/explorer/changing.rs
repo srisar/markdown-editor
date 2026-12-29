@@ -106,6 +106,7 @@ impl App {
     /// Asks for the name of a new file or folder in `folder`.
     pub(super) fn start_new(&self, folder: &Path, is_folder: bool) {
         self.end_naming();
+        self.end_finding();
         let is_unread = match self.explorer.tree.borrow_mut().as_mut() {
             Some(tree) => {
                 if folder != tree.root() {
@@ -124,6 +125,7 @@ impl App {
     /// The same in the folder that is selected, or that has the selected file.
     pub(super) fn start_new_here(&self, is_folder: bool) {
         self.end_naming();
+        self.end_finding();
         let panel = &self.explorer;
         let chosen = panel.selected().map(|row| folder_of(&panel.rows.borrow()[row]));
         let folder = chosen.or_else(|| panel.tree.borrow().as_ref().map(|tree| tree.root().to_path_buf()));
@@ -309,7 +311,7 @@ impl App {
                 }
             }
             // The letters that come with these keys. Windows would beep.
-            WM_CHAR if matches!(wparam.0, 1 | 9 | 10 | 13 | 27 | 127) => {}
+            WM_CHAR if is_silent(wparam) => {}
             WM_CONTEXTMENU => {
                 let _ = menu::show_for_text_box(edit, self.hwnd, &self.menu_look(), lparam);
             }
@@ -426,6 +428,11 @@ impl App {
         let buttons = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
         self.ask(&format!("{question}\n\nDelete it, and lose these changes?"), buttons) == IDYES
     }
+}
+
+/// Whether a letter comes from a key that a text box can't use, or that did something else.
+pub(super) fn is_silent(letter: WPARAM) -> bool {
+    matches!(letter.0, 1 | 9 | 10 | 13 | 27 | 127)
 }
 
 /// The folder for something new beside a row, or in it.
