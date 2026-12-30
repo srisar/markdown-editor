@@ -289,7 +289,9 @@ impl App {
 
     /// Positions the panel below the text and what is in it.
     pub(super) fn arrange_panel(&self) {
-        let (panel, height, across) = (&self.panel, self.panel_height(), self.text_area());
+        let (panel, height) = (&self.panel, self.panel_height());
+        let is_full = self.settings.borrow().panel_full_width;
+        let across = if is_full { 0..self.client().right } else { self.text_area() };
         if height == 0 {
             let had_focus = panel.has_focus();
             unsafe {

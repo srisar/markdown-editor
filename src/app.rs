@@ -574,7 +574,10 @@ impl App {
         let (top, tabs) = (self.top(), self.tab_bar_height());
         let (area, before) = (self.text_area(), self.tab_bar.size().0);
         let (left, width) = (area.start, area.end - area.start);
-        self.arrange_explorer(top - tabs, client.bottom - self.scale(STATUS));
+        // The panel with the search can go below the explorer too.
+        let is_full = self.settings.borrow().panel_full_width;
+        let bottom = if is_full { self.text_bottom() } else { client.bottom - self.scale(STATUS) };
+        self.arrange_explorer(top - tabs, bottom);
         unsafe {
             let shown = if tabs > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let _ = SetWindowPos(
@@ -836,7 +839,8 @@ impl App {
         self.update_status();
         let places = |settings: &Settings| {
             let map = (settings.minimap, settings.minimap_width, settings.minimap_bar, settings.minimap_side);
-            (settings.toolbar, settings.toolbar_style, settings.wrap, map, settings.explorer_side)
+            let sides = (settings.explorer_side, settings.panel_full_width);
+            (settings.toolbar, settings.toolbar_style, settings.wrap, map, sides)
         };
         if places(&before) != places(settings) {
             self.arrange();

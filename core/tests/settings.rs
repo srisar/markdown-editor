@@ -55,6 +55,7 @@ fn settings_round_trip() {
         explorer: false,
         explorer_width: 300,
         panel_height: 180,
+        panel_full_width: false,
         explorer_side: Side::Right,
         explorer_one_click: true,
         explorer_hidden: true,

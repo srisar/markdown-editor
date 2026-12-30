@@ -212,6 +212,8 @@ pub struct Settings {
     pub explorer_width: i32,
     /// How high the panel below the text is.
     pub panel_height: i32,
+    /// Whether it goes below the explorer too.
+    pub panel_full_width: bool,
     pub explorer_side: Side,
     /// Open files with one click. Folders always need only one.
     pub explorer_one_click: bool,
@@ -278,6 +280,7 @@ impl Default for Settings {
             explorer: true,
             explorer_width: 240,
             panel_height: 220,
+            panel_full_width: true,
             explorer_side: Side::Left,
             explorer_one_click: false,
             explorer_hidden: false,
@@ -393,6 +396,7 @@ impl Settings {
                 ("panel_height", _) => read_number(value, 90, 2000, &mut s.panel_height),
                 ("explorer_side", "left") => s.explorer_side = Side::Left,
                 ("explorer_side", "right") => s.explorer_side = Side::Right,
+                ("panel_full_width", _) => read_bool(value, &mut s.panel_full_width),
                 ("explorer_one_click", _) => read_bool(value, &mut s.explorer_one_click),
                 ("explorer_hidden", _) => read_bool(value, &mut s.explorer_hidden),
                 ("explorer_reopen", _) => read_bool(value, &mut s.explorer_reopen),
@@ -464,6 +468,7 @@ impl Settings {
             ("files_in_new_window", self.files_in_new_window),
             ("folders_in_new_window", self.folders_in_new_window),
             ("explorer", self.explorer),
+            ("panel_full_width", self.panel_full_width),
             ("explorer_one_click", self.explorer_one_click),
             ("explorer_hidden", self.explorer_hidden),
             ("explorer_reopen", self.explorer_reopen),

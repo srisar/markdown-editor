@@ -87,6 +87,7 @@ const IN_MENU: i32 = 83;
 const FILES_IN: i32 = 84;
 const FOLDERS_IN: i32 = 85;
 const FOUND: i32 = 86;
+const PANEL_WIDTH: i32 = 87;
 const PLACES: [&str; 2] = ["The window I used last", "A new window"];
 /// Not next to the others, which are followed by `CHECKS`.
 const SCRIPT_TABLE: i32 = 29;
@@ -431,6 +432,10 @@ pub fn show(
     let clicks = ["Double click", "Single click"];
     explorer.list(&dialog, CLICKS, "Open files with", &clicks, settings.explorer_one_click as usize)?;
     explorer.checks(&dialog, HIDDEN..HIDDEN + 1, &mut settings)?;
+    let help = "For the search in all files. Ctrl+Shift+F opens it.";
+    explorer.section(&dialog, icons::SEARCH_FILES, "Bottom panel", help)?;
+    let widths = ["Full width", "Same as the text"];
+    explorer.list(&dialog, PANEL_WIDTH, "Width", &widths, !settings.panel_full_width as usize)?;
     let help = "With the same folders open in it. Only if Stryk isn't started with a file.";
     explorer.section(&dialog, icons::HISTORY, "When Stryk starts", help)?;
     explorer.checks(&dialog, LAST_FOLDER..LAST_FOLDER + 1, &mut settings)?;
@@ -818,6 +823,8 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.found_style = FoundStyle::ALL[chosen].1);
         } else if let (EXPLORER_SIDE, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.explorer_side = if chosen == 0 { Side::Left } else { Side::Right });
+        } else if let (PANEL_WIDTH, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.panel_full_width = chosen == 0);
         } else if let (CLICKS, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.explorer_one_click = chosen == 1);
         } else if let (FILES_IN, Some(chosen)) = (id, chosen()) {
