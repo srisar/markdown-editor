@@ -111,14 +111,14 @@ const INDENTS: std::ops::RangeInclusive<i32> = 1..=8;
 const BULLETS: [(&str, char); 3] = [("-  Dash", '-'), ("*  Star", '*'), ("+  Plus", '+')];
 const NUMBERS: [(&str, char); 2] = [("1.  Dot", '.'), ("1)  Bracket", ')')];
 
-const STYLES: [(&str, ToolbarStyle); 2] =
+pub const STYLES: [(&str, ToolbarStyle); 2] =
     [("Glossy buttons", ToolbarStyle::Glossy), ("Labelled groups", ToolbarStyle::Groups)];
 
-const THEMES: [(&str, ThemeChoice); 3] =
+pub const THEMES: [(&str, ThemeChoice); 3] =
     [("Match Windows theme", ThemeChoice::System), ("Light", ThemeChoice::Light), ("Dark", ThemeChoice::Dark)];
 
 /// For `Accent::ALL`, in the same order.
-const ACCENTS: [&str; Accent::ALL.len()] =
+pub const ACCENTS: [&str; Accent::ALL.len()] =
     ["Blue", "Teal", "Green", "Gold", "Orange", "Rose", "Purple", "Graphite"];
 const SAMPLE_WIDTH: i32 = INNER / ACCENTS.len() as i32;
 const SAMPLE_HEIGHT: i32 = 58;
@@ -771,10 +771,7 @@ impl Content for SettingsWindow<'_> {
                 _ => {}
             }
         } else if id == DEFAULT_APP {
-            if let Err(error) = default_app::choose(dialog.window()) {
-                let text = HSTRING::from(format!("Can't show the settings of Windows: {error}"));
-                unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Stryk"), MB_ICONWARNING) };
-            }
+            default_app::choose_or_tell(dialog.window());
         } else if id == IN_MENU {
             if let Err(error) = default_app::set_in_menu(dialog.is_checked(id)) {
                 dialog.set_checked(id, default_app::in_menu());

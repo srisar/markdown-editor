@@ -49,6 +49,8 @@ pub enum Role {
     Field,
     /// Shows a colour, to choose it.
     Sample { accent: Accent, name: &'static str, shown: bool },
+    /// One of several things to do, with an icon and the keys that do the same.
+    Choice { icon: &'static str, keys: &'static str },
     /// Opens a page.
     Link,
     /// `Content::draw_item` draws it. It opens a page too.
@@ -61,6 +63,10 @@ pub trait Content {
     fn paint(&self, _dialog: &Dialog, _dc: HDC) {}
     fn role(&self, _id: i32) -> Role {
         Role::Normal
+    }
+    /// The colour that a button lies on.
+    fn behind(&self, dialog: &Dialog, _id: i32) -> u32 {
+        dialog.look.theme().editor
     }
     /// The button that Enter presses unless another button has the focus.
     fn default_button(&self) -> i32;
@@ -600,24 +606,26 @@ impl Dialog {
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.window, &mut paint);
-            FillRect(dc, &paint.rcPaint, self.background.get());
-            content.paint(self, dc);
-            let focus = GetFocus();
-            for (edit, frame) in &*self.fields.borrow() {
-                self.look.show_box(dc, *frame, theme.editor, focus == *edit);
-            }
+            in_one_go(dc, paint.rcPaint, |dc| {
+                FillRect(dc, &paint.rcPaint, self.background.get());
+                content.paint(self, dc);
+                let focus = GetFocus();
+                for (edit, frame) in &*self.fields.borrow() {
+                    self.look.show_box(dc, *frame, theme.editor, focus == *edit);
+                }
+            });
             let _ = EndPaint(self.window, &paint);
         }
     }
 
-    unsafe fn draw_button(&self, item: &DRAWITEMSTRUCT, role: Role) {
+    unsafe fn draw_button(&self, item: &DRAWITEMSTRUCT, role: Role, behind: u32) {
         let theme = self.look.theme();
         let has = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
         if let Role::Field = role {
             return self.draw_field(item.hDC, item.rcItem, item.hwndItem, has(ODS_FOCUS));
         }
         if let Role::Sample { accent, name, shown } = role {
-            return self.draw_sample(item, accent, name, shown);
+            return self.draw_sample(item, accent, name, shown, behind);
         }
         if let Role::Link = role {
             return self.draw_link(item, self.is_hot(item.hwndItem) || has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT));
@@ -637,7 +645,7 @@ impl Dialog {
             gloss.surface(area.right, area.bottom, corner[0].y, client.bottom)
         } else {
             let mut canvas = Canvas::new(area.right, area.bottom);
-            canvas.fill(area, &[theme.editor]);
+            canvas.fill(area, &[behind]);
             canvas
         };
         if !is_page || is_glass || pressed || focus {
@@ -662,8 +670,15 @@ impl Dialog {
             }
             words.left += self.look.scale(PAGE_TEXT);
         }
+        let mut align = if is_page { DT_LEFT } else { DT_CENTER };
+        if let Role::Choice { icon, keys } = role {
+            self.icon(item.hDC, icon, self.page_icon(area));
+            words.left += self.look.scale(PAGE_TEXT);
+            words.right -= self.look.scale(12);
+            self.write(item.hDC, keys, words, self.look.text, gloss.muted, DT_RIGHT);
+            align = DT_LEFT;
+        }
         let colour = if is_glass { gloss.on_glass } else { theme.text };
-        let align = if is_page { DT_LEFT } else { DT_CENTER };
         self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.text, colour, align);
     }
 
@@ -681,18 +696,18 @@ impl Dialog {
         self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.text, theme.accent, DT_LEFT);
     }
 
-    fn draw_sample(&self, item: &DRAWITEMSTRUCT, accent: Accent, name: &str, shown: bool) {
+    fn draw_sample(&self, item: &DRAWITEMSTRUCT, accent: Accent, name: &str, shown: bool, behind: u32) {
         let (theme, scale) = (self.look.theme(), |size| self.look.scale(size));
         let has = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
         let all = item.rcItem;
         let gloss = self.look.gloss_in(accent);
         let mut canvas = Canvas::new(all.right, all.bottom);
-        canvas.fill(all, &[theme.editor]);
+        canvas.fill(all, &[behind]);
         let (width, margin, line) = (scale(SAMPLE[0]), scale(3), scale(1).max(1));
         let left = (all.right - width) / 2;
         let button = RECT { left, top: margin, right: left + width, bottom: margin + scale(SAMPLE[1]) };
         if has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT) {
-            canvas.framed(inside(button, -margin), Round::all(scale(8)), line, gloss.accent, &[theme.editor]);
+            canvas.framed(inside(button, -margin), Round::all(scale(8)), line, gloss.accent, &[behind]);
         }
         let round = Round::all(scale(5));
         canvas.shape(button, round, &gloss.raised, 256);
@@ -858,7 +873,7 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                         let item = DRAWITEMSTRUCT { hDC: dc, ..*item };
                         match content.role(item.CtlID as i32) {
                             Role::Own => content.draw_item(dialog, &item),
-                            role => dialog.draw_button(&item, role),
+                            role => dialog.draw_button(&item, role, content.behind(dialog, item.CtlID as i32)),
                         }
                     }),
                 }

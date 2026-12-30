@@ -161,6 +161,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::HELP => HELP,
         cmd::UPDATES => UPDATES,
         cmd::ABOUT => NOTE,
+        cmd::TOUR => TIP,
         cmd::UNDO => UNDO,
         cmd::REDO => REDO,
         cmd::CUT => CUT,

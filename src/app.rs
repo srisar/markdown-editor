@@ -75,6 +75,7 @@ use crate::table_grid;
 use crate::theme::{self, LIGHT, Theme, bgr};
 use crate::toolbar::{self, Toolbar};
 use crate::updates;
+use crate::welcome;
 use crate::viewer::{
     self, Viewer, WM_VIEWER_BUTTON, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
 };
@@ -102,6 +103,9 @@ const WM_FOLDER_WALKED: u32 = WM_APP + 7;
 // `WM_APP + 8` is `WM_FIELD_PAINTED`.
 /// `lparam` is a `Box<hunt::Catch>`.
 const WM_SEARCHED: u32 = WM_APP + 9;
+// The next ones are those of the viewer and of scroll bars.
+/// Shows the tour for new users.
+const WM_SHOW_TOUR: u32 = WM_APP + 40;
 /// How long to wait for others that start at the same time, in milliseconds.
 const WAIT_FOR_OTHERS: u32 = 5000;
 
@@ -269,7 +273,9 @@ pub fn run() -> Result<()> {
         // Several files can be opened at once, each with a program of its own. The first of them opens the window.
         lock = family.lock(if is_new { 0 } else { WAIT_FOR_OTHERS });
     }
-    let settings = read_settings(config.as_deref(), family).unwrap_or_default();
+    // Without settings, this is the first start.
+    let first = || Settings { tour_waits: true, ..Settings::default() };
+    let settings = read_settings(config.as_deref(), family).unwrap_or_else(first);
     if !is_apart && !is_new && !files.is_empty() {
         let mut seen = HashSet::new();
         files.retain(|path| seen.insert(path.clone()));
@@ -404,6 +410,10 @@ pub fn run() -> Result<()> {
         }
         app.start(&files, is_new, reopens)?;
         drop(lock);
+        if app.settings.borrow().tour_waits && !is_apart && !is_new && files.is_empty() {
+            // Once the window is there. Whoever opens a file wants to see that.
+            PostMessageW(Some(hwnd), WM_SHOW_TOUR, WPARAM(0), LPARAM(0))?;
+        }
 
         let (accelerators, searching) = (cmd::accelerators(true)?, cmd::accelerators(false)?);
         let mut message = MSG::default();
@@ -797,6 +807,22 @@ impl App {
         match shown {
             Ok(()) => self.save_settings(),
             Err(error) => self.notify(&format!("Can't show the settings: {error}")),
+        }
+    }
+
+    /// Shows what the program can do. A new user sees that once by itself.
+    fn show_tour(&self) {
+        self.follow_saved();
+        self.settings.borrow_mut().tour_waits = false;
+        let settings = self.settings.borrow().clone();
+        let apply = |settings: &Settings| self.apply_settings(settings);
+        let shown = welcome::show(self.hwnd, self.menu_look(), &settings, self.mono, &apply);
+        self.focus_document();
+        self.save_settings();
+        match shown {
+            Ok(Some(command)) => self.command(command),
+            Ok(None) => {}
+            Err(error) => self.notify(&format!("Can't show the tour: {error}")),
         }
     }
 
@@ -2293,6 +2319,7 @@ impl App {
             }
             cmd::HELP_MENU => {
                 menu.item(cmd::HELP, "Help\tF1", true, false);
+                menu.item(cmd::TOUR, "Welcome tour", !self.shows_guide(), false);
                 menu.separator();
                 menu.item(cmd::UPDATES, "Check for updates…", true, false);
                 menu.item(cmd::ABOUT, "About Stryk", true, false);
@@ -2415,6 +2442,7 @@ impl App {
             }
             cmd::PRINT => self.print(),
             cmd::HELP => self.open_guide(),
+            cmd::TOUR => self.show_tour(),
             cmd::UPDATES => self.show_window("look for updates", updates::show),
             cmd::ABOUT => self.show_window("show the window", about::show),
             cmd::SETTINGS => self.show_settings(0),
@@ -2844,6 +2872,7 @@ impl App {
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
+            WM_SHOW_TOUR => self.show_tour(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_MARK_PRESSED => self.go_to_match(wparam.0),
             WM_VIEWER_SCROLLED => {

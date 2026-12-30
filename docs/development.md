@@ -97,6 +97,7 @@ administrator rights. Its script is `installer/stryk.iss`.
 - Printing: `core/src/pages.rs` divides a document into pages, `src/viewer/print.rs` draws them, and `src/printing.rs`
   sends them to the printer.
 - `src/about.rs`: the window about the program. `src/updates.rs` and `core/src/update.rs`: looking for a newer version.
+  `src/welcome.rs`: the tour on the first start, which `tour_waits` in the settings is about.
 - `src/dialog.rs`: windows and controls in the program's own look, used by `src/link_box.rs` and
   `src/settings_window.rs`. `src/picker.rs`: lists that open, with or without a search.
   `src/scroll_bar.rs`: the thin scroll bars of the editor, the preview and tables.

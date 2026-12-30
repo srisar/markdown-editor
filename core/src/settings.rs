@@ -223,6 +223,9 @@ pub struct Settings {
     pub explorer_hidden: bool,
     /// Open the last folder again.
     pub explorer_reopen: bool,
+    /// Whether the tour for new users wasn't shown yet. Settings that don't say so are of somebody who knows the
+    /// program.
+    pub tour_waits: bool,
     /// This folder, or nothing, and the folders in it that are open.
     pub folder: String,
     pub folders: Vec<String>,
@@ -288,6 +291,7 @@ impl Default for Settings {
             explorer_one_click: false,
             explorer_hidden: false,
             explorer_reopen: true,
+            tour_waits: false,
             folder: String::new(),
             folders: Vec::new(),
         }
@@ -404,6 +408,7 @@ impl Settings {
                 ("explorer_one_click", _) => read_bool(value, &mut s.explorer_one_click),
                 ("explorer_hidden", _) => read_bool(value, &mut s.explorer_hidden),
                 ("explorer_reopen", _) => read_bool(value, &mut s.explorer_reopen),
+                ("tour_waits", _) => read_bool(value, &mut s.tour_waits),
                 ("folder", _) => s.folder = value.to_string(),
                 ("folder_open", _) => s.folders.push(value.to_string()),
                 ("recent", _) if s.recent.len() < MAX_RECENT => s.recent.push(value.to_string()),
@@ -477,6 +482,7 @@ impl Settings {
             ("explorer_one_click", self.explorer_one_click),
             ("explorer_hidden", self.explorer_hidden),
             ("explorer_reopen", self.explorer_reopen),
+            ("tour_waits", self.tour_waits),
         ] {
             out += &format!("{key}={}\n", on as u8);
         }

@@ -77,6 +77,8 @@ pub const SETTINGS: u16 = 105;
 pub const HELP: u16 = 106;
 pub const UPDATES: u16 = 107;
 pub const ABOUT: u16 = 108;
+/// Shows what a new user sees once.
+pub const TOUR: u16 = 139;
 pub const UNDO: u16 = 110;
 pub const REDO: u16 = 111;
 pub const CUT: u16 = 112;

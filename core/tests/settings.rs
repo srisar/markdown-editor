@@ -61,6 +61,7 @@ fn settings_round_trip() {
         explorer_one_click: true,
         explorer_hidden: true,
         explorer_reopen: true,
+        tour_waits: true,
         folder: r"D:\a=b\é".into(),
         folders: vec![r"D:\a=b\é\src".into(), r"D:\a=b\é\src\app".into()],
     };
@@ -251,4 +252,16 @@ fn what_another_window_saved_stays() {
     assert_eq!(own.merged(&before, &theirs).recent, ["c", "d", "a"]);
     let cleared = Settings { recent: Vec::new(), ..before.clone() };
     assert!(cleared.merged(&before, &theirs).recent.is_empty());
+}
+
+#[test]
+fn the_tour_only_waits_where_it_was_said() {
+    // Whoever has settings from an older version knows the program.
+    assert!(!Settings::parse("theme=dark").tour_waits && !Settings::default().tour_waits);
+    let waiting = Settings { tour_waits: true, ..Settings::default() };
+    assert!(Settings::parse(&waiting.serialize()).tour_waits);
+    // It was shown in one window; another one that is open since before doesn't bring it back.
+    let shown = Settings { tour_waits: false, ..waiting.clone() };
+    assert!(!waiting.merged(&waiting, &shown).tour_waits);
+    assert!(!shown.merged(&waiting, &waiting).tour_waits);
 }

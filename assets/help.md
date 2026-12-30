@@ -262,4 +262,4 @@ letters, such as Chinese and Japanese, the one you chose a font for first gets t
 ## Menus
 
 Alt+F, Alt+E, Alt+V, Alt+A and Alt+H open the menus. While one is open, the left and right arrow keys go to the others.
-F1 opens this guide.
+F1 opens this guide. **Help > Welcome tour** shows the pages again that Stryk has on its first start.

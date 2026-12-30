@@ -36,6 +36,7 @@ mod toolbar;
 mod unsaved;
 mod updates;
 mod viewer;
+mod welcome;
 
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, w};

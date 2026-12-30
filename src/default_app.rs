@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW, SW_SHOWNORMAL};
 use windows::core::{Error, HSTRING, PWSTR, Result, w};
 
 /// The files this program is offered for, as in `installer/stryk.iss`.
@@ -165,6 +165,14 @@ pub fn choose(owner: HWND) -> Result<()> {
         let result = ShellExecuteW(Some(owner), w!("open"), page, None, None, SW_SHOWNORMAL);
         // Anything up to 32 is an error.
         if result.0 as usize > 32 { Ok(()) } else { Err(Error::from_thread()) }
+    }
+}
+
+/// The same, with a message if that doesn't work.
+pub fn choose_or_tell(owner: HWND) {
+    if let Err(error) = choose(owner) {
+        let text = HSTRING::from(format!("Can't show the settings of Windows: {error}"));
+        unsafe { MessageBoxW(Some(owner), &text, w!("Stryk"), MB_ICONWARNING) };
     }
 }
 
