@@ -701,8 +701,9 @@ impl App {
         let Some(root) = review.root.borrow().clone() else { return };
         let inside = |file: &Listed| Some(file.path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         let new = files.iter().filter(|file| file.state == State::New).filter_map(inside).collect();
-        // A file with another name now is also gone from its place before.
-        let from = files.iter().filter_map(|file| file.from.clone());
+        // A file with another name now is also gone from its place before. If there is a new one, that is in the list too.
+        let is_gone = |from: &String| root.join(from).symlink_metadata().is_err();
+        let from = files.iter().filter_map(|file| file.from.clone()).filter(is_gone);
         let files = files.iter().filter_map(inside).chain(from).collect();
         self.act(root.clone(), Action::Commit { files, new, message });
     }
@@ -869,8 +870,15 @@ impl App {
         let file = row.and_then(|row| review.files.borrow().get(row).cloned());
         let (Some(file), Some(root)) = (file, review.root.borrow().clone()) else { return };
         let Ok(own) = file.path.strip_prefix(&root) else { return };
-        let (own, name) = (own.to_string_lossy().replace('\\', "/"), file.path.file_name().unwrap_or_default());
-        let name = name.to_string_lossy();
+        // All of it, as there can be several files with the same name.
+        let name = own.to_string_lossy();
+        let own = name.replace('\\', "/");
+        if !file.path.parent().is_some_and(|folder| git::is_real(&root, folder)) {
+            return self.notify(&format!("{name} is behind a link to another place"));
+        }
+        if let Some(from) = file.from.as_ref().filter(|from| root.join(from).symlink_metadata().is_ok()) {
+            return self.notify(&format!("{name} was {from} before, and there is another file with that name now"));
+        }
         let question = match file.state {
             State::New => format!("{name} is new, and no commit has it. Move it to the Recycle Bin?"),
             State::Deleted => format!("Bring back {name} from the last commit?"),

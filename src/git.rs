@@ -189,6 +189,7 @@ fn read(root: &Path) -> io::Result<Repository> {
             }
         }
         repository.files.insert(lower(&path), state);
+        let from = from.filter(|from| is_inside(from));
         repository.listed.push(Listed { path, state, from });
     }
     repository.listed.sort_by_cached_key(|file| {
@@ -230,6 +231,23 @@ fn bytes_before(root: &Path, path: &str) -> Option<Vec<u8>> {
     child.wait().ok()?.success().then_some(bytes)
 }
 
+/// Whether a file is really in a folder, and no link leads to it. That could lead anywhere, also to another computer. It
+/// looks from the folder down, as looking at what is behind a link would follow it already.
+pub fn is_real(root: &Path, file: &Path) -> bool {
+    let Ok(inside) = file.strip_prefix(root) else { return false };
+    let mut place = root.to_path_buf();
+    for part in inside.components() {
+        place.push(part);
+        match place.symlink_metadata() {
+            Ok(about) if about.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            // Then there is nothing behind it either.
+            Err(error) => return error.kind() == io::ErrorKind::NotFound,
+        }
+    }
+    true
+}
+
 /// Reads both texts of a file, and sends `message` with a `Box<Texts>` in `lparam`. `unsaved` is the text of the editor,
 /// if that is another one than in the file.
 pub fn compare(window: HWND, message: u32, number: usize, root: PathBuf, file: Listed, unsaved: Option<Arc<str>>) {
@@ -265,9 +283,7 @@ fn both_texts(
         Some(text) => text,
         None if file.state == State::Deleted => Arc::from(""),
         None => {
-            // A link could lead anywhere, also to another computer.
-            let is_link = |path: &Path| path.symlink_metadata().is_ok_and(|about| about.file_type().is_symlink());
-            if file.path.ancestors().take_while(|path| *path != root).any(is_link) {
+            if !is_real(root, &file.path) {
                 return Err("This is a link to another place");
             }
             let about = file.path.symlink_metadata().map_err(|_| "This file can't be read now")?;
@@ -346,6 +362,11 @@ pub fn act(window: HWND, message: u32, root: PathBuf, action: Action) -> bool {
 }
 
 fn work(root: &Path, action: &Action) -> Result<(), String> {
+    if let Action::Switch(name) | Action::Create(name) = action
+        && name.starts_with('-')
+    {
+        return Err("The name of a branch can't start with a dash".into());
+    }
     // It can be another repository by now than the one that is shown.
     check(root).map_err(|error| error.to_string())?;
     let of_files = ["--pathspec-from-file=-", "--pathspec-file-nul"];
@@ -397,7 +418,8 @@ pub fn branches(window: HWND, message: u32, root: PathBuf) {
         let list = ["for-each-ref", "--format=%(refname:lstrip=2)", "--sort=-committerdate", "refs/heads"];
         let answer = check(&root).and_then(|()| run(&root, &[], &list));
         let text = answer.map_or(String::new(), |answer| String::from_utf8_lossy(&answer.stdout).into_owned());
-        send(window, message, text.lines().map(str::to_string).collect::<Vec<_>>());
+        let names = text.lines().filter(|name| !name.starts_with('-')).map(str::to_string);
+        send(window, message, names.collect::<Vec<_>>());
     });
 }
 
@@ -559,6 +581,21 @@ mod tests {
     }
 
     #[test]
+    fn links_are_found_from_the_folder_down() {
+        let Some(root) = repository("links") else { return };
+        assert!(is_real(&root, &root.join("src/a.txt")) && is_real(&root, &root.join("not/there.txt")));
+        assert!(!is_real(&root, Path::new(r"C:\Windows\win.ini")));
+        // Windows lets everybody make one of these.
+        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(root.join("led")).arg(root.join("src")).output();
+        assert!(made.unwrap().status.success());
+        assert!(!is_real(&root, &root.join("led/a.txt")) && !is_real(&root, &root.join("led")));
+        let file = Listed { path: root.join("led/a.txt"), state: State::New, from: None };
+        assert!(both_texts(&root, &file, None).is_err());
+        std::fs::remove_dir(root.join("led")).unwrap();
+        remove(&root);
+    }
+
+    #[test]
     fn branches_are_made_and_changed() {
         let Some(root) = repository("branches") else { return };
         assert_eq!(work(&root, &Action::Create("feature/x".into())), Ok(()));
@@ -566,6 +603,10 @@ mod tests {
         assert!(work(&root, &Action::Create("feature/x".into())).unwrap_err().contains("already exists"));
         assert!(work(&root, &Action::Create("a b".into())).is_err());
         assert!(work(&root, &Action::Switch("no".into())).is_err());
+        // Not a name but an option, which would throw away what isn't committed.
+        for action in [Action::Switch("--discard-changes".into()), Action::Create("-f".into())] {
+            assert!(work(&root, &action).unwrap_err().contains("can't start with"));
+        }
         std::fs::write(root.join("src/a.txt"), "other\n").unwrap();
         told(&root, &["add", "."]);
         let who = ["user.name=T".to_string(), "user.email=t@example.com".into(), "commit.gpgsign=false".into()];

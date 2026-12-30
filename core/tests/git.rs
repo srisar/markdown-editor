@@ -8,13 +8,16 @@ fn the_answer_of_git_is_read() {
         2 R. N... 100644 100644 100644 aaa aaa R100 b/to.rs\0a/from.rs\0\
         1 .D N... 100644 100644 000000 aaa aaa gone.rs\0\
         u UU N... 100644 100644 100644 100644 aaa bbb ccc both.rs\0\
+        2 C. N... 100644 100644 100644 aaa aaa C100 b/copy.rs\0a/still.rs\0\
+        1 AD N... 000000 100644 000000 000 bbb passing.rs\0\
         ? notes/\xc3\xa4.md\0! target\0";
     let status = Status::read(answer);
     assert_eq!((status.commit.as_deref(), status.branch.as_str()), (Some("1a2b"), "feature/wind"));
     let files: Vec<_> = status.files.iter().map(|file| (file.path.as_str(), file.state)).collect();
     let want = [
         ("src/city.rs", State::Changed), ("src/new one.rs", State::New), ("b/to.rs", State::Changed),
-        ("gone.rs", State::Deleted), ("both.rs", State::Changed), ("notes/ä.md", State::New),
+        ("gone.rs", State::Deleted), ("both.rs", State::Changed), ("b/copy.rs", State::New),
+        ("passing.rs", State::Deleted), ("notes/ä.md", State::New),
     ];
     assert_eq!(files, want);
     let from: Vec<_> = status.files.iter().filter_map(|file| file.from.as_deref()).collect();

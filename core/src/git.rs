@@ -36,7 +36,7 @@ impl Status {
             let Some((kind, rest)) = part.split_once(' ') else { continue };
             // The path is after this many other words.
             let path = |words: usize| rest.splitn(words + 1, ' ').nth(words).filter(|path| !path.is_empty());
-            let state = if rest.starts_with('A') {
+            let state = if rest.starts_with(['A', 'C']) && !rest[1..].starts_with('D') {
                 State::New
             } else if rest.get(..2).is_some_and(|both| both.contains('D')) {
                 State::Deleted
@@ -56,7 +56,9 @@ impl Status {
                 "1" => path(7).map(|path| (path, state)),
                 "2" => {
                     // The name before comes next.
-                    from = parts.next().filter(|path| !path.is_empty()).map(str::to_string);
+                    // Of a copy, the other file is still there and has nothing to do with it.
+                    let is_copy = rest.starts_with('C') || rest.get(1..2) == Some("C");
+                    from = parts.next().filter(|path| !path.is_empty() && !is_copy).map(str::to_string);
                     path(8).map(|path| (path, state))
                 }
                 "u" => path(9).map(|path| (path, State::Changed)),
