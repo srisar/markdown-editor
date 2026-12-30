@@ -27,6 +27,8 @@ pub const TRIM: u16 = 68;
 pub const DATE: u16 = 69;
 pub const NEXT_CHANGE: u16 = 320;
 pub const PREVIOUS_CHANGE: u16 = 321;
+/// Use Git in this folder.
+pub const TRUST_GIT: u16 = 322;
 /// Shows or hides spaces, tabs and line ends.
 pub const SPACES: u16 = 70;
 /// What the document is shown as.

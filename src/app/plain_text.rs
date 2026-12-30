@@ -361,6 +361,7 @@ impl App {
                     self.go_to_change(command == cmd::NEXT_CHANGE);
                 }
             }
+            cmd::TRUST_GIT => self.trust_git(),
             cmd::GO_TO if !self.is_blank() => self.ask_where(),
             cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
             cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),
@@ -469,6 +470,9 @@ impl App {
         let is_here = |area: &RECT| (area.left..area.right).contains(&x) && y >= area.top;
         if self.opener().is_some_and(|opener| is_here(&opener)) {
             return Some(cmd::SEARCH_FILES);
+        }
+        if self.may_trust_git() && self.branch().is_some_and(|(_, area)| is_here(&area)) {
+            return Some(cmd::TRUST_GIT);
         }
         let (index, _) = self.status_places().into_iter().find(|(_, area)| is_here(area))?;
         let command = self.status.borrow()[index].command;

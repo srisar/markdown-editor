@@ -53,6 +53,7 @@ fn settings_round_trip() {
         reopen: true,
         keep_unsaved: false,
         git: false,
+        git_folders: vec![r"d:\a=b".into(), "d:/x".into()],
         open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
         front: 1,
         spots: vec![Spot { line: 4, column: 12, top: 2 }, Spot::default()],

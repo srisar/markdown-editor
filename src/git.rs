@@ -25,6 +25,8 @@ pub struct Request {
     /// The file in use, and the commit that its text before is known of.
     pub file: Option<PathBuf>,
     pub known: Option<String>,
+    /// The folders with repositories that somebody said yes to, in small letters. Nothing is read in any other.
+    pub trusted: Vec<String>,
 }
 
 /// A folder with a repository.
@@ -42,6 +44,8 @@ pub struct Repository {
 pub struct Answer {
     /// That of the file comes first.
     pub repositories: Vec<Repository>,
+    /// The repository of the file, or else of the folder, if somebody has to say yes to it first.
+    pub asks_for: Option<PathBuf>,
     pub file: Option<PathBuf>,
     /// The text of the file in the last commit, if that is a new one. A new file has none.
     pub before: Option<(String, Option<Arc<str>>)>,
@@ -53,16 +57,19 @@ pub fn ask(window: HWND, message: u32, request: Request) -> bool {
     std::thread::Builder::new().spawn(move || send(window, message, answer(request))).is_ok()
 }
 
-fn answer(Request { folder, file, known }: Request) -> Answer {
+fn answer(Request { folder, file, known, trusted }: Request) -> Answer {
     let own = file.as_deref().and_then(Path::parent).and_then(root_of);
     let shown = folder.as_deref().and_then(root_of).filter(|root| Some(root) != own.as_ref());
-    let read = |root: Option<PathBuf>| root.and_then(|root| read(&root).ok());
+    // The checks of `check` can't know all that Git does, such as with folders inside of this one.
+    let is_trusted = |root: &PathBuf| trusted.contains(&lower(root));
+    let asks_for = own.clone().or(shown.clone()).filter(|root| !is_trusted(root));
+    let read = |root: Option<PathBuf>| root.filter(is_trusted).and_then(|root| read(&root).ok());
     let (own, shown) = (read(own), read(shown));
     let before = file.as_deref().zip(own.as_ref()).and_then(|(file, repository)| {
         let commit = repository.commit.clone().filter(|commit| Some(commit) != known.as_ref())?;
         Some((commit, text_before(&repository.root, file)))
     });
-    Answer { repositories: own.into_iter().chain(shown).collect(), file, before }
+    Answer { repositories: own.into_iter().chain(shown).collect(), asks_for, file, before }
 }
 
 /// The folder of the repository that a folder is in. In a second folder for the same one, `.git` is a file.
@@ -77,8 +84,9 @@ fn check(root: &Path) -> io::Result<()> {
     // Follows a file that has the path of the real folder.
     let own = root.to_string_lossy();
     let follow = |from: &Path, path: &str| -> io::Result<PathBuf> {
-        let path = path.trim();
-        if path.is_empty() || is_elsewhere(path, &own) {
+        // As Git reads it. With a space at an end, it could be understood in two ways.
+        let path = path.trim_end_matches(['\r', '\n']);
+        if path.is_empty() || path.trim() != path || is_elsewhere(path, &own) {
             unsafe_("its place")?;
         }
         Ok(from.join(path))
@@ -118,7 +126,7 @@ fn check(root: &Path) -> io::Result<()> {
         }
         let list = ["config", "--file", &file.to_string_lossy(), "--no-includes", "-z", "--list"];
         let settings = run(&outside, &[], &list)?;
-        if !settings.status.success() || !is_safe(&settings.stdout) {
+        if !settings.status.success() || !is_safe(&settings.stdout, &own) {
             return unsafe_("its settings");
         }
     }
@@ -262,8 +270,8 @@ mod tests {
         let Some(root) = repository("changes") else { return };
         let file = root.join("src").join("a.txt");
         let ask = |known: Option<&str>| {
-            let request = Request { folder: Some(root.clone()), file: Some(file.clone()), known: known.map(Into::into) };
-            answer(request)
+            let (folder, file, known) = (Some(root.clone()), Some(file.clone()), known.map(Into::into));
+            answer(Request { folder, file, known, trusted: vec![lower(&root)] })
         };
         let first = ask(None);
         let [repository] = &first.repositories[..] else { panic!() };
@@ -282,6 +290,19 @@ mod tests {
         assert_eq!(state("src\\new file.txt"), Some(State::New));
         assert_eq!(state("gone.txt"), Some(State::Deleted));
         assert_eq!((repository.count, repository.folders.contains_key(&lower(&root.join("src")))), (3, true));
+        remove(&root);
+    }
+
+    #[test]
+    fn nothing_is_read_before_somebody_said_yes() {
+        let Some(root) = repository("trust") else { return };
+        let file = root.join("src").join("a.txt");
+        for file in [Some(file), None] {
+            let request = Request { folder: Some(root.join("src")), file, known: None, trusted: vec!["c:\\".into()] };
+            let answer = answer(request);
+            assert!(answer.repositories.is_empty() && answer.before.is_none());
+            assert_eq!(answer.asks_for.as_ref(), Some(&root));
+        }
         remove(&root);
     }
 
@@ -399,7 +420,7 @@ mod tests {
     #[test]
     fn a_folder_without_a_repository_has_no_answer() {
         let [folder, file] = [r"C:\Windows", r"C:\Windows\x.txt"].map(|path| Some(PathBuf::from(path)));
-        let answer = answer(Request { folder, file, known: None });
-        assert!(answer.repositories.is_empty() && answer.before.is_none());
+        let answer = answer(Request { folder, file, known: None, trusted: Vec::new() });
+        assert!(answer.repositories.is_empty() && answer.before.is_none() && answer.asks_for.is_none());
     }
 }

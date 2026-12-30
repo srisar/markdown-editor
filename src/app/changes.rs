@@ -30,6 +30,8 @@ const BRANCH_MOST: i32 = 300;
 pub(super) struct Changes {
     /// That of the file in use comes first.
     repositories: RefCell<Vec<Repository>>,
+    /// The folder with a repository that nobody has said yes to yet.
+    asks_for: RefCell<Option<PathBuf>>,
     /// The files that were looked at, with their text in a commit. A new file has none.
     before: RefCell<HashMap<PathBuf, (String, Option<Arc<str>>)>>,
     /// What is different in the text in use.
@@ -74,6 +76,7 @@ impl App {
         own.waits.set(false);
         if !self.settings.borrow().git || self.shows_guide() {
             own.repositories.take();
+            own.asks_for.take();
             return self.show_repository();
         }
         if own.asked.get().is_some() {
@@ -84,9 +87,11 @@ impl App {
         let folder = self.explorer.root();
         if file.is_none() && folder.is_none() {
             own.repositories.take();
+            own.asks_for.take();
             return self.show_repository();
         }
-        if git::ask(self.hwnd, WM_GIT, Request { folder, file, known }) {
+        let trusted = self.settings.borrow().git_folders.clone();
+        if git::ask(self.hwnd, WM_GIT, Request { folder, file, known, trusted }) {
             own.asked.set(Some(Instant::now()));
         }
     }
@@ -104,6 +109,7 @@ impl App {
             all.insert(file, before);
         }
         own.repositories.replace(answer.repositories);
+        own.asks_for.replace(answer.asks_for);
         self.show_repository();
         if own.is_again.take() || answer.file != *self.path.borrow() {
             self.ask_git_soon();
@@ -114,6 +120,29 @@ impl App {
         self.redraw_status();
         self.explorer.list.redraw();
         self.compare();
+    }
+
+    /// Asks whether Git may be used in this folder. Looking into the repository of somebody else can be harmful, as Git
+    /// follows what is in it.
+    pub(super) fn trust_git(&self) {
+        let Some(folder) = self.changes.asks_for.borrow().clone() else { return };
+        let name = folder.file_name().map_or(folder.to_string_lossy(), |name| name.to_string_lossy());
+        let question = format!(
+            "Show what changed in {name} since the last commit?\n\nOnly say yes to folders you trust, such as your own \
+             projects. In a repository from somebody else, Git could start programs or connect to other computers."
+        );
+        if self.ask(&question, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
+            self.follow_saved();
+            let folder = git::lower(&folder);
+            {
+                let folders = &mut self.settings.borrow_mut().git_folders;
+                if !folders.contains(&folder) {
+                    folders.push(folder);
+                }
+            }
+            self.save_settings();
+            self.ask_git();
+        }
     }
 
     /// What Git says about a file or a folder in the explorer.
@@ -351,21 +380,30 @@ impl App {
 
     // ---- The branch in the status bar
 
+    /// Whether the status bar offers to use Git in this folder.
+    pub(super) fn may_trust_git(&self) -> bool {
+        self.settings.borrow().git && self.changes.asks_for.borrow().is_some()
+    }
+
     /// The branch, and how many files changed. In a narrow window, only as much as there is room for.
     pub(super) fn branch(&self) -> Option<(String, RECT)> {
-        let repositories = self.changes.repositories.borrow();
-        let repository = repositories.first()?;
         let look = self.menu_look();
+        let repositories = self.changes.repositories.borrow();
         let left = self.opener().map_or(0, |opener| opener.right);
         let end = self.status_places().last().map_or(self.client().right, |(_, part)| part.left);
-        let count = repository.count;
-        let short: String = match repository.branch.char_indices().nth(40) {
-            Some((end, _)) => format!("{}…", &repository.branch[..end]),
-            None => repository.branch.clone(),
+        let texts = if self.may_trust_git() {
+            vec!["Show Git changes…".to_string(), "Git…".to_string()]
+        } else {
+            let repository = repositories.first()?;
+            let count = repository.count;
+            let short: String = match repository.branch.char_indices().nth(40) {
+                Some((end, _)) => format!("{}…", &repository.branch[..end]),
+                None => repository.branch.clone(),
+            };
+            let plural = if count == 1 { "" } else { "s" };
+            let long = format!("{short}   {count} file{plural} changed");
+            if count > 0 { vec![long, short] } else { vec![short] }
         };
-        let plural = if count == 1 { "" } else { "s" };
-        let long = format!("{short}   {count} file{plural} changed");
-        let texts = if count > 0 { vec![long, short] } else { vec![short] };
         let top = self.client().bottom - look.scale(STATUS) + look.scale(1).max(1);
         texts.into_iter().find_map(|text| {
             let width = look.text_width(&text).min(look.scale(BRANCH_MOST)) + look.scale(2 * BRANCH_PAD + BRANCH_ICON);
@@ -381,9 +419,16 @@ impl App {
         let icon = RECT { left, right: left + look.scale(BRANCH_ICON), ..area };
         let line = DT_SINGLELINE | DT_VCENTER;
         unsafe {
-            write(dc, icons::BRANCH, look.small_icons, icon, theme.muted, line);
+            let is_hot = self.status_hot.get() == Some(cmd::TRUST_GIT);
+            let colour = if is_hot { theme.text } else { theme.muted };
+            if is_hot {
+                let brush = CreateSolidBrush(COLORREF(bgr(theme.hover) as u32));
+                FillRect(dc, &area, brush);
+                let _ = DeleteObject(brush.into());
+            }
+            write(dc, icons::BRANCH, look.small_icons, icon, colour, line);
             let words = RECT { left: icon.right, right: area.right - look.scale(BRANCH_PAD), ..area };
-            write(dc, &text, look.text, words, theme.muted, line | DT_END_ELLIPSIS);
+            write(dc, &text, look.text, words, colour, line | DT_END_ELLIPSIS);
         }
     }
 }

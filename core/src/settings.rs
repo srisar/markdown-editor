@@ -231,6 +231,8 @@ pub struct Settings {
     pub reopen: bool,
     /// Show what changed since the last commit, if there is Git.
     pub git: bool,
+    /// The folders with repositories that it may be used in, in small letters.
+    pub git_folders: Vec<String>,
     /// Keep text that isn't saved until the next time, and don't ask when the last window is closed.
     pub keep_unsaved: bool,
     /// These files, in their order, and which of them was in front.
@@ -314,6 +316,7 @@ impl Default for Settings {
             reopen: true,
             keep_unsaved: true,
             git: true,
+            git_folders: Vec::new(),
             open: Vec::new(),
             front: 0,
             spots: Vec::new(),
@@ -433,6 +436,7 @@ impl Settings {
                 ("folders_in_new_window", _) => read_bool(value, &mut s.folders_in_new_window),
                 ("reopen", _) => read_bool(value, &mut s.reopen),
                 ("git", _) => read_bool(value, &mut s.git),
+                ("git_folder", _) => s.git_folders.push(value.to_string()),
                 ("keep_unsaved", _) => read_bool(value, &mut s.keep_unsaved),
                 ("open", _) => s.open.push(value.to_string()),
                 ("open_at", _) => s.spots.push(Spot::read(value)),
@@ -560,6 +564,9 @@ impl Settings {
         }
         for path in &self.recent {
             out += &format!("recent={path}\n");
+        }
+        for path in &self.git_folders {
+            out += &format!("git_folder={path}\n");
         }
         for path in &self.recent_folders {
             out += &format!("recent_folder={path}\n");

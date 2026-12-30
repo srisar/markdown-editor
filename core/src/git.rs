@@ -99,7 +99,7 @@ const CORE: &[&str] = &[
 
 /// Whether Git can be asked about a repository with these settings, from `git config --file … --no-includes -z --list`.
 /// What isn't known here counts as unsafe: it could make Git run a program, or open a file on another computer.
-pub fn is_safe(settings: &[u8]) -> bool {
+pub fn is_safe(settings: &[u8], own: &str) -> bool {
     let Ok(text) = std::str::from_utf8(settings) else { return false };
     text.split_terminator('\0').all(|setting| {
         let (key, value) = setting.split_once('\n').unwrap_or((setting, ""));
@@ -117,8 +117,12 @@ pub fn is_safe(settings: &[u8]) -> bool {
             "include" | "includeif" => false,
             // Git has other uses for the first `=` of a name, so that filter couldn't be switched off.
             "filter" => !name.contains('='),
+            // How `status` puts files in order can be in a file.
+            "diff" if name == "orderfile" => false,
+            // These are only for fetching.
+            "remote" | "branch" | "url" | "submodule" => true,
             // The rest is for other tasks.
-            _ => true,
+            _ => !is_elsewhere(value, own) && !value.starts_with(['%', ':']),
         }
     })
 }

@@ -53,18 +53,20 @@ fn what_is_on_another_computer() {
 
 #[test]
 fn only_known_settings_of_a_repository_are_safe() {
+    let here = r"D:\work";
     let usual = "core.repositoryformatversion\n0\0core.bare\nfalse\0core.ignorecase\ntrue\0core.autocrlf\0\
         core.hookspath\n.husky\0core.worktree\n../../../lib\0extensions.worktreeconfig\ntrue\0\
         remote.origin.url\n//server/x\0user.name\nA\0filter.lfs.clean\ngit-lfs clean\0branch.a.b.merge\nx\0";
-    assert!(is_safe(usual.as_bytes()) && is_safe(b""));
+    assert!(is_safe(usual.as_bytes(), here) && is_safe(b"", here));
     for setting in [
         "core.excludesfile\nx", "core.attributesfile\n%(prefix)//server/x", "core.excludesfile\n:(optional)//server/x",
         "core.worktree\n//server/x", "core.worktree\nC:/x", "core.worktree\n~a/x", "core.worktree",
         "core.virtualfilesystem\nx", "core.alternaterefscommand\nx", "core.new\n1", "core",
         "include.path\nx", "includeif.gitdir:x.path\nx", "filter.a=b.clean\nx",
+        "diff.orderfile\nx", "diff.x\n//server/x", "mailmap.file\n%(prefix)//server/x",
         "extensions.refstorage\nreftable://server/x", "extensions.new\n1",
     ] {
-        assert!(!is_safe(format!("core.bare\nfalse\0{setting}\0").as_bytes()), "{setting}");
+        assert!(!is_safe(format!("core.bare\nfalse\0{setting}\0").as_bytes(), here), "{setting}");
     }
-    assert!(!is_safe(b"user.name\n\xff\0"));
+    assert!(!is_safe(b"user.name\n\xff\0", here));
 }

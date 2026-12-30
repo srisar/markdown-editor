@@ -1607,6 +1607,7 @@ impl App {
         for (settings, from) in [(own, &all), (before, &saved)] {
             settings.recent.clone_from(&from.recent);
             settings.recent_folders.clone_from(&from.recent_folders);
+            settings.git_folders.clone_from(&from.git_folders);
             settings.files_in_new_window = from.files_in_new_window;
             settings.folders_in_new_window = from.folders_in_new_window;
         }

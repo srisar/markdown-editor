@@ -250,7 +250,10 @@ window. **View > Always on top** does the same.
 **In a Git repository**, marks beside the lines show what changed since the last commit: yellow for other lines, green for
 new ones and red where some were deleted. Click a mark to see what was there before. **Restore** brings it back, and the
 arrows go to the next change. Alt+F5 and Shift+Alt+F5 do that from the text. The explorer shows changed and new files in
-the same colours, and the status bar has the branch. This needs Git on the computer. **File > Settings > Files** switches
+the same colours, and the status bar has the branch. This needs Git on the computer.
+
+The first time in each repository, click **Show Git changes** in the status bar and say yes. Only do that for folders you
+trust, as Git follows what is in them. **File > Settings > Files** switches
 it off.
 
 **Go to** lists the headings of markdown, or the functions, classes and other named parts of code. Type a few letters and
