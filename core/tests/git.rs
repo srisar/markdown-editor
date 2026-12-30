@@ -11,12 +11,14 @@ fn the_answer_of_git_is_read() {
         ? notes/\xc3\xa4.md\0! target\0";
     let status = Status::read(answer);
     assert_eq!((status.commit.as_deref(), status.branch.as_str()), (Some("1a2b"), "feature/wind"));
-    let files: Vec<_> = status.files.iter().map(|(path, state)| (path.as_str(), *state)).collect();
+    let files: Vec<_> = status.files.iter().map(|file| (file.path.as_str(), file.state)).collect();
     let want = [
         ("src/city.rs", State::Changed), ("src/new one.rs", State::New), ("b/to.rs", State::Changed),
         ("gone.rs", State::Deleted), ("both.rs", State::Changed), ("notes/ä.md", State::New),
     ];
     assert_eq!(files, want);
+    let from: Vec<_> = status.files.iter().filter_map(|file| file.from.as_deref()).collect();
+    assert_eq!(from, ["a/from.rs"]);
 }
 
 #[test]

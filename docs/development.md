@@ -89,7 +89,8 @@ administrator rights. Its script is `installer/stryk.iss`.
 - Changes since the last commit: `src/git.rs` asks the Git that is installed, and `core/src/git.rs` reads its answers.
   It does that only for folders that somebody said yes to, as a repository can make Git start programs or open files on
   other computers. `check` refuses the settings known for that as well. `core/src/changes.rs` compares the lines, `src/app/changes.rs` has the marks and
-  the branch, and `src/change_view.rs` the window with the old lines.
+  the branch, `src/app/review.rs` the page of the panel with all files that changed, and `src/change_view.rs` the
+  window with the old lines.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the small window that asks for a line, and lists the headings or the functions and classes.
   `core/src/outline.rs` finds those, with a few rules for each language that look at one line after the other.

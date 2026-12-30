@@ -357,11 +357,10 @@ impl App {
             }
             cmd::COMMENT..=cmd::UNFOLD_ALL => self.source_command(command),
             cmd::NEXT_CHANGE | cmd::PREVIOUS_CHANGE => {
-                if self.view() != View::Preview {
-                    self.go_to_change(command == cmd::NEXT_CHANGE);
-                }
+                self.go_to_change(command == cmd::NEXT_CHANGE);
             }
             cmd::TRUST_GIT => self.trust_git(),
+            cmd::SHOW_CHANGES => self.show_changes(),
             cmd::GO_TO if !self.is_blank() => self.ask_where(),
             cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
             cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),
@@ -471,8 +470,8 @@ impl App {
         if self.opener().is_some_and(|opener| is_here(&opener)) {
             return Some(cmd::SEARCH_FILES);
         }
-        if self.may_trust_git() && self.branch().is_some_and(|(_, area)| is_here(&area)) {
-            return Some(cmd::TRUST_GIT);
+        if self.branch().is_some_and(|(_, area)| is_here(&area)) {
+            return Some(if self.may_trust_git() { cmd::TRUST_GIT } else { cmd::SHOW_CHANGES });
         }
         let (index, _) = self.status_places().into_iter().find(|(_, area)| is_here(area))?;
         let command = self.status.borrow()[index].command;

@@ -29,6 +29,8 @@ pub const NEXT_CHANGE: u16 = 320;
 pub const PREVIOUS_CHANGE: u16 = 321;
 /// Use Git in this folder.
 pub const TRUST_GIT: u16 = 322;
+/// The page of the panel with all files that changed.
+pub const SHOW_CHANGES: u16 = 323;
 /// Shows or hides spaces, tabs and line ends.
 pub const SPACES: u16 = 70;
 /// What the document is shown as.
@@ -191,7 +193,6 @@ pub fn needs_text(command: u16) -> bool {
     writes(command)
         || formats(command)
         || matches!(command, SAVE | SAVE_AS | PRINT | TAB_CLOSE | GO_TO..=DATE | PLAIN..=UNFOLD_ALL)
-        || matches!(command, NEXT_CHANGE | PREVIOUS_CHANGE)
         || matches!(command, UNDO..=EOL_LF | REPLACE_ONE..=FIND_CLOSE | FIND_CASE | FIND_WORD | ROW_ABOVE..=CODE_COPY)
 }
 
@@ -222,7 +223,8 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (c, VK_TAB, TAB_NEXT), (c | s, VK_TAB, TAB_PREVIOUS), (c, VK_NEXT, TAB_NEXT), (c, VK_PRIOR, TAB_PREVIOUS),
         (c, VK_W, TAB_CLOSE), (c, VK_F4, TAB_CLOSE),
         (c | s, VK_B, EXPLORER), (c | s, VK_O, OPEN_FOLDER), (c | s, VK_P, FIND_FILE),
-        (c | s, VK_F, SEARCH_FILES), (ACCEL_VIRT_FLAGS(0), VK_F4, RESULT_NEXT), (s, VK_F4, RESULT_PREVIOUS),
+        (c | s, VK_F, SEARCH_FILES), (c | s, VK_G, SHOW_CHANGES),
+        (ACCEL_VIRT_FLAGS(0), VK_F4, RESULT_NEXT), (s, VK_F4, RESULT_PREVIOUS),
     ];
     for level in 1..=6 {
         table.push((c, VIRTUAL_KEY(VK_0.0 + level), HEADING + level));

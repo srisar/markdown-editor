@@ -7,6 +7,7 @@ use mdcore::minimap::Scroll;
 use windows::Win32::UI::Controls::ODS_SELECTED;
 
 use super::changes::look_of;
+use super::panel::Page;
 use super::tab_bar::{Skin, dot_colour, draw_row, show_in_folder};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
@@ -533,7 +534,7 @@ impl App {
         self.list_rows(None);
         self.read_new(unread);
         self.find_again();
-        if self.is_panel_shown() {
+        if self.is_page_shown(Page::Search) {
             self.run_search();
         }
     }

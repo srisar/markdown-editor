@@ -6,7 +6,7 @@ use mdcore::folder_search::{File, Line, Near, Query, Results, Row};
 use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
 
 use super::explorer::{file_icon, track_leaving, write};
-use super::panel::{ICON, hover_colour};
+use super::panel::{ICON, Page, hover_colour};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
 use crate::folder::Walk;
@@ -291,6 +291,7 @@ impl App {
                 }
             }
         }
+        self.set_panel_page(Page::Search);
         if self.show_panel() {
             search.focus(true);
             self.run_search();
@@ -371,7 +372,7 @@ impl App {
         self.list_results(None, 0);
         if !self.has_folder() {
             self.hide_panel();
-        } else if self.is_panel_shown() {
+        } else if self.is_page_shown(Page::Search) {
             self.run_search();
         }
     }
@@ -492,7 +493,7 @@ impl App {
     /// Whether what was typed isn't found yet, or the line where the user was. Then it goes on when that is there.
     fn waits_for_results(&self, go: Go) -> bool {
         let search = &self.panel.search;
-        if self.is_panel_shown() && search.asked() != *search.query.borrow() {
+        if self.is_page_shown(Page::Search) && search.asked() != *search.query.borrow() {
             // It was typed just now.
             self.run_search();
         }
@@ -564,7 +565,7 @@ impl App {
     /// The text of the document in use is different, and so is what was found in it.
     fn search_text_again(&self) {
         let search = &self.panel.search;
-        if !self.is_panel_shown() {
+        if !self.is_page_shown(Page::Search) {
             return;
         }
         if search.walk.borrow().is_some() {
@@ -623,7 +624,7 @@ impl App {
 
     /// What to look for in the texts while the panel is open, and how.
     pub(super) fn searched_in_files(&self) -> Option<(String, bool, bool)> {
-        self.panel.search.query.borrow().clone().filter(|_| self.is_panel_shown())
+        self.panel.search.query.borrow().clone().filter(|_| self.is_page_shown(Page::Search))
     }
 
     // ---- The list
@@ -650,7 +651,8 @@ impl App {
         let is_long = count as i32 * self.scale(ROW) > height;
         let bar = RECT { left: room.right - self.scale(scroll_bar::ROOM), ..room };
         let right = if is_long { bar.left } else { room.right };
-        let shown = if count > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+        let is_shown = count > 0 && self.panel.page.get() == Page::Search;
+        let shown = if is_shown { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
         unsafe {
             let had_focus = GetFocus() == list.hwnd;
             let flags = SWP_NOZORDER | SWP_NOACTIVATE | shown;
@@ -662,7 +664,7 @@ impl App {
                 }
             }
         }
-        list.bar.place(is_long.then_some(bar));
+        list.bar.place((is_long && is_shown).then_some(bar));
         // In a higher panel, more of the first rows can be seen.
         list.scroll_to(list.scroll().first);
     }

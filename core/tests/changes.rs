@@ -1,4 +1,4 @@
-use mdcore::changes::{Change, changes};
+use mdcore::changes::{Change, changes, different_part, side_by_side};
 
 fn found(old: &str, new: &str) -> Vec<Change> {
     let found = changes(old, new);
@@ -85,4 +85,39 @@ fn long_texts_take_no_time() {
     assert_eq!(found(&old, &new).len(), 6_000);
     found(&"a\nb\n".repeat(30_000), &"b\nb\na\n".repeat(20_000));
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
+#[test]
+fn both_texts_beside_each_other() {
+    let shown = |old: &str, new: &str| -> (Vec<String>, Vec<usize>) {
+        let (olds, news): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+        let (rows, starts) = side_by_side(&changes(old, new), (olds.len(), news.len()));
+        let text = |lines: &[&str], line: Option<usize>| line.map_or("-".to_string(), |line| lines[line].to_string());
+        let row = |row: &mdcore::changes::Pair| {
+            let mark = if row.is_changed { "*" } else { "" };
+            format!("{} {}{mark}", text(&olds, row.old), text(&news, row.new))
+        };
+        (rows.iter().map(row).collect(), starts)
+    };
+    let (rows, starts) = shown("a\nb\nc\nd\ne\n", "a\nx\ny\nc\ne\nf\n");
+    assert_eq!(rows, ["a a", "b x*", "- y*", "c c", "d -*", "e e", "- f*"]);
+    assert_eq!(starts, [1, 4, 6]);
+    assert_eq!(shown("", "a\nb\n"), (vec!["- a*".into(), "- b*".into()], vec![0]));
+    assert_eq!(shown("a\n", ""), (vec!["a -*".into()], vec![0]));
+    assert_eq!(shown("a\n", "a\n"), (vec!["a a".into()], vec![]));
+    assert_eq!(shown("", ""), (vec![], vec![]));
+}
+
+#[test]
+fn what_is_different_in_two_lines() {
+    let parts = |old: &str, new: &str| {
+        let (one, other) = different_part(old, new);
+        (old[one].to_string(), new[other].to_string())
+    };
+    let want = |old: &str, new: &str| (old.to_string(), new.to_string());
+    assert_eq!(parts("wind: i32,", "wind: f32,"), want("i", "f"));
+    assert_eq!(parts("aa", "aaa"), want("", "a"));
+    assert_eq!(parts("größe", "gräße"), want("ö", "ä"));
+    assert_eq!(parts("", "x"), want("", "x"));
+    assert_eq!(parts("same", "same"), want("", ""));
 }

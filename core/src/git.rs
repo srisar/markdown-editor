@@ -16,7 +16,15 @@ pub struct Status {
     /// The branch, or without one the start of the commit.
     pub branch: String,
     /// Files that are other ones than in that commit, from the folder of the repository, with `/` between folders.
-    pub files: Vec<(String, State)>,
+    pub files: Vec<File>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    pub path: String,
+    pub state: State,
+    /// Its path in the last commit, if that was another one.
+    pub from: Option<String>,
 }
 
 impl Status {
@@ -35,6 +43,7 @@ impl Status {
             } else {
                 State::Changed
             };
+            let mut from = None;
             let file = match kind {
                 "#" => {
                     match rest.split_once(' ') {
@@ -47,14 +56,14 @@ impl Status {
                 "1" => path(7).map(|path| (path, state)),
                 "2" => {
                     // The name before comes next.
-                    parts.next();
+                    from = parts.next().filter(|path| !path.is_empty()).map(str::to_string);
                     path(8).map(|path| (path, state))
                 }
                 "u" => path(9).map(|path| (path, State::Changed)),
                 "?" => path(0).map(|path| (path, State::New)),
                 _ => None,
             };
-            status.files.extend(file.map(|(path, state)| (path.to_string(), state)));
+            status.files.extend(file.map(|(path, state)| File { path: path.to_string(), state, from }));
         }
         if status.branch.starts_with('(') {
             status.branch = status.commit.iter().flat_map(|commit| commit.chars().take(7)).collect();

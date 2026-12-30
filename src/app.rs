@@ -46,6 +46,7 @@ mod minimap;
 mod panel;
 mod plain_text;
 mod preview_editing;
+mod review;
 mod searching;
 mod source;
 mod start_page;
@@ -111,6 +112,8 @@ const WM_SEARCHED: u32 = WM_APP + 9;
 const WM_GIT: u32 = WM_APP + 41;
 /// `lparam` is a `Box<changes::Compared>`.
 const WM_COMPARED: u32 = WM_APP + 42;
+/// `lparam` is a `Box<git::Texts>`.
+const WM_REVIEWED: u32 = WM_APP + 43;
 // The next ones are those of the viewer and of scroll bars.
 /// Shows the tour for new users.
 const WM_SHOW_TOUR: u32 = WM_APP + 40;
@@ -487,7 +490,8 @@ impl App {
             let search = &self.panel.search;
             for window in [
                 self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd, self.explorer.hwnd,
-                self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit,
+                self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit, self.panel.review.list.hwnd,
+                self.panel.review.hwnd,
             ] {
                 DragAcceptFiles(window, true);
             }
@@ -2455,6 +2459,8 @@ impl App {
                 menu.separator();
                 let files = self.explorer_state();
                 menu.item(cmd::EXPLORER, "Explorer\tCtrl+Shift+B", files.is_some(), files == Some(true));
+                let shows_changes = self.is_page_shown(panel::Page::Changes);
+                menu.item(cmd::SHOW_CHANGES, "Changed files\tCtrl+Shift+G", self.has_repository(), shows_changes);
                 menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
                 menu.item(cmd::ON_TOP, "Always on top", true, self.is_on_top());
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
@@ -2969,7 +2975,11 @@ impl App {
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
                     self.command(if closes { cmd::FIND_CLOSE } else { command });
                 } else if let Some(command) = self.status_at(x, y) {
-                    if command == cmd::SEARCH_FILES { self.use_opener() } else { self.command(command) }
+                    match command {
+                        cmd::SEARCH_FILES => self.use_opener(),
+                        cmd::SHOW_CHANGES if self.is_page_shown(panel::Page::Changes) => self.hide_panel(),
+                        _ => self.command(command),
+                    }
                 } else if let Some(command) = self.start_hint_at(x, y) {
                     self.command(command);
                 }
@@ -3010,6 +3020,7 @@ impl App {
             WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
+            WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
             WM_COMPARED => self.compared(*unsafe { Box::from_raw(lparam.0 as *mut changes::Compared) }),
             WM_SHOW_TOUR => self.show_tour(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),

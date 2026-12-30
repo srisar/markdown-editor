@@ -7,6 +7,7 @@ use mdcore::changes::{Change, changes};
 use mdcore::git::State;
 
 use super::explorer::write;
+use super::panel::{OPEN_LINE, Page};
 use super::*;
 use crate::change_view::{self, Answer};
 use crate::code_colours::CHANGES;
@@ -120,6 +121,9 @@ impl App {
         self.redraw_status();
         self.explorer.list.redraw();
         self.compare();
+        let repository = |repository: &Repository| (Some(repository.root.clone()), repository.listed.clone());
+        let (root, files) = self.changes.repositories.borrow().first().map(repository).unwrap_or_default();
+        self.list_changes(root, files);
     }
 
     /// Asks whether Git may be used in this folder. Looking into the repository of somebody else can be harmful, as Git
@@ -209,6 +213,7 @@ impl App {
         own.found.replace(found);
         self.size_margins();
         self.place_marks();
+        self.review_again();
     }
 
     /// The lines of the text with changes, and their colours, for the marks beside the text.
@@ -250,6 +255,12 @@ impl App {
     }
 
     pub(super) fn go_to_change(&self, forward: bool) {
+        if self.panel.has_focus() && self.is_page_shown(Page::Changes) {
+            return self.step_in_review(forward);
+        }
+        if self.is_blank() || self.view() == View::Preview {
+            return;
+        }
         self.compare_now();
         let line = self.sci.line_at(self.sci_caret().1);
         let index = {
@@ -380,6 +391,11 @@ impl App {
 
     // ---- The branch in the status bar
 
+    /// Whether there is a repository, also one that nobody said yes to yet.
+    pub(super) fn has_repository(&self) -> bool {
+        !self.changes.repositories.borrow().is_empty() || self.may_trust_git()
+    }
+
     /// Whether the status bar offers to use Git in this folder.
     pub(super) fn may_trust_git(&self) -> bool {
         self.settings.borrow().git && self.changes.asks_for.borrow().is_some()
@@ -395,7 +411,7 @@ impl App {
             vec!["Show Git changes…".to_string(), "Git…".to_string()]
         } else {
             let repository = repositories.first()?;
-            let count = repository.count;
+            let count = repository.listed.len();
             let short: String = match repository.branch.char_indices().nth(40) {
                 Some((end, _)) => format!("{}…", &repository.branch[..end]),
                 None => repository.branch.clone(),
@@ -419,12 +435,19 @@ impl App {
         let icon = RECT { left, right: left + look.scale(BRANCH_ICON), ..area };
         let line = DT_SINGLELINE | DT_VCENTER;
         unsafe {
-            let is_hot = self.status_hot.get() == Some(cmd::TRUST_GIT);
-            let colour = if is_hot { theme.text } else { theme.muted };
-            if is_hot {
-                let brush = CreateSolidBrush(COLORREF(bgr(theme.hover) as u32));
+            let is_hot = matches!(self.status_hot.get(), Some(cmd::TRUST_GIT | cmd::SHOW_CHANGES));
+            let is_open = self.is_page_shown(Page::Changes) && self.panel_height() > 0;
+            let colour = if is_hot || is_open { theme.text } else { theme.muted };
+            let fill = |area: RECT, colour: u32| {
+                let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
                 FillRect(dc, &area, brush);
                 let _ = DeleteObject(brush.into());
+            };
+            if is_hot || is_open {
+                fill(area, theme.hover);
+            }
+            if is_open {
+                fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
             }
             write(dc, icons::BRANCH, look.small_icons, icon, colour, line);
             let words = RECT { left: icon.right, right: area.right - look.scale(BRANCH_PAD), ..area };

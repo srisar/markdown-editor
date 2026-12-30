@@ -178,3 +178,48 @@ fn in_order(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
     row.reverse();
     row
 }
+
+/// Two lines beside each other, by their numbers from 0. Where one of the texts has none, the other side stays empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pair {
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+    pub is_changed: bool,
+}
+
+/// All lines of two texts beside each other, and in which of these rows each change starts. `lines` is how many lines
+/// the old text has, and the new one.
+pub fn side_by_side(changes: &[Change], lines: (usize, usize)) -> (Vec<Pair>, Vec<usize>) {
+    let (mut rows, mut starts) = (Vec::with_capacity(lines.0.max(lines.1)), Vec::with_capacity(changes.len()));
+    let (mut old, mut new) = (0, 0);
+    let end = Change { old: lines.0..lines.0, new: lines.1..lines.1 };
+    for change in changes.iter().chain([&end]) {
+        while old < change.old.start && new < change.new.start {
+            rows.push(Pair { old: Some(old), new: Some(new), is_changed: false });
+            (old, new) = (old + 1, new + 1);
+        }
+        let start = rows.len();
+        while old < change.old.end || new < change.new.end {
+            let next = |at: &mut usize, end: usize| {
+                let is_there = *at < end;
+                *at += is_there as usize;
+                is_there.then(|| *at - 1)
+            };
+            let (old, new) = (next(&mut old, change.old.end), next(&mut new, change.new.end));
+            rows.push(Pair { old, new, is_changed: true });
+        }
+        if rows.len() > start {
+            starts.push(start);
+        }
+    }
+    (rows, starts)
+}
+
+/// The part of each of two lines that is different, in bytes. What they have in common at their ends is left out.
+pub fn different_part(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+    let same = |(one, other): &(char, char)| one == other;
+    let start: usize = old.chars().zip(new.chars()).take_while(same).map(|(one, _)| one.len_utf8()).sum();
+    let (old, new) = (&old[start..], &new[start..]);
+    let end: usize = old.chars().rev().zip(new.chars().rev()).take_while(same).map(|(one, _)| one.len_utf8()).sum();
+    (start..start + old.len() - end, start..start + new.len() - end)
+}

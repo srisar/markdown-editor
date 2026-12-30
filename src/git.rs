@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
 
-use mdcore::git::{State, Status, filters, is_elsewhere, is_safe};
+use mdcore::changes::{Change, changes};
+use mdcore::git::{File, State, Status, filters, is_elsewhere, is_safe};
 use mdcore::text;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -34,11 +35,29 @@ pub struct Repository {
     pub root: PathBuf,
     pub branch: String,
     pub commit: Option<String>,
-    /// How many files changed.
-    pub count: usize,
-    /// The files that changed, by their whole paths in small letters, and the folders that they are in.
+    /// The files that changed, in the order of their folders.
+    pub listed: Vec<Listed>,
+    /// The same by their whole paths in small letters, and the folders that they are in.
     pub files: HashMap<String, State>,
     pub folders: HashMap<String, ()>,
+}
+
+/// A file that changed.
+#[derive(Clone, PartialEq)]
+pub struct Listed {
+    pub path: PathBuf,
+    pub state: State,
+    /// Its place in the last commit, from the folder of the repository, if that was another one.
+    pub from: Option<String>,
+}
+
+/// Both texts of a file, and what is different.
+pub struct Texts {
+    /// That of the question.
+    pub number: usize,
+    pub path: PathBuf,
+    /// The text in the last commit and the one now, or why they can't be shown.
+    pub both: Result<(Arc<str>, Arc<str>, Vec<Change>), &'static str>,
 }
 
 pub struct Answer {
@@ -157,11 +176,11 @@ fn read(root: &Path) -> io::Result<Repository> {
         root: root.to_path_buf(),
         branch,
         commit,
-        count: files.len(),
+        listed: Vec::with_capacity(files.len()),
         files: HashMap::new(),
         folders: HashMap::new(),
     };
-    for (path, state) in files {
+    for File { path, state, from } in files {
         let path = root.join(path.replace('/', "\\"));
         for folder in path.ancestors().skip(1).take_while(|folder| *folder != root) {
             if repository.folders.insert(lower(folder), ()).is_some() {
@@ -169,7 +188,12 @@ fn read(root: &Path) -> io::Result<Repository> {
             }
         }
         repository.files.insert(lower(&path), state);
+        repository.listed.push(Listed { path, state, from });
     }
+    repository.listed.sort_by_cached_key(|file| {
+        // Files come before the folders beside them, as nothing else says where those end.
+        (file.path.parent().map(lower), lower(&file.path))
+    });
     Ok(repository)
 }
 
@@ -179,11 +203,60 @@ pub fn lower(path: &Path) -> String {
 
 /// The text of a file in the last commit.
 fn text_before(root: &Path, file: &Path) -> Option<Arc<str>> {
-    // Only after `read`, which has checked the repository.
     let path = file.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+    let bytes = bytes_before(root, &path)?;
+    (bytes.len() <= LARGEST).then(|| Arc::from(text::decode(&bytes).0))
+}
+
+/// What a file had in it in the last commit. Only after `read`, which has checked the repository.
+fn bytes_before(root: &Path, path: &str) -> Option<Vec<u8>> {
     let answer = run(root, &[], &["cat-file", "blob", &format!("HEAD:{path}")]).ok()?;
-    let is_text = answer.status.success() && answer.stdout.len() <= LARGEST;
-    is_text.then(|| Arc::from(text::decode(&answer.stdout).0))
+    answer.status.success().then_some(answer.stdout)
+}
+
+/// Reads both texts of a file, and sends `message` with a `Box<Texts>` in `lparam`. `unsaved` is the text of the editor,
+/// if that is another one than in the file.
+pub fn compare(window: HWND, message: u32, number: usize, root: PathBuf, file: Listed, unsaved: Option<Arc<str>>) {
+    let window = window.0 as isize;
+    // Without a thread, the texts from before stay.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let both = both_texts(&root, &file, unsaved);
+        send(window, message, Texts { number, path: file.path, both });
+    });
+}
+
+fn both_texts(
+    root: &Path, file: &Listed, unsaved: Option<Arc<str>>,
+) -> Result<(Arc<str>, Arc<str>, Vec<Change>), &'static str> {
+    let text = |bytes: Vec<u8>| -> Result<Arc<str>, &'static str> {
+        if bytes.len() > LARGEST {
+            return Err("This file is too large to compare");
+        }
+        let has_mark = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+        if !has_mark && bytes[..bytes.len().min(8000)].contains(&0) {
+            return Err("This file isn't text");
+        }
+        Ok(Arc::from(text::decode(&bytes).0))
+    };
+    let own = file.path.strip_prefix(root).unwrap_or(&file.path).to_string_lossy().replace('\\', "/");
+    let before = match file.state {
+        State::New => Vec::new(),
+        _ => bytes_before(root, file.from.as_deref().unwrap_or(&own)).unwrap_or_default(),
+    };
+    let old = text(before)?;
+    let new = match unsaved {
+        Some(text) => text,
+        None if file.state == State::Deleted => Arc::from(""),
+        None => {
+            let is_large = std::fs::metadata(&file.path).is_ok_and(|about| about.len() > LARGEST as u64);
+            if is_large {
+                return Err("This file is too large to compare");
+            }
+            text(std::fs::read(&file.path).map_err(|_| "This file can't be read now")?)?
+        }
+    };
+    let found = changes(&old, &new);
+    Ok((old, new, found))
 }
 
 fn run(root: &Path, options: &[String], arguments: &[&str]) -> io::Result<Output> {
@@ -275,7 +348,7 @@ mod tests {
         };
         let first = ask(None);
         let [repository] = &first.repositories[..] else { panic!() };
-        assert_eq!((repository.branch.as_str(), repository.count), ("main", 0));
+        assert_eq!((repository.branch.as_str(), repository.listed.len()), ("main", 0));
         let (commit, before) = first.before.unwrap();
         assert_eq!(before.as_deref(), Some("one\ntwo\n"));
 
@@ -289,7 +362,19 @@ mod tests {
         assert_eq!(state("src\\a.txt"), Some(State::Changed));
         assert_eq!(state("src\\new file.txt"), Some(State::New));
         assert_eq!(state("gone.txt"), Some(State::Deleted));
-        assert_eq!((repository.count, repository.folders.contains_key(&lower(&root.join("src")))), (3, true));
+        let names: Vec<_> = repository.listed.iter().map(|file| file.path.strip_prefix(&root).unwrap()).collect();
+        assert_eq!(names, [Path::new("gone.txt"), Path::new("src/a.txt"), Path::new("src/new file.txt")]);
+        let texts = |index: usize, unsaved: Option<&str>| {
+            let both = both_texts(&root, &repository.listed[index], unsaved.map(Arc::from));
+            both.map(|(old, new, changes)| (old.to_string(), new.to_string(), changes.len()))
+        };
+        assert_eq!(texts(0, None), Ok(("x\n".into(), "".into(), 1)));
+        assert_eq!(texts(1, None), Ok(("one\ntwo\n".into(), "one\n".into(), 1)));
+        assert_eq!(texts(1, Some("zero\none\ntwo\n")), Ok(("one\ntwo\n".into(), "zero\none\ntwo\n".into(), 1)));
+        assert_eq!(texts(2, None), Ok(("".into(), "x".into(), 1)));
+        std::fs::write(root.join("src/new file.txt"), b"\x89PNG\0\0").unwrap();
+        assert!(texts(2, None).is_err());
+        assert_eq!((repository.listed.len(), repository.folders.contains_key(&lower(&root.join("src")))), (3, true));
         remove(&root);
     }
 
@@ -317,7 +402,7 @@ mod tests {
         }
         std::fs::write(root.join("src/a.txt"), "two\ntwo\n").unwrap();
         let repository = read(&root).unwrap();
-        assert!(repository.count >= 1 && !mark.exists());
+        assert!(!repository.listed.is_empty() && !mark.exists());
         remove(&root);
     }
 
@@ -383,7 +468,7 @@ mod tests {
         assert!(run(&root, &[], &["worktree", "add", "-q", "-b", "other", "second"]).unwrap().status.success());
         std::fs::write(second.join("src/a.txt"), "one\n").unwrap();
         let repository = read(&second).unwrap();
-        assert_eq!((repository.branch.as_str(), repository.count), ("other", 1));
+        assert_eq!((repository.branch.as_str(), repository.listed.len()), ("other", 1));
         assert_eq!(text_before(&second, &second.join("src/a.txt")).as_deref(), Some("one\ntwo\n"));
         remove(&root);
     }
