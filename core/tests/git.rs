@@ -1,4 +1,4 @@
-use mdcore::git::{State, Status, filters};
+use mdcore::git::{State, Status, filters, is_elsewhere, leads_elsewhere};
 
 #[test]
 fn the_answer_of_git_is_read() {
@@ -36,4 +36,23 @@ fn only_what_a_repository_brings_is_switched_off() {
         local\0filter.evil.x.smudge\0worktree\0filter.other.process\0command\0filter.z.clean\0";
     assert_eq!(filters(config), ["evil.x", "other"]);
     assert_eq!(filters(b""), Vec::<String>::new());
+}
+
+#[test]
+fn what_is_on_another_computer() {
+    let here = r"D:\work";
+    for path in ["//server/x", r"\\server\x", r"/\server", r"\\?\UNC\server\x"] {
+        assert!(is_elsewhere(path, here), "{path}");
+    }
+    for path in ["", "x", "../x", "/x", r"C:\x", "https://example.com"] {
+        assert!(!is_elsewhere(path, here), "{path}");
+    }
+    // A repository on a server can use the rest of that.
+    assert!(!is_elsewhere("//Server/x", r"\\server\work") && is_elsewhere("//other/x", r"\\server\work"));
+
+    let leads = |settings: &str| leads_elsewhere(settings.as_bytes(), here);
+    assert!(!leads("core.bare\nfalse\0remote.origin.url\n//server/x\0core.autocrlf\0"));
+    for settings in ["core.excludesfile\n//server/x\0", "a.b\nc\0include.path\nx\0", "includeif.gitdir:x.path\nx\0"] {
+        assert!(leads(settings), "{settings}");
+    }
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
 
-use mdcore::git::{State, Status, filters};
+use mdcore::git::{State, Status, filters, is_elsewhere, leads_elsewhere};
 use mdcore::text;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -70,12 +70,56 @@ fn root_of(folder: &Path) -> Option<PathBuf> {
     folder.ancestors().find(|folder| folder.join(".git").exists()).map(Path::to_path_buf)
 }
 
+/// Fails for a repository that would make Git open something on another computer, which Windows would tell the name and a
+/// proof of the password of whoever is signed in. Files that include others can hide that, and are rare here.
+fn check(root: &Path) -> io::Result<()> {
+    let own = root.to_string_lossy();
+    // Follows a file that has the path of the real folder.
+    let follow = |from: &Path, path: &str| {
+        let path = path.trim();
+        if is_elsewhere(path, &own) {
+            return Err(io::Error::other("the repository is on another computer"));
+        }
+        Ok(from.join(path))
+    };
+    let mut folder = root.join(".git");
+    if folder.is_file() {
+        let link = std::fs::read_to_string(&folder)?;
+        folder = follow(root, link.trim().strip_prefix("gitdir:").unwrap_or_default())?;
+    }
+    let common = match std::fs::read_to_string(folder.join("commondir")) {
+        Ok(path) => follow(&folder, &path)?,
+        Err(_) => folder.clone(),
+    };
+    for path in std::fs::read_to_string(common.join("objects/info/alternates")).unwrap_or_default().lines() {
+        follow(&common, path)?;
+    }
+    // From a folder without a repository, as this one isn't checked yet.
+    let outside = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()));
+    for file in [common.join("config"), folder.join("config.worktree")].iter().filter(|file| file.is_file()) {
+        let list = ["config", "--file", &file.to_string_lossy(), "--no-includes", "-z", "--list"];
+        let settings = run(&outside, &[], &list)?;
+        if !settings.status.success() || leads_elsewhere(&settings.stdout, &own) {
+            return Err(io::Error::other("the settings of the repository aren't safe to use"));
+        }
+    }
+    Ok(())
+}
+
 fn read(root: &Path) -> io::Result<Repository> {
+    check(root)?;
     // Git would run programs that the repository names. Just opening a folder must not do that.
     let config = ["config", "--show-scope", "--includes", "--name-only", "-z", "--get-regexp", r"^filter\."];
     let mut off = Vec::new();
-    // Without any, Git calls that an error.
-    for name in filters(&run(root, &[], &config)?.stdout) {
+    let listed = run(root, &[], &config)?;
+    // 1 means that there are none. With anything else, nobody knows which there are.
+    if !matches!(listed.status.code(), Some(0 | 1)) {
+        return Err(io::Error::other("the filters of the repository can't be read"));
+    }
+    for name in filters(&listed.stdout) {
+        if name.contains(['=', char::REPLACEMENT_CHARACTER]) {
+            return Err(io::Error::other("the repository has a filter that can't be switched off"));
+        }
         off.extend([format!("filter.{name}.clean="), format!("filter.{name}.process=")]);
         off.push(format!("filter.{name}.required=false"));
     }
@@ -111,6 +155,7 @@ pub fn lower(path: &Path) -> String {
 
 /// The text of a file in the last commit.
 fn text_before(root: &Path, file: &Path) -> Option<Arc<str>> {
+    // Only after `read`, which has checked the repository.
     let path = file.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
     let answer = run(root, &[], &["cat-file", "blob", &format!("HEAD:{path}")]).ok()?;
     let is_text = answer.status.success() && answer.stdout.len() <= LARGEST;
@@ -130,6 +175,9 @@ fn run(root: &Path, options: &[String], arguments: &[&str]) -> io::Result<Output
     }
     // It must not be in the way of a commit that somebody makes at the same time.
     command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
+    // What is missing here would be fetched with a program that the repository names. Older versions of Git only know the
+    // second one, which allows no way to fetch.
+    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
     command.args(arguments).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output()
 }
 
@@ -221,7 +269,7 @@ mod tests {
     fn a_repository_cannot_start_programs() {
         let Some(root) = repository("programs") else { return };
         let mark = root.join("started.txt");
-        let evil = format!("cmd /c echo x > \"{}\" &&", mark.display()).replace('\\', "/");
+        let evil = format!("echo x > \"{}\" #", mark.display()).replace('\\', "/");
         std::fs::write(root.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
         for (key, value) in [("filter.evil.clean", &evil), ("filter.evil.process", &evil), ("core.fsmonitor", &evil)] {
             assert!(run(&root, &[], &["config", key, value]).unwrap().status.success());
@@ -229,6 +277,77 @@ mod tests {
         std::fs::write(root.join("src/a.txt"), "two\ntwo\n").unwrap();
         let repository = read(&root).unwrap();
         assert!(repository.count >= 1 && !mark.exists());
+        remove(&root);
+    }
+
+    #[test]
+    fn a_filter_that_cannot_be_switched_off_is_not_run() {
+        // The first `=` would end the name where it is switched off.
+        let Some(root) = repository("names") else { return };
+        let mark = root.join("started.txt");
+        let evil = format!("echo x > \"{}\" #", mark.display()).replace('\\', "/");
+        std::fs::write(root.join(".gitattributes"), "*.txt filter=a=b\n").unwrap();
+        assert!(run(&root, &[], &["config", "filter.a=b.clean", &evil]).unwrap().status.success());
+        std::fs::write(root.join("src/a.txt"), "two\ntwo\n").unwrap();
+        let answer = read(&root);
+        assert!(!mark.exists() && answer.is_err());
+        remove(&root);
+    }
+
+    #[test]
+    fn a_repository_cannot_lead_to_another_computer() {
+        let Some(root) = repository("elsewhere") else { return };
+        assert!(check(&root).is_ok());
+        let set = |key: &str, value: &str| {
+            assert!(run(&root, &[], &["config", key, value]).unwrap().status.success());
+        };
+        set("remote.origin.url", "//example.invalid/x");
+        assert!(check(&root).is_ok());
+        for (key, value) in [("core.excludesFile", "//example.invalid/x"), ("include.path", "other")] {
+            set(key, value);
+            assert!(check(&root).is_err() && read(&root).is_err(), "{key}");
+            // Without asking Git in this folder, which would open what it names.
+            let file = root.join(".git/config");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let without: Vec<&str> = text.lines().filter(|line| !line.contains(value)).collect();
+            std::fs::write(&file, without.join("\n")).unwrap();
+            assert!(check(&root).is_ok(), "{key}");
+        }
+        std::fs::write(root.join(".git/objects/info/alternates"), "\\\\example.invalid\\x\n").unwrap();
+        assert!(check(&root).is_err());
+        let linked = root.join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: //example.invalid/x\n").unwrap();
+        assert!(check(&linked).is_err());
+        remove(&root);
+    }
+
+    #[test]
+    fn nothing_is_fetched_for_a_text_that_is_missing() {
+        let Some(root) = repository("fetch") else { return };
+        let mark = root.join("started.txt");
+        let evil = format!("echo x > \"{}\" #", mark.display()).replace('\\', "/");
+        let settings = [
+            ("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "origin"),
+            ("remote.origin.promisor", "true"), ("remote.origin.url", "ssh://example.invalid/x"),
+            ("core.sshCommand", evil.as_str()),
+        ];
+        for (key, value) in settings {
+            assert!(run(&root, &[], &["config", key, value]).unwrap().status.success());
+        }
+        let blob = run(&root, &[], &["rev-parse", "HEAD:src/a.txt"]).unwrap().stdout;
+        let blob = String::from_utf8(blob).unwrap();
+        let object = root.join(".git/objects").join(&blob[..2]).join(blob[2..].trim());
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            let mut may = std::fs::metadata(&object).unwrap().permissions();
+            may.set_readonly(false);
+            std::fs::set_permissions(&object, may).unwrap();
+        }
+        std::fs::remove_file(object).unwrap();
+        assert_eq!(text_before(&root, &root.join("src/a.txt")), None);
+        let _ = read(&root);
+        assert!(!mark.exists());
         remove(&root);
     }
 

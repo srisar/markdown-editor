@@ -77,3 +77,23 @@ pub fn filters(answer: &[u8]) -> Vec<String> {
     }
     found
 }
+
+/// Whether a path is on another computer than `own`, which can be on one itself.
+pub fn is_elsewhere(path: &str, own: &str) -> bool {
+    let computer = |path: &str| {
+        let path = path.replace('/', "\\");
+        path.strip_prefix(r"\\").map(|rest| rest.split('\\').next().unwrap_or_default().to_lowercase())
+    };
+    computer(path).is_some_and(|there| Some(there) != computer(own))
+}
+
+/// Whether the settings of a repository make Git open something on another computer, or can do that through other
+/// files, from `git config --file … --no-includes -z --list`. Addresses that are only for fetching don't matter.
+pub fn leads_elsewhere(answer: &[u8], own: &str) -> bool {
+    let text = String::from_utf8_lossy(answer);
+    text.split('\0').any(|setting| {
+        let (key, value) = setting.split_once('\n').unwrap_or((setting, ""));
+        let only_fetches = ["remote.", "url.", "submodule.", "branch."].iter().any(|start| key.starts_with(start));
+        key.starts_with("include.") || key.starts_with("includeif.") || !only_fetches && is_elsewhere(value, own)
+    })
+}
