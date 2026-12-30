@@ -297,6 +297,14 @@ impl Gloss {
         canvas.glass(area, round, (dpi / 96).max(1), &glass);
     }
 
+    /// Makes glass stand out a little more, for the mouse on it. Its edges glow, but not its middle, where the text has
+    /// to be read.
+    pub fn light_up(&self, canvas: &mut Canvas, area: RECT, round: Round, dpi: i32) {
+        let light = self.glass.light;
+        let glass = Glass { tint: [light; 2], body: [0, 110], reach: (6 * dpi / 96).max(1), light, rim: [150; 2] };
+        canvas.glass(area, round, (dpi / 96).max(1), &glass);
+    }
+
     /// Draws what is behind the text of an item in this area.
     pub fn draw_behind(&self, canvas: &mut Canvas, area: RECT, behind: Behind, dpi: i32) {
         let scale = |size: i32| (size * dpi / 96).max(1);
@@ -395,6 +403,9 @@ mod tests {
                     let mut canvas = Canvas::new(200, 28);
                     canvas.fill(area(200, 28), &[under]);
                     soft.lay_glass(&mut canvas, area(200, 28), Round::all(5), pressed, focus, 96);
+                    if !pressed {
+                        soft.light_up(&mut canvas, area(200, 28), Round::all(5), 96);
+                    }
                     let least = (6..22).map(|y| contrast(canvas.at(100, y), soft.on_glass)).fold(99.0, f32::min);
                     assert!(least >= 4.5, "{least} on {under:x}, pressed {pressed}, focus {focus}");
                 }
@@ -446,10 +457,29 @@ mod tests {
                     let mut canvas = Canvas::new(200, 28);
                     canvas.fill(area(200, 28), under);
                     gloss.lay_glass(&mut canvas, area(200, 28), Round::all(5), pressed, focus, 96);
+                    if !pressed {
+                        gloss.light_up(&mut canvas, area(200, 28), Round::all(5), 96);
+                    }
                     // Where the letters are.
                     let least = (6..22).map(|y| contrast(canvas.at(100, y), gloss.on_glass)).fold(99.0, f32::min);
                     assert!(least >= 4.5, "{least} on {under:x?}, pressed {pressed}, focus {focus}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn glass_under_the_mouse_looks_different() {
+        for (theme, soft, glossy) in soft() {
+            for gloss in [soft, glossy] {
+                let mut canvas = Canvas::new(60, 30);
+                canvas.fill(area(60, 30), &[theme.editor]);
+                gloss.lay_glass(&mut canvas, area(60, 30), Round::all(5), false, false, 96);
+                let before = [0, 2, 15].map(|y| canvas.at(30, y));
+                gloss.light_up(&mut canvas, area(60, 30), Round::all(5), 96);
+                let after = [0, 2, 15].map(|y| canvas.at(30, y));
+                assert!(contrast(before[0], after[0]) > 1.08, "{before:x?} {after:x?}");
+                assert!(before[1] != after[1] && before[2] == after[2]);
             }
         }
     }

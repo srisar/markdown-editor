@@ -92,6 +92,7 @@ pub struct Menu {
     pub is_textless: bool,
 }
 
+#[derive(Clone)]
 pub struct Look {
     pub shown: Cell<&'static Theme>,
     pub text: HFONT,

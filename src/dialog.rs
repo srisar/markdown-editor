@@ -96,6 +96,8 @@ pub struct Dialog {
     removed: Cell<Option<Instant>>,
     /// Text fields, with the frames drawn around them.
     fields: RefCell<Vec<(HWND, RECT)>>,
+    /// The button or field with the mouse on it.
+    hot: Cell<HWND>,
     /// The control that had the keyboard when another window was last active.
     back: Cell<HWND>,
     done: Cell<bool>,
@@ -152,6 +154,7 @@ impl Dialog {
                 window,
                 instance,
                 fields: RefCell::default(),
+                hot: Cell::default(),
                 back: Cell::default(),
                 done: Cell::new(false),
             };
@@ -388,22 +391,33 @@ impl Dialog {
     }
 
     pub fn button(&self, id: i32, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
-        let style = WS_TABSTOP.0 as i32 | BS_OWNERDRAW;
-        self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, FIELD))
+        self.own_button(id, text, self.area(left, top, width, FIELD))
+    }
+
+    /// The room that a text needs, at 96 dots per inch.
+    pub fn width_of(&self, text: &str) -> i32 {
+        self.look.text_width(text) * 96 / self.look.dpi + 3
     }
 
     /// Words that open a page, as wide as they are. Returns the width.
     pub fn link(&self, id: i32, text: &str, left: i32, top: i32, height: i32) -> Result<i32> {
-        let width = self.look.text_width(text) * 96 / self.look.dpi + 3;
-        let style = WS_TABSTOP.0 as i32 | BS_OWNERDRAW;
-        self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, height))?;
+        let width = self.width_of(text);
+        self.own_button(id, text, self.area(left, top, width, height))?;
         Ok(width)
+    }
+
+    /// A button that is drawn here.
+    fn own_button(&self, id: i32, text: &str, area: RECT) -> Result<HWND> {
+        let button = self.child(w!("BUTTON"), text, WS_TABSTOP.0 as i32 | BS_OWNERDRAW, id, area)?;
+        unsafe {
+            let _ = SetWindowSubclass(button, Some(button_procedure), 1, 0);
+        }
+        Ok(button)
     }
 
     /// A button that shows a colour, with its name below.
     pub fn sample(&self, id: i32, text: &str, [left, top, width, height]: [i32; 4]) -> Result<HWND> {
-        let style = WS_TABSTOP.0 as i32 | BS_OWNERDRAW;
-        self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, height))
+        self.own_button(id, text, self.area(left, top, width, height))
     }
 
     pub fn check_box(&self, id: i32, text: &str, on: bool, left: i32, top: i32, width: i32) -> Result<HWND> {
@@ -495,6 +509,27 @@ impl Dialog {
         }
     }
 
+    /// Notices when the mouse comes to a control or leaves it.
+    fn follow_hover(&self, control: HWND, message: u32) {
+        let hot = match message {
+            WM_MOUSEMOVE => control,
+            WM_MOUSELEAVE => HWND::default(),
+            _ => return,
+        };
+        if self.hot.get() == hot || message == WM_MOUSELEAVE && self.hot.get() != control {
+            return;
+        }
+        let before = self.hot.replace(hot);
+        unsafe {
+            for window in [before, hot].into_iter().filter(|window| !window.is_invalid()) {
+                let _ = InvalidateRect(Some(window), None, false);
+            }
+        }
+        if message == WM_MOUSEMOVE {
+            track_leaving(control);
+        }
+    }
+
     /// The text of a control.
     pub fn text_of(control: HWND) -> String {
         unsafe {
@@ -528,6 +563,11 @@ impl Dialog {
             FillRect(dc, &area, brush);
             let _ = DeleteObject(brush.into());
         }
+    }
+
+    /// Whether the mouse is on this control.
+    pub fn is_hot(&self, control: HWND) -> bool {
+        self.hot.get() == control
     }
 
     /// Draws an icon, coloured if icons are.
@@ -580,7 +620,7 @@ impl Dialog {
             return self.draw_sample(item, accent, name, shown);
         }
         if let Role::Link = role {
-            return self.draw_link(item, has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT));
+            return self.draw_link(item, self.is_hot(item.hwndItem) || has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT));
         }
         let area = item.rcItem;
         let (pressed, focus) = (has(ODS_SELECTED), has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT));
@@ -604,6 +644,14 @@ impl Dialog {
             let button = gloss::Button { is_glass, pressed, focus, round: self.round() };
             gloss.draw_button(&mut canvas, area, button, self.look.dpi);
         }
+        if self.is_hot(item.hwndItem) && !pressed {
+            let round = Round::all(self.look.scale(self.round()));
+            if is_glass {
+                gloss.light_up(&mut canvas, area, round, self.look.dpi);
+            } else {
+                canvas.glass(area, round, (self.look.dpi / 96).max(1), &gloss::clear(theme, self.look.dpi));
+            }
+        }
         canvas.show(item.hDC);
         let mut words = area;
         if let Role::Page { icon, .. } = role {
@@ -625,7 +673,8 @@ impl Dialog {
         canvas.fill(area, &[theme.editor]);
         if has_line {
             let top = (area.bottom + self.look.text_height()) / 2;
-            let below = RECT { top, bottom: top + self.look.scale(1).max(1), ..area };
+            let right = area.right - self.look.scale(2);
+            let below = RECT { top, right, bottom: top + self.look.scale(1).max(1), ..area };
             canvas.fill(below, &[theme.accent]);
         }
         canvas.show(item.hDC);
@@ -648,12 +697,16 @@ impl Dialog {
         let round = Round::all(scale(5));
         canvas.shape(button, round, &gloss.raised, 256);
         gloss.lay_glass(&mut canvas, button, round, has(ODS_SELECTED), false, self.look.dpi);
+        let is_hot = self.is_hot(item.hwndItem);
+        if is_hot {
+            gloss.light_up(&mut canvas, button, round, self.look.dpi);
+        }
         canvas.show(item.hDC);
         if shown {
             let colour = gloss.on_glass;
             self.write(item.hDC, icons::CHECK, button, self.look.icons, colour, DT_CENTER);
         }
-        let colour = if shown { theme.text } else { theme.muted };
+        let colour = if shown || is_hot { theme.text } else { theme.muted };
         let below = RECT { top: button.bottom + margin, ..all };
         self.write(item.hDC, name, below, self.look.text, colour, DT_CENTER);
     }
@@ -668,8 +721,8 @@ impl Dialog {
         RECT { left: area.left + self.look.scale(8), right: area.left + self.look.scale(PAGE_TEXT - 6), ..area }
     }
 
-    unsafe fn draw_check_box(&self, item: &NMCUSTOMDRAW) {
-        let (theme, dc, area) = (self.look.theme(), item.hdc, item.rc);
+    fn draw_check_box(&self, dc: HDC, item: &NMCUSTOMDRAW) {
+        let (theme, area, is_hot) = (self.look.theme(), item.rc, self.is_hot(item.hdr.hwndFrom));
         let has = |state: NMCUSTOMDRAW_DRAW_STATE_FLAGS| item.uItemState.0 & state.0 != 0;
         let on = unsafe { SendMessageW(item.hdr.hwndFrom, BM_GETCHECK, None, None) }.0 != 0;
         self.fill(dc, area, theme.editor);
@@ -686,10 +739,16 @@ impl Dialog {
             canvas.fill(whole, &[theme.editor]);
             let button = gloss::Button { is_glass: on, pressed: has(CDIS_SELECTED), focus: false, round: 4 };
             gloss.draw_button(&mut canvas, whole, button, self.look.dpi);
+            if is_hot && on {
+                gloss.light_up(&mut canvas, whole, Round::all(self.look.scale(4)), self.look.dpi);
+            } else if is_hot {
+                let glass = gloss::clear(theme, self.look.dpi);
+                canvas.glass(whole, Round::all(self.look.scale(4)), (self.look.dpi / 96).max(1), &glass);
+            }
             canvas.show_at(dc, left, top);
         } else {
-            let fill = if has(CDIS_SELECTED) { theme.hover } else { theme.editor };
-            self.look.frame(dc, square, fill, theme.faint);
+            let fill = if has(CDIS_SELECTED) || is_hot { theme.hover } else { theme.editor };
+            self.look.frame(dc, square, fill, if is_hot { theme.muted } else { theme.faint });
         }
         if on {
             self.write(dc, icons::CHECK, square, self.look.small_icons, gloss.on_glass, DT_CENTER);
@@ -705,15 +764,7 @@ impl Dialog {
             let dc = BeginPaint(list, &mut paint);
             let mut area = RECT::default();
             let _ = GetClientRect(list, &mut area);
-            // In one go, so that the field never shows without its text.
-            let buffer = CreateCompatibleDC(Some(dc));
-            let bitmap = CreateCompatibleBitmap(dc, area.right.max(1), area.bottom.max(1));
-            let before = SelectObject(buffer, bitmap.into());
-            self.draw_field(buffer, area, list, GetFocus() == list);
-            let _ = BitBlt(dc, 0, 0, area.right, area.bottom, Some(buffer), 0, 0, SRCCOPY);
-            SelectObject(buffer, before);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(buffer);
+            in_one_go(dc, area, |dc| self.draw_field(dc, area, list, GetFocus() == list));
             let _ = EndPaint(list, &paint);
         }
     }
@@ -723,7 +774,11 @@ impl Dialog {
         let gloss = self.look.gloss();
         let mut canvas = Canvas::new(area.right, area.bottom);
         canvas.fill(area, &[theme.editor]);
-        let frame = if focus { gloss.accent } else { gloss::field_border(theme) };
+        let frame = match focus {
+            true => gloss.accent,
+            false if self.is_hot(control) => theme.muted,
+            false => gloss::field_border(theme),
+        };
         // There is no room for light around it.
         let field = gloss::Field { frame, has_glow: false, fill: &gloss.raised, shadow: 0 };
         gloss.draw_field(&mut canvas, area, field, theme, self.look.dpi);
@@ -799,10 +854,13 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                     }
                     ODT_LISTBOX if item.itemID != u32::MAX => content.draw_item(dialog, item),
                     ODT_LISTBOX => {}
-                    _ => match content.role(item.CtlID as i32) {
-                        Role::Own => content.draw_item(dialog, item),
-                        role => dialog.draw_button(item, role),
-                    },
+                    _ => in_one_go(item.hDC, item.rcItem, |dc| {
+                        let item = DRAWITEMSTRUCT { hDC: dc, ..*item };
+                        match content.role(item.CtlID as i32) {
+                            Role::Own => content.draw_item(dialog, &item),
+                            role => dialog.draw_button(&item, role),
+                        }
+                    }),
                 }
                 return LRESULT(1);
             }
@@ -825,7 +883,7 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             WM_NOTIFY => {
                 let item = &*(lparam.0 as *const NMCUSTOMDRAW);
                 if item.hdr.code == NM_CUSTOMDRAW && item.dwDrawStage == CDDS_PREPAINT {
-                    dialog.draw_check_box(item);
+                    in_one_go(item.hdc, item.rc, |dc| dialog.draw_check_box(dc, item));
                     return LRESULT(CDRF_SKIPDEFAULT as isize);
                 }
                 return LRESULT(CDRF_DODEFAULT as isize);
@@ -867,6 +925,50 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
     }
 }
 
+/// Draws all of an area before any of it is seen, so that nothing shows without its text.
+fn in_one_go(dc: HDC, area: RECT, draw: impl FnOnce(HDC)) {
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    unsafe {
+        let buffer = CreateCompatibleDC(Some(dc));
+        let bitmap = CreateCompatibleBitmap(dc, width.max(1), height.max(1));
+        let before = SelectObject(buffer, bitmap.into());
+        let _ = SetViewportOrgEx(buffer, -area.left, -area.top, None);
+        draw(buffer);
+        let _ = BitBlt(dc, area.left, area.top, width, height, Some(buffer), area.left, area.top, SRCCOPY);
+        SelectObject(buffer, before);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(buffer);
+    }
+}
+
+/// Lets Windows tell when the mouse leaves a control.
+fn track_leaving(control: HWND) {
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: control,
+        dwHoverTime: 0,
+    };
+    let _ = unsafe { TrackMouseEvent(&mut track) };
+}
+
+/// The dialog that a control is in, while that runs.
+unsafe fn dialog_of<'a>(control: HWND) -> Option<&'a Dialog> {
+    unsafe { GetParent(control).ok().and_then(|parent| running(parent)).map(|running| running.dialog) }
+}
+
+/// Lights a button with the mouse on it.
+extern "system" fn button_procedure(
+    button: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    unsafe {
+        if let Some(dialog) = dialog_of(button) {
+            dialog.follow_hover(button, message);
+        }
+        DefSubclassProc(button, message, wparam, lparam)
+    }
+}
+
 /// Gives text fields a right-click menu that fits.
 extern "system" fn edit_procedure(
     edit: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
@@ -888,8 +990,11 @@ extern "system" fn check_procedure(
     check: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
 ) -> LRESULT {
     unsafe {
-        // While it is pressed, it follows whether the mouse is still on it.
-        if message == WM_MOUSEMOVE && GetCapture() != check {
+        if let Some(dialog) = dialog_of(check) {
+            dialog.follow_hover(check, message);
+        }
+        // While it is pressed, it follows whether the mouse is still on it. Otherwise Windows would only draw it anew.
+        if message == WM_MOUSELEAVE || message == WM_MOUSEMOVE && GetCapture() != check {
             return LRESULT(0);
         }
         DefSubclassProc(check, message, wparam, lparam)
@@ -928,13 +1033,7 @@ extern "system" fn table_procedure(
             WM_MOUSEMOVE => {
                 dialog.mouse.set(Some((table, lparam)));
                 dialog.follow_mouse();
-                let mut track = TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: table,
-                    dwHoverTime: 0,
-                };
-                let _ = TrackMouseEvent(&mut track);
+                track_leaving(table);
             }
             WM_MOUSELEAVE => {
                 dialog.mouse.set(None);
@@ -989,7 +1088,10 @@ extern "system" fn list_procedure(
     list: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
 ) -> LRESULT {
     unsafe {
-        let dialog = GetParent(list).ok().and_then(|parent| running(parent)).map(|running| running.dialog);
+        let dialog = dialog_of(list);
+        if let Some(dialog) = dialog {
+            dialog.follow_hover(list, message);
+        }
         match (message, dialog) {
             (WM_PAINT, Some(dialog)) => {
                 dialog.draw_list(list);

@@ -6,15 +6,15 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, mix};
 use crate::dialog::{Content, Dialog, FIELD, Role};
 use crate::icons;
 use crate::images::{self, Pixels};
 use crate::menu::Look;
-use crate::updates::VERSION;
+use crate::updates::{self, VERSION};
 
 const WIDTH: i32 = 440;
-const HEIGHT: i32 = 446;
+const HEIGHT: i32 = 438;
 const PAD: i32 = 28;
 const ICON: i32 = 72;
 /// Where the name starts, beside the icon.
@@ -75,6 +75,7 @@ const LINKS: [(&str, &str); 3] = [
 ];
 
 const WEBSITE: i32 = 10;
+const UPDATES: i32 = 11;
 /// The numbers of the first library and the first link.
 const LIBRARY: i32 = 20;
 const LINK: i32 = 40;
@@ -113,8 +114,11 @@ pub fn show(owner: HWND, look: Look) -> Result<()> {
 
 /// Puts everything in its place. Returns the button that has the keyboard first.
 fn fill(dialog: &Dialog) -> Result<HWND> {
-    dialog.label("Instant editing. Zero friction.", LEFT, 56, WIDTH - LEFT - 8)?;
-    dialog.help(&format!("Version {VERSION}"), LEFT, 80, WIDTH - LEFT - 8, 24)?;
+    dialog.label("Instant editing. Zero friction.", LEFT, 45, WIDTH - LEFT - 8)?;
+    let (version, top) = (format!("Version {VERSION}"), 73);
+    let width = dialog.width_of(&version);
+    dialog.help(&version, LEFT, top, width, ROW)?;
+    dialog.link(UPDATES, "Check for updates", LEFT + width + 16, top, ROW)?;
 
     dialog.heading("Built with", PAD, LINES[0] + 10, WIDTH - 2 * PAD, ROW)?;
     for (index, library) in (0..).zip(&LIBRARIES) {
@@ -129,10 +133,10 @@ fn fill(dialog: &Dialog) -> Result<HWND> {
         left += dialog.link(id, text, left, LINES[1] + 10, ROW)? + 24;
     }
 
-    let top = LINES[2] + 16;
+    dialog.help("Made by", PAD, LINES[2] + 10, 200, 20)?;
+    let top = LINES[2] + 32;
     dialog.sample(WEBSITE, "Gravitide, the website", [PAD, top, LOGO_SIZE[0], LOGO_SIZE[1]])?;
-    dialog.help("From Sri Lanka with love", PAD, top + LOGO_SIZE[1] + 4, 200, 20)?;
-    dialog.button(IDCANCEL.0, "OK", WIDTH - PAD - BUTTON, HEIGHT - 26 - FIELD, BUTTON)
+    dialog.button(IDCANCEL.0, "OK", WIDTH - PAD - BUTTON, top + (LOGO_SIZE[1] - FIELD) / 2, BUTTON)
 }
 
 impl Content for About {
@@ -141,7 +145,7 @@ impl Content for About {
         unsafe {
             let _ = DrawIconEx(dc, scale(PAD), scale(24), self.icon, scale(ICON), scale(ICON), 0, None, DI_NORMAL);
         }
-        let area = RECT { left: scale(LEFT), top: scale(14), right: scale(WIDTH - 8), bottom: scale(58) };
+        let area = RECT { left: scale(LEFT), top: scale(8), right: scale(WIDTH - 8), bottom: scale(52) };
         dialog.write(dc, "Stryk", area, self.name, theme.text, DT_LEFT);
         for top in LINES.map(scale) {
             let line = RECT { left: scale(PAD), top, right: scale(WIDTH - PAD), bottom: top + scale(1).max(1) };
@@ -152,7 +156,7 @@ impl Content for About {
     fn role(&self, id: i32) -> Role {
         match id {
             WEBSITE => Role::Own,
-            LIBRARY.. => Role::Link,
+            UPDATES | LIBRARY.. => Role::Link,
             _ => Role::Main,
         }
     }
@@ -165,9 +169,11 @@ impl Content for About {
         };
         let mut canvas = Canvas::new(item.rcItem.right, item.rcItem.bottom);
         canvas.fill(item.rcItem, &[theme.editor]);
+        let is_hot = dialog.is_hot(item.hwndItem);
         for (index, pixel) in logo.data.chunks_exact(4).enumerate() {
             let (colour, amount) = plain([pixel[0], pixel[1], pixel[2], pixel[3]]);
             let colour = if is_grey(colour) && !theme.dark { theme.muted } else { colour };
+            let colour = if is_hot { mix(colour, theme.text, 72) } else { colour };
             let (x, y) = ((index as u32 % logo.width) as i32, (index as u32 / logo.width) as i32);
             canvas.tint(x, y, 1, 1, colour, amount);
         }
@@ -184,6 +190,11 @@ impl Content for About {
 
     fn command(&self, dialog: &Dialog, id: i32, _: u32) {
         let page = match id {
+            UPDATES => {
+                // If the window can't be shown, the menu Help tells why.
+                let _ = updates::show(dialog.window(), dialog.look.clone());
+                return;
+            }
             WEBSITE => "https://gravitide.dev",
             LINK.. => LINKS[(id - LINK) as usize].1,
             LIBRARY.. => LIBRARIES[(id - LIBRARY) as usize].page,
