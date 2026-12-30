@@ -1015,9 +1015,12 @@ impl App {
                 DrawTextW(dc, &mut units, &mut area, format | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             };
             let pad = self.scale(12);
-            let line = area(pad, status + pixel, client.right - pad, client.bottom);
+            self.draw_opener(dc, self.status_hot.get() == Some(cmd::SEARCH_FILES));
+            let start = self.opener().map_or(0, |opener| opener.right) + pad;
+            let end = self.status_places().last().map_or(client.right - pad, |(_, part)| part.left);
+            let line = area(start, status + pixel, end.max(start), client.bottom);
             self.draw_status(dc, |text, area, colour, align| write(text, area, colour, fonts_text, align));
-            write(&self.notice.borrow(), line, theme.text, fonts_text, DT_LEFT);
+            write(&self.notice.borrow(), line, theme.text, fonts_text, DT_LEFT | DT_END_ELLIPSIS);
 
             let _ = BitBlt(screen, 0, 0, client.right, client.bottom, Some(dc), 0, 0, SRCCOPY);
             SelectObject(dc, before);
@@ -2755,7 +2758,9 @@ impl App {
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
                     self.command(if closes { cmd::FIND_CLOSE } else { command });
-                } else if let Some(command) = self.status_at(x, y).or_else(|| self.start_hint_at(x, y)) {
+                } else if let Some(command) = self.status_at(x, y) {
+                    if command == cmd::SEARCH_FILES { self.use_opener() } else { self.command(command) }
+                } else if let Some(command) = self.start_hint_at(x, y) {
                     self.command(command);
                 }
             }

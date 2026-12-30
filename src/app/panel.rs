@@ -18,11 +18,21 @@ const PAD: i32 = 12;
 const GAP: i32 = 10;
 const FIELD: i32 = 320;
 const LEAST_FIELD: i32 = 110;
+/// The box gives up some of its width for the number of matches, but not below the second of these.
+const COUNT: i32 = 170;
+const SHORT_FIELD: i32 = 180;
 const FIELD_HEIGHT: i32 = 26;
 const BUTTON: i32 = 28;
 const BUTTON_HEIGHT: i32 = 24;
 /// A narrower panel doesn't have the name of the page.
 const WIDE: i32 = 460;
+/// Of the button in the status bar that opens the panel: before the icon, for the icon, and after the name.
+const OPENER_PAD: i32 = 10;
+const OPENER_ICON: i32 = 24;
+/// In a narrower window, that button has no name.
+const WIDE_WINDOW: i32 = 560;
+/// The line at the top of that button while the panel is open.
+const OPEN_LINE: i32 = 2;
 
 const NAME: &str = "Search";
 
@@ -40,6 +50,8 @@ pub(super) struct Panel {
     pub hwnd: HWND,
     pub search: Search,
     tip: Tip,
+    /// For the button in the status bar, which is in the main window.
+    opener_tip: Tip,
     /// Whether it is wanted. There can be no room for it.
     is_shown: Cell<bool>,
     hot: Cell<Option<Part>>,
@@ -71,6 +83,7 @@ impl Panel {
                 hwnd,
                 search: Search::new(hwnd, instance)?,
                 tip: Tip::new(hwnd),
+                opener_tip: Tip::new(parent),
                 is_shown: Cell::default(),
                 hot: Cell::default(),
                 pressed: Cell::default(),
@@ -82,6 +95,7 @@ impl Panel {
 
     pub fn set_look(&self, look: &menu::Look, code_font: &str) {
         self.tip.set_look(look);
+        self.opener_tip.set_look(look);
         self.search.set_look(look, code_font);
         self.redraw();
     }
@@ -151,7 +165,9 @@ fn places(width: i32, name: i32, room: std::ops::Range<i32>, scale: impl Fn(i32)
     let has_name = width >= scale(WIDE);
     let start = scale(PAD) + if has_name { name + gap } else { 0 };
     let buttons = scale(EDGE) + 2 * button;
-    let wide = (close.left - start - buttons - gap).min(scale(FIELD)).max(scale(LEAST_FIELD));
+    let most = close.left - start - buttons - gap;
+    let beside_count = (most - gap - scale(COUNT)).max(scale(SHORT_FIELD));
+    let wide = most.min(beside_count).min(scale(FIELD)).max(scale(LEAST_FIELD));
     let field = at(start, wide, scale(FIELD_HEIGHT));
     let case = at(field.right + scale(EDGE), button, high);
     let word = at(case.right, button, high);
@@ -213,6 +229,63 @@ impl App {
     pub(super) fn is_panel_shown(&self) -> bool {
         self.panel.is_shown.get()
     }
+
+    // ---- The button in the status bar
+
+    /// Where the button is that opens the panel and closes it, at the left of the status bar.
+    pub(super) fn opener(&self) -> Option<RECT> {
+        if !self.has_folder() || self.shows_guide() {
+            return None;
+        }
+        let (client, look) = (self.client(), self.menu_look());
+        let has_name = client.right >= look.scale(WIDE_WINDOW);
+        let name = if has_name { look.text_width(NAME) + look.scale(OPENER_PAD) } else { look.scale(EDGE) };
+        let right = look.scale(OPENER_PAD) + look.scale(OPENER_ICON) + name;
+        let top = client.bottom - look.scale(STATUS) + look.scale(1).max(1);
+        Some(RECT { left: 0, top, right, bottom: client.bottom })
+    }
+
+    pub(super) fn use_opener(&self) {
+        if self.panel_height() > 0 { self.hide_panel() } else { self.search_files() }
+    }
+
+    /// Shows or hides what the button is for.
+    pub(super) fn set_opener_hot(&self, is_hot: bool) {
+        match self.opener().filter(|_| is_hot) {
+            Some(area) => self.panel.opener_tip.show(0, area, "Search in all files (Ctrl+Shift+F)"),
+            None => self.panel.opener_tip.hide(),
+        }
+    }
+
+    pub(super) fn draw_opener(&self, dc: HDC, is_hot: bool) {
+        let Some(area) = self.opener() else { return };
+        let (look, is_open) = (self.menu_look(), self.panel_height() > 0);
+        let theme = look.theme();
+        let fill = |area: RECT, colour: u32| unsafe {
+            let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
+            FillRect(dc, &area, brush);
+            let _ = DeleteObject(brush.into());
+        };
+        if is_hot || is_open {
+            fill(area, theme.hover);
+        }
+        if is_open {
+            fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
+        }
+        let colour = if is_hot || is_open { theme.text } else { theme.muted };
+        let own = icons::colour(icons::SEARCH_FILES, theme.dark).filter(|_| look.coloured.get());
+        let left = look.scale(OPENER_PAD);
+        let icon = RECT { left, right: left + look.scale(OPENER_ICON), ..area };
+        let line = DT_SINGLELINE | DT_VCENTER;
+        unsafe {
+            write(dc, icons::SEARCH_FILES, look.small_icons, icon, own.unwrap_or(colour), line);
+            if area.right > icon.right + look.scale(EDGE) {
+                write(dc, NAME, look.text, RECT { left: icon.right, ..area }, colour, line);
+            }
+        }
+    }
+
+    // ---- Its place
 
     /// Positions the panel below the text and what is in it.
     pub(super) fn arrange_panel(&self) {
@@ -445,12 +518,15 @@ mod tests {
     fn the_parts_fit_beside_each_other() {
         for dpi in [96, 120, 144, 192] {
             let scale = |size: i32| size * dpi / 96;
-            for width in [320, 400, 460, 700, 2000] {
+            for width in [320, 400, 460, 550, 700, 2000] {
                 let places = places(scale(width), scale(42), 0..scale(30), scale);
                 let row = [places.field, places.case, places.word, places.count, places.close];
                 assert!(row.windows(2).all(|two| two[0].right <= two[1].left), "{width} at {dpi}: {places:?}");
                 assert!(places.name.is_none_or(|name| name.right < places.field.left));
                 assert_eq!(places.name.is_some(), width >= 460);
+                // "10,878 matches in 98 files" is seen where the box doesn't need the room.
+                let count = places.count.right - places.count.left;
+                assert!(count >= scale(170) || width < 550, "{width} at {dpi}: {count}");
                 assert!(places.close.right < scale(width) && places.field.right - places.field.left >= scale(110));
             }
         }

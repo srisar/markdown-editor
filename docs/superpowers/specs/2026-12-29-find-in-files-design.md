@@ -10,6 +10,8 @@ In a folder with a project, one often knows a word but not the file. Opening fil
 
 - Ctrl+Shift+F opens a panel below the text, with the selected word in its box. While one types, it lists the files that
   have it, and below each its lines with the matches marked.
+- A button at the left of the status bar opens the panel and closes it, while a folder is open. Other pages of the panel
+  would get their buttons beside it. In a narrow window it only has its icon.
 - A click or Enter goes to the match. F4 and Shift+F4 go on to the next or previous one, in whichever file it is.
 - It has its own options for large and small letters and for whole words.
 - While the panel is open, the matches are also marked in the text, the minimap and the scroll bar, as with Find. If the

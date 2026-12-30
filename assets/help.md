@@ -195,11 +195,11 @@ files that have it, also of text that isn't saved yet. If a word is selected, it
 
 | To | Press |
 | --- | --- |
-| Search in all files | Ctrl+Shift+F |
+| Search in all files | Ctrl+Shift+F, or click **Search** in the status bar |
 | Select a line, and go there | Up and Down, Enter |
 | Go to the next or previous line, also from the text | F4, Shift+F4 |
 | Match case, or whole words only | Alt+C, Alt+W |
-| Close the panel | Esc |
+| Close the panel | Esc, or click **Search** again |
 
 A click on a line goes there, and a click on a file hides or shows its lines. Drag the upper edge of the panel to change
 its height. Files that the explorer doesn't show, files that aren't text, and those over 20 MB are left out. So are
