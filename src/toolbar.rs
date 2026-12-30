@@ -321,8 +321,10 @@ fn code_buttons(state: &State, language: &'static Language) -> Vec<Button> {
     let mut groups = vec![
         ("Lines", lines),
         ("Blocks", vec![
-            button(cmd::FOLD_ALL, Icon(icons::FOLD_ALL), "Fold all", "", folds),
-            button(cmd::UNFOLD_ALL, Icon(icons::UNFOLD_ALL), "Unfold all", "", folds),
+            button(cmd::FOLD, Icon(icons::FOLD), "Collapse block", "Ctrl+Shift+[", folds),
+            button(cmd::UNFOLD, Icon(icons::UNFOLD), "Expand block", "Ctrl+Shift+]", folds),
+            button(cmd::FOLD_ALL, Icon(icons::FOLD_ALL), "Collapse all blocks", "", folds),
+            button(cmd::UNFOLD_ALL, Icon(icons::UNFOLD_ALL), "Expand all blocks", "", folds),
             button(cmd::PARTNER, Icon(icons::PARTNER), "Go to matching bracket", "Ctrl+M", true),
         ]),
     ];
@@ -945,8 +947,16 @@ mod tests {
         assert_eq!(grey(code("Rust")), []);
         assert_eq!(grey(State { comments: false, ..code("Rust") }), [cmd::COMMENT]);
         let flat = mdcore::languages::LANGUAGES.iter().find(|language| !language.folds()).unwrap();
-        assert_eq!(grey(code(flat.name)), [cmd::FOLD_ALL, cmd::UNFOLD_ALL]);
+        assert_eq!(grey(code(flat.name)), [cmd::FOLD, cmd::UNFOLD, cmd::FOLD_ALL, cmd::UNFOLD_ALL]);
         assert_eq!(grey(plain()), []);
+    }
+
+    #[test]
+    fn blocks_of_code_collapse_alone_or_all_together() {
+        let mut row = second_row(&code("Rust"));
+        row.retain(|button| button.group == "Blocks");
+        let blocks: Vec<u16> = row.iter().map(|button| button.command).collect();
+        assert_eq!(blocks, [cmd::FOLD, cmd::UNFOLD, cmd::FOLD_ALL, cmd::UNFOLD_ALL, cmd::PARTNER]);
     }
 
     #[test]

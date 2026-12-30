@@ -104,8 +104,8 @@ What helps with writing code, and only there:
   partner.
 - **Ctrl+/** makes comments of the selected lines, or of the line with the caret, and turns them back.
 - **Enter** starts a deeper line after an opening bracket, with the indentation that the file has.
-- The arrows beside the line numbers fold and unfold blocks, and so do **Ctrl+Shift+[** and **Ctrl+Shift+]**.
-  **View > Folding** does it for all of them.
+- The arrows beside the line numbers collapse and expand blocks. **Ctrl+Shift+[** and **Ctrl+Shift+]** do it for the
+  block with the caret. The group Blocks of the toolbar and **View > Folding** can also do it for all of them at once.
 
 The status bar says what the document is. Click there to choose something else from the list, and type a few letters to
 find it. **View > Language** opens the same list.
@@ -217,7 +217,7 @@ places, and files of OneDrive that aren't on this computer yet. It stops after a
 ## The row with tools
 
 The second row of the toolbar has the tools for the file you are in: formatting for markdown, sorting and tidying lines
-for plain text, and comments and folding for code.
+for plain text, and comments and collapsing blocks for code.
 
 The arrow at the right end of the first row hides or shows it. **View > Row with tools** does the same.
 
@@ -231,7 +231,7 @@ The arrow at the right end of the first row hides or shows it. **View > Row with
 | Go to a line | Ctrl+G, or click the line in the status bar |
 | Make comments of lines of code, or turn them back | Ctrl+/ |
 | Go to the matching bracket in code | Ctrl+M |
-| Fold or unfold a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
+| Collapse or expand a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
 | UPPER CASE, lower case | Ctrl+Shift+U, Ctrl+U |
 | Write the time and the date | F5 |
 | Wrap long lines or not | Alt+Z |

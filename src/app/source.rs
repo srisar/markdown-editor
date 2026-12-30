@@ -20,11 +20,11 @@ impl App {
     pub(super) fn add_folding(&self, menu: &mut Menu) -> Result<()> {
         let enabled = self.code().is_some_and(Language::folds) && !self.is_blank();
         let mut folding = Menu::new()?;
-        folding.item(cmd::FOLD, "Fold this block\tCtrl+Shift+[", enabled, false);
-        folding.item(cmd::UNFOLD, "Unfold this block\tCtrl+Shift+]", enabled, false);
+        folding.item(cmd::FOLD, "Collapse block\tCtrl+Shift+[", enabled, false);
+        folding.item(cmd::UNFOLD, "Expand block\tCtrl+Shift+]", enabled, false);
         folding.separator();
-        folding.item(cmd::FOLD_ALL, "Fold all", enabled, false);
-        folding.item(cmd::UNFOLD_ALL, "Unfold all", enabled, false);
+        folding.item(cmd::FOLD_ALL, "Collapse all blocks", enabled, false);
+        folding.item(cmd::UNFOLD_ALL, "Expand all blocks", enabled, false);
         menu.submenu(icons::FOLDING, "Folding", folding, enabled);
         Ok(())
     }
