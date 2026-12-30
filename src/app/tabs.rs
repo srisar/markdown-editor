@@ -335,6 +335,7 @@ impl App {
         self.look_up();
         self.show_brackets();
         self.map_changed();
+        self.return_to_changes();
         self.update_title();
         self.update_status();
         self.show_tab();

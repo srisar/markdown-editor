@@ -779,8 +779,8 @@ impl App {
             0
         };
         self.sci.send(SCI_SETMARGINWIDTHN, 0, width as isize);
-        // Without changes there is no room for them, so the text stays where it was before.
-        let changes = if self.has_changes() { self.scale(12) } else { 0 };
+        // There is also room for them before Git has answered, so that the text doesn't move to the side later.
+        let changes = if self.has_change_margin() { self.scale(12) } else { 0 };
         if changes > 0 {
             self.sci.set_change_look(self.theme.get(), changes);
         }

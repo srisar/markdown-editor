@@ -37,9 +37,9 @@ fn a_new_repository_and_one_without_a_branch() {
 
 #[test]
 fn only_what_a_repository_brings_is_switched_off() {
-    let config = b"system\0filter.lfs.clean\0global\0filter.lfs.process\0local\0filter.evil.x.clean\0\
-        local\0filter.evil.x.smudge\0worktree\0filter.other.process\0command\0filter.z.clean\0";
-    assert_eq!(filters(config), ["evil.x", "other"]);
+    let settings = b"core.bare\nfalse\0filter.evil.x.clean\nrun\nmore\0filter.evil.x.smudge\0user.filter.a.b\nx\0\
+        filter.other.process\nx\0";
+    assert_eq!(filters(settings), ["evil.x", "other"]);
     assert_eq!(filters(b""), Vec::<String>::new());
 }
 

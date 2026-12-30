@@ -74,17 +74,15 @@ impl Status {
     }
 }
 
-/// The filters that a repository brings itself, from `git config --show-scope --name-only -z --get-regexp ^filter\.`.
-/// They are programs that Git would run, and just looking into a folder must not start anything from it.
-pub fn filters(answer: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(answer);
-    let mut parts = text.split('\0');
+/// The filters that a repository brings itself, from its settings as `is_safe` reads them. They are programs that Git
+/// would run, and just looking into a folder must not start anything from it.
+pub fn filters(settings: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(settings);
     let mut found: Vec<String> = Vec::new();
-    while let (Some(scope), Some(key)) = (parts.next(), parts.next()) {
+    for setting in text.split('\0') {
+        let key = setting.split_once('\n').map_or(setting, |(key, _)| key);
         let name = key.strip_prefix("filter.").and_then(|key| key.rsplit_once('.')).map(|(name, _)| name.to_string());
-        if let Some(name) = name.filter(|name| matches!(scope, "local" | "worktree") && !found.contains(name)) {
-            found.push(name);
-        }
+        found.extend(name.filter(|name| !found.contains(name)));
     }
     found
 }

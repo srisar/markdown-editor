@@ -7,7 +7,7 @@ use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mdcore::changes::{Change, changes};
 use mdcore::git::{File, State, Status, filters, is_elsewhere, is_safe};
@@ -32,6 +32,7 @@ pub struct Request {
 }
 
 /// A folder with a repository.
+#[derive(PartialEq)]
 pub struct Repository {
     pub root: PathBuf,
     pub branch: String,
@@ -84,10 +85,16 @@ fn answer(Request { folder, file, known, trusted }: Request) -> Answer {
     let is_trusted = |root: &PathBuf| trusted.contains(&lower(root));
     let asks_for = own.clone().or(shown.clone()).filter(|root| !is_trusted(root));
     let read = |root: Option<PathBuf>| root.filter(is_trusted).and_then(|root| read(&root).ok());
-    let (own, shown) = (read(own), read(shown));
+    // Starting Git is what takes long, so this is done at the same time: the text before of a file that is new here.
+    let early = file.clone().zip(own.clone()).filter(|(_, root)| known.is_none() && is_trusted(root));
+    let (own, shown, early) = std::thread::scope(|scope| {
+        let early = scope.spawn(|| early.map(|(file, root)| check(&root).ok().and_then(|_| text_before(&root, &file))));
+        let shown = scope.spawn(|| read(shown));
+        (read(own), shown.join().ok().flatten(), early.join().ok().flatten())
+    });
     let before = file.as_deref().zip(own.as_ref()).and_then(|(file, repository)| {
         let commit = repository.commit.clone().filter(|commit| Some(commit) != known.as_ref())?;
-        Some((commit, text_before(&repository.root, file)))
+        Some((commit, early.unwrap_or_else(|| text_before(&repository.root, file))))
     });
     Answer { repositories: own.into_iter().chain(shown).collect(), asks_for, file, before }
 }
@@ -98,9 +105,12 @@ fn root_of(folder: &Path) -> Option<PathBuf> {
 }
 
 /// Fails for a repository that could make Git do more than answer: run a program, or open something on another computer,
-/// which gets the name and a proof of the password of whoever is signed in. When in doubt, it fails too.
-fn check(root: &Path) -> io::Result<()> {
-    let unsafe_ = |what: &str| Err(io::Error::other(format!("the repository isn't safe to use: {what}")));
+/// which gets the name and a proof of the password of whoever is signed in. When in doubt, it fails too. Returns the
+/// filters that the repository brings, which are to be switched off.
+fn check(root: &Path) -> io::Result<Vec<String>> {
+    let unsafe_ = |what: &str| -> io::Result<Vec<String>> {
+        Err(io::Error::other(format!("the repository isn't safe to use: {what}")))
+    };
     // Follows a file that has the path of the real folder.
     let own = root.to_string_lossy();
     let follow = |from: &Path, path: &str| -> io::Result<PathBuf> {
@@ -140,8 +150,12 @@ fn check(root: &Path) -> io::Result<()> {
     }
     // From a folder without a repository, as this one isn't checked yet.
     let outside = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()));
+    let mut found = Vec::new();
     for file in [common.join("config"), folder.join("config.worktree")] {
-        if read(file.clone())?.is_none() {
+        let Some(text) = read(file.clone())? else { continue };
+        // Starting Git takes much longer than all the rest, and this is asked again with each file that is opened.
+        if let Some((_, filters)) = checked(|all| all.get(&file).filter(|(before, _)| *before == text).cloned()) {
+            found.extend(filters);
             continue;
         }
         let list = ["config", "--file", &file.to_string_lossy(), "--no-includes", "-z", "--list"];
@@ -149,21 +163,25 @@ fn check(root: &Path) -> io::Result<()> {
         if !settings.status.success() || !is_safe(&settings.stdout, &own) {
             return unsafe_("its settings");
         }
+        let own = filters(&settings.stdout);
+        found.extend(own.iter().cloned());
+        checked(|all| all.insert(file, (text, own)));
     }
-    Ok(())
+    Ok(found)
+}
+
+/// The settings that were found to be safe, with all of their text, and the filters in them.
+type Checked = HashMap<PathBuf, (String, Vec<String>)>;
+
+fn checked<T>(look: impl FnOnce(&mut Checked) -> T) -> T {
+    static CHECKED: Mutex<Option<Checked>> = Mutex::new(None);
+    look(CHECKED.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default())
 }
 
 fn read(root: &Path) -> io::Result<Repository> {
-    check(root)?;
     // Git would run programs that the repository names. Just opening a folder must not do that.
-    let config = ["config", "--show-scope", "--includes", "--name-only", "-z", "--get-regexp", r"^filter\."];
     let mut off = Vec::new();
-    let listed = run(root, &[], &config)?;
-    // 1 means that there are none. With anything else, nobody knows which there are.
-    if !matches!(listed.status.code(), Some(0 | 1)) {
-        return Err(io::Error::other("the filters of the repository can't be read"));
-    }
-    for name in filters(&listed.stdout) {
+    for name in check(root)? {
         off.extend([format!("filter.{name}.clean="), format!("filter.{name}.process=")]);
         off.push(format!("filter.{name}.required=false"));
     }
@@ -422,7 +440,7 @@ pub fn branches(window: HWND, message: u32, root: PathBuf) {
     let window = window.0 as isize;
     let _ = std::thread::Builder::new().spawn(move || {
         let list = ["for-each-ref", "--format=%(refname:lstrip=2)", "--sort=-committerdate", "refs/heads"];
-        let answer = check(&root).and_then(|()| run(&root, &[], &list));
+        let answer = check(&root).and_then(|_| run(&root, &[], &list));
         let text = answer.map_or(String::new(), |answer| String::from_utf8_lossy(&answer.stdout).into_owned());
         let names = text.lines().filter(|name| !name.starts_with('-')).map(str::to_string);
         send(window, message, names.collect::<Vec<_>>());

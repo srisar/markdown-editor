@@ -109,15 +109,23 @@ impl App {
             all.retain(|_, (commit, _)| *commit == before.0);
             all.insert(file, before);
         }
-        own.repositories.replace(answer.repositories);
-        own.asks_for.replace(answer.asks_for);
-        self.show_repository();
+        let is_same = *own.repositories.borrow() == answer.repositories && *own.asks_for.borrow() == answer.asks_for;
+        if is_same {
+            // This comes after each switch to another file, and mostly there is nothing new.
+            self.compare();
+        } else {
+            own.repositories.replace(answer.repositories);
+            own.asks_for.replace(answer.asks_for);
+            self.show_repository();
+        }
         if own.is_again.take() || answer.file != *self.path.borrow() {
             self.ask_git_soon();
         }
     }
 
     fn show_repository(&self) {
+        // This file can be in it since now.
+        self.size_margins();
         self.redraw_status();
         self.explorer.list.redraw();
         self.compare();
@@ -205,8 +213,9 @@ impl App {
         if number != own.number.get() {
             return;
         }
-        let had_some = !own.found.borrow().is_empty() || self.sci.has_change_marks();
-        if found.is_empty() && !had_some {
+        // After another document, only its marks are still there, and they can be out of date.
+        let is_same = *own.found.borrow() == found && found.is_empty() != self.sci.has_change_marks();
+        if is_same {
             return;
         }
         self.sci.mark_changes(&found);
@@ -222,6 +231,14 @@ impl App {
         self.changes.found.borrow().iter().map(|change| (change.new.clone(), colours[kind_of_change(change)])).collect()
     }
 
+    /// Whether there is room for marks: in all files of a repository that Git is used in.
+    pub(super) fn has_change_margin(&self) -> bool {
+        let settings = self.settings.borrow();
+        let path = self.path.borrow().as_deref().map(git::lower).unwrap_or_default();
+        let is_inside = settings.git_folders.iter().any(|folder| Path::new(&path).starts_with(folder));
+        settings.git && is_inside || self.sci.has_change_marks()
+    }
+
     pub(super) fn has_changes(&self) -> bool {
         !self.changes.found.borrow().is_empty()
     }
@@ -230,6 +247,13 @@ impl App {
     pub(super) fn leave_changes(&self) {
         self.changes.found.take();
         self.changes.number.set(self.changes.number.get() + 1);
+    }
+
+    /// A document is in front again. If its text in the last commit is known, there is nothing to wait for.
+    pub(super) fn return_to_changes(&self) {
+        if self.text_before().is_some() {
+            self.compare();
+        }
     }
 
     // ---- The window with the old lines

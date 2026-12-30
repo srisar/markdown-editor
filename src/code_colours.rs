@@ -188,6 +188,10 @@ impl Sci {
             self.send(SCI_MARKERSETFORE, mark as usize, bgr(*colour));
             self.send(SCI_MARKERSETBACK, mark as usize, bgr(*colour));
         }
+        for mark in CHANGE_MARKS {
+            // Without a margin for them, Scintilla would paint whole lines in their colour.
+            self.send(SCI_MARKERSETALPHA, mark as usize, SC_ALPHA_TRANSPARENT as isize);
+        }
         let height = self.send(SCI_TEXTHEIGHT, 0, 0) as i32;
         self.send(SCI_RGBAIMAGESETWIDTH, width as usize, 0);
         self.send(SCI_RGBAIMAGESETHEIGHT, height as usize, 0);
