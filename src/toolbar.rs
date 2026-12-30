@@ -637,7 +637,15 @@ impl Toolbar {
         let rows = [first, second_row(&state)];
         let hidden =
             [(0, cmd::MORE_MENU), (1, cmd::MORE_INSERT_MENU)].into_iter().zip(rows).map(|((row, more), mut all)| {
-                let (fit, widths) = place(row, &all);
+                let (mut fit, widths) = place(row, &all);
+                // The clipboard goes there as a whole.
+                let clipboard = all.iter().position(|button| button.command == cmd::CUT).filter(|_| fit.more.is_some());
+                if let Some(start) = clipboard
+                    && let Some(left) = fit.places.get(start).copied()
+                {
+                    fit.more = Some(left);
+                    fit.places.truncate(start);
+                }
                 let rest = all.split_off(fit.places.len());
                 for ((mut button, left), (width, _)) in all.into_iter().zip(fit.places).zip(widths) {
                     button.area = area(row, left, width);
@@ -1025,6 +1033,8 @@ mod tests {
         let shown = |width| {
             toolbar.arrange(width, &look);
             let shown: Vec<u16> = toolbar.shown.borrow().iter().map(|button| button.command).collect();
+            // All of the clipboard or nothing.
+            assert_eq!(shown.contains(&cmd::CUT), shown.contains(&cmd::PASTE));
             [cmd::PASTE, cmd::REPLACE].map(|command| shown.contains(&command))
         };
         let widths = (400..1600).rev().step_by(10);

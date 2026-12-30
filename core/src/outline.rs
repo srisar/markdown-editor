@@ -23,7 +23,7 @@ const FAR: usize = 2_000;
 
 /// The headings of markdown.
 pub fn headings(source: &str, syntax: Syntax) -> Vec<Place> {
-    let mut found: Vec<(usize, Option<Place>)> = Vec::new();
+    let mut found = Nest::default();
     let mut open: Option<(usize, usize, String)> = None;
     for (event, range) in Parser::new_ext(source, syntax.options()).into_offset_iter() {
         match event {
@@ -32,7 +32,7 @@ pub fn headings(source: &str, syntax: Syntax) -> Vec<Place> {
                 if let Some((level, at, text)) = open.take()
                     && let Some(name) = tidy(&text)
                 {
-                    found.push((level, Some(Place { name, depth: 0, at })));
+                    found.add(level, name, at, |_| true);
                 }
             }
             Event::Text(text) | Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
@@ -47,11 +47,11 @@ pub fn headings(source: &str, syntax: Syntax) -> Vec<Place> {
             }
             _ => {}
         }
-        if found.len() == MOST {
+        if found.places.len() == MOST {
             break;
         }
     }
-    nested(found)
+    found.places
 }
 
 /// One line with single spaces, or nothing if there is no text.
@@ -63,18 +63,31 @@ fn tidy(text: &str) -> Option<String> {
 }
 
 /// Finds out what is inside of what: each is in the one before it that is further out. Headings can leave out levels,
-/// and code can be indented by any width. Without a place, something is over.
-fn nested(found: Vec<(usize, Option<Place>)>) -> Vec<Place> {
-    let mut outer: Vec<usize> = Vec::new();
-    let nest = |(level, place): (usize, Option<Place>)| {
-        while outer.last().is_some_and(|last| *last >= level) {
-            outer.pop();
+/// and code can be indented by any width.
+#[derive(Default)]
+struct Nest {
+    /// The levels of those that the next one can be in.
+    outer: Vec<usize>,
+    places: Vec<Place>,
+}
+
+impl Nest {
+    /// What is at this level or further inside is over.
+    fn end(&mut self, level: usize) {
+        while self.outer.last().is_some_and(|last| *last >= level) {
+            self.outer.pop();
         }
-        let place = Place { depth: outer.len(), ..place? };
-        outer.push(level);
-        Some(place)
-    };
-    found.into_iter().filter_map(nest).collect()
+    }
+
+    /// Adds a place, if it is wanted with this depth.
+    fn add(&mut self, level: usize, name: String, at: usize, is_wanted: impl Fn(usize) -> bool) {
+        self.end(level);
+        let depth = self.outer.len();
+        if is_wanted(depth) {
+            self.places.push(Place { name, depth, at });
+        }
+        self.outer.push(level);
+    }
 }
 
 /// How functions are written that no word announces, such as `int add(int a) {`.
@@ -98,11 +111,12 @@ struct Rules {
 
 /// Words that can come before the others.
 const BEFORE: &[&str] = &[
-    "abstract", "actual", "annotation", "async", "case", "companion", "const", "data", "declare", "default", "export",
-    "expect", "extern", "external", "fileprivate", "final", "global", "implicit", "indirect", "infix", "inline",
-    "inner", "internal", "lazy", "local", "mutable", "mutating", "native", "noinline", "nonisolated", "open", "operator",
-    "overload", "override", "partial", "private", "protected", "pub", "public", "readonly", "ref", "required",
-    "sealed", "shared", "static", "suspend", "synchronized", "tailrec", "typedef", "unsafe", "value", "virtual",
+    "abstract", "actual", "annotation", "async", "case", "companion", "const", "data", "declare", "default", "enum",
+    "expect", "export", "extern", "external", "fileprivate", "final", "global", "implicit", "indirect", "infix",
+    "inline", "inner", "internal", "lazy", "local", "mutable", "mutating", "native", "noinline", "nonisolated",
+    "open", "operator", "overload", "override", "partial", "private", "protected", "pub", "public", "readonly",
+    "ref", "required", "sealed", "shared", "static", "suspend", "synchronized", "tailrec", "typedef", "unsafe",
+    "value", "virtual",
 ];
 
 /// Words that are followed by brackets but make no function.
@@ -169,9 +183,9 @@ fn rules(language: &Language) -> Option<Rules> {
 pub fn code(language: &Language, text: &str, is_code: impl Fn(usize) -> bool) -> Vec<Place> {
     let rules = rules(language);
     let has_levels = rules.is_some() && !matches!(language.name, "HTML" | "Vue" | "Svelte");
-    let mut found: Vec<(usize, Option<Place>)> = Vec::new();
+    let mut found = Nest::default();
     let mut start = 0;
-    while start < text.len() && found.len() < MOST {
+    while start < text.len() && found.places.len() < MOST {
         let end = text[start..].find(['\n', '\r']).map_or(text.len(), |len| start + len);
         let line = text[start..end].trim_end();
         let body = line.trim_start_matches([' ', '\t']);
@@ -181,10 +195,12 @@ pub fn code(language: &Language, text: &str, is_code: impl Fn(usize) -> bool) ->
         let by_rules = || {
             // What a function takes can go on in the next lines. All of this one has to be in it.
             let (rest, rules) = (&text[at..near(text, at + body.len())], rules.as_ref()?);
+            let marks = marks(language, body);
+            let (body, rest) = (&body[marks..], &rest[marks..]);
             let by_shape = || {
                 // The last thing that a constructor of C++ begins with looks like one itself.
                 let goes_on = rules.calls == Calls::Typed && text[..at].trim_end().ends_with(',');
-                if goes_on { None } else { by_shape(language, rules, body, rest) }
+                if goes_on { None } else { by_shape(language, rules, body, rest, indent > 0) }
             };
             Some((indent, by_word(language, rules, body, rest).or_else(by_shape)?))
         };
@@ -193,23 +209,38 @@ pub fn code(language: &Language, text: &str, is_code: impl Fn(usize) -> bool) ->
             && let Some(name) = tidy(&name)
             && is_code(at)
         {
-            found.push((level, Some(Place { name, depth: 0, at })));
-        } else if has_levels && ends_others(body) && found.last().is_some_and(|(last, _)| *last >= indent) {
-            found.push((indent, None));
+            // Further inside there is more than anyone looks for.
+            let is_wanted = |depth| match language.name {
+                "JSON" => depth == 0 || depth < 3 && body.ends_with('{'),
+                "YAML" => depth < 2,
+                _ => true,
+            };
+            // `typedef struct a { … } a;`
+            if !(body.starts_with('}') && found.places.last().is_some_and(|last| last.name == name)) {
+                found.add(level, name, at, is_wanted);
+            }
+        } else if has_levels
+            && ends_others(body)
+            && found.outer.last().is_some_and(|last| *last >= indent)
+            && is_code(at)
+        {
+            found.end(indent);
         }
         start = end + 1;
     }
-    let mut places = nested(found);
-    // Further inside there is more than anyone looks for.
-    match language.name {
-        "JSON" => places.retain(|place| {
-            let line = text[place.at..].lines().next().unwrap_or_default();
-            place.depth == 0 || place.depth < 3 && line.trim_end().ends_with('{')
-        }),
-        "YAML" => places.retain(|place| place.depth < 2),
-        _ => {}
+    found.places
+}
+
+/// How long the marks before something are, such as `@Get("/x")`.
+fn marks(language: &Language, body: &str) -> usize {
+    let mut text = body;
+    while language.name != "Objective-C" && text.starts_with('@') && !text.starts_with("@interface") {
+        let end = text.find(|c| !(is_name(c) || matches!(c, '@' | '.' | ':'))).unwrap_or(text.len());
+        let after = &text[end..];
+        let end = if after.starts_with('(') { after_brackets(after).unwrap_or(after.len()) } else { 0 };
+        text = after[end..].trim_start();
     }
-    places
+    body.len() - text.len()
 }
 
 /// Whether a line that is as far to the left as something before it shows that this is over. Some lines are further to
@@ -292,6 +323,14 @@ fn named_part(language: &Language, body: &str, indent: usize) -> Option<(usize, 
             let name = name.split('\t').next()?;
             name.strip_prefix("b/").unwrap_or(name).to_string()
         }
+        // The name of `typedef struct { … } a;` is at its end.
+        "C" | "C++" | "Objective-C" if indent == 0 => {
+            let name = body.strip_prefix('}')?.trim_start().strip_suffix(';')?.trim_end();
+            if name.is_empty() || !name.chars().all(is_name) {
+                return None;
+            }
+            name.to_string()
+        }
         "R" => {
             let end = body.find(|c: char| !(c.is_alphanumeric() || c == '.' || c == '_'))?;
             let value = body[end..].trim_start();
@@ -343,10 +382,9 @@ fn section(body: &str) -> Option<(usize, String)> {
 }
 
 fn html_heading(body: &str) -> Option<(usize, String)> {
-    let start = body.find("<h")?;
-    let rest = &body[start + 2..];
-    let level = rest.chars().next()?.to_digit(10).filter(|level| (1..=6).contains(level))?;
-    let rest = &rest[1..];
+    let level_of = |rest: &str| rest.chars().next()?.to_digit(10).filter(|level| (1..=6).contains(level));
+    let find = |(start, _)| Some((level_of(&body[start + 2..])?, &body[start + 3..]));
+    let (level, rest) = body.match_indices("<h").find_map(find)?;
     if !rest.starts_with([' ', '>']) {
         return None;
     }
@@ -437,11 +475,25 @@ fn by_word(language: &Language, rules: &Rules, body: &str, rest: &str) -> Option
         if word.is_empty() {
             return None;
         }
+        if word == "template" && rules.calls == Calls::Typed {
+            text = without_types(after);
+            continue;
+        }
         let small = if rules.is_loud { word.to_lowercase() } else { word.to_string() };
-        if rules.functions.contains(&small.as_str()) {
+        // `class func a()`, `record struct A` or `fun interface A`: the second word says what it is.
+        let (next, more) = first_word(after.trim_start());
+        let is_known = |list: &[&str]| list.contains(&next) && more.starts_with([' ', '\t']);
+        let is_function = rules.functions.contains(&small.as_str());
+        let is_other = rules.others.iter().any(|other| *other == small || other.strip_suffix('!') == Some(&small));
+        let goes_on = is_other && is_known(rules.functions) || (is_function || is_other) && is_known(rules.others);
+        if goes_on && after.starts_with(' ') {
+            text = after.trim_start();
+            continue;
+        }
+        if is_function {
             return function_name(language, after);
         }
-        if rules.others.iter().any(|other| *other == small || other.strip_suffix('!') == Some(&small)) {
+        if is_other {
             let ahead = &rest[body.len() - after.len()..];
             return other_name(language, rules, word, after, ahead);
         }
@@ -475,7 +527,17 @@ fn function_name(language: &Language, after: &str) -> Option<String> {
         let owner = if owner.is_empty() { String::new() } else { format!("{owner}.") };
         return (!name.is_empty()).then(|| format!("{owner}{name}()"));
     }
+    // Kotlin: "fun `any name`()"
+    if let Some(inner) = text.strip_prefix('`') {
+        return inner.split_once('`').map(|(name, _)| format!("{name}()"));
+    }
     let name = name_at(language, text);
+    // Kotlin: `fun <T> List<T>.second()`
+    let after = &text[name.len()..];
+    let inner = after_brackets(after).filter(|_| after.starts_with('<')).and_then(|end| after[end..].strip_prefix('.'));
+    if let Some(inner) = inner {
+        return Some(format!("{name}.{}()", name_at(language, inner)));
+    }
     (!name.is_empty()).then(|| format!("{name}()"))
 }
 
@@ -489,6 +551,10 @@ fn other_name(language: &Language, rules: &Rules, word: &str, after: &str, ahead
     let after = after.strip_prefix('!').unwrap_or(after);
     if !after.starts_with([' ', '\t']) {
         return None;
+    }
+    if language.name == "Zig" {
+        let name = after.trim_start().strip_prefix('"')?;
+        return Some(format!("test \"{}\"", &name[..name.find('"')?]));
     }
     // Elsewhere, `struct a` can be the type of a function or a value.
     let is_c = matches!(language.name, "C" | "C++" | "GLSL" | "HLSL" | "Objective-C");
@@ -504,6 +570,9 @@ fn other_name(language: &Language, rules: &Rules, word: &str, after: &str, ahead
     }
     let name = name_at(language, after.trim_start());
     let next = after.trim_start()[name.len()..].trim_start();
+    if language.name == "Swift" && matches!(name, "var" | "let") {
+        return None;
+    }
     if rules.calls == Calls::Script {
         let (word, _) = first_word(next);
         let goes_on = next.is_empty() || next.starts_with(['{', '<', '=']) || matches!(word, "extends" | "implements");
@@ -515,7 +584,7 @@ fn other_name(language: &Language, rules: &Rules, word: &str, after: &str, ahead
 }
 
 /// Functions without a word for them.
-fn by_shape(language: &Language, rules: &Rules, body: &str, rest: &str) -> Option<String> {
+fn by_shape(language: &Language, rules: &Rules, body: &str, rest: &str, is_inner: bool) -> Option<String> {
     // `name = value`
     let value_of = |text: &'static str| {
         let (name, value) = body.split_once(" = ")?;
@@ -536,7 +605,7 @@ fn by_shape(language: &Language, rules: &Rules, body: &str, rest: &str) -> Optio
             }
             _ => return None,
         },
-        Calls::Typed => typed_function(body, rest)?,
+        Calls::Typed => typed_function(language, body, rest, is_inner)?,
         Calls::Script => script_method(body, rest).or_else(|| script_value(body, rest))?,
     };
     Some(format!("{name}()"))
@@ -572,18 +641,34 @@ fn has_body(text: &str) -> bool {
 }
 
 /// `int add(int a, int b) {`
-fn typed_function<'a>(body: &'a str, rest: &str) -> Option<&'a str> {
-    // Of Objective-C: `- (void)add:(int)a {`
-    if body.starts_with(['-', '+']) {
+fn typed_function<'a>(language: &Language, body: &'a str, rest: &'a str, is_inner: bool) -> Option<&'a str> {
+    let start = if body.starts_with("extern \"C\" ") { "extern \"C\" ".len() } else { 0 };
+    let (body, rest) = (&body[start..], &rest[start..]);
+    // `- (void)add:(int)a {`
+    if language.name == "Objective-C" && body.starts_with(['-', '+']) {
         let text = body[1..].trim_start();
         let text = text[after_brackets(text).filter(|_| text.starts_with('('))?..].trim_start();
         let name = text.split([':', ' ', '{', ';']).next()?;
-        return (!name.is_empty() && rest.contains('{')).then_some(name);
+        return (name.starts_with(is_name) && rest.contains('{')).then_some(name);
     }
     if !(body.starts_with(|c: char| is_name(c) || matches!(c, '~' | '@')) || body.starts_with("::")) {
         return None;
     }
-    let mut open = body.find('(')?;
+    let (mut from, mut open) = (0, body.find('(')?);
+    // Brackets that are part of the type, such as in `static (int, int) a()` or `function<void(int)> a()`.
+    while !body[from..open].contains("operator") {
+        let words = &body[from..open];
+        let outer = words.find('<').filter(|at| after_brackets(&words[*at..]).is_none());
+        let last = &words[last_name(words.trim_end(), is_name)..];
+        let is_part = BEFORE.contains(&last.trim_end()) || matches!(last.trim_end(), "__attribute__" | "__declspec");
+        let start = match outer {
+            Some(at) => from + at,
+            None if is_part => open,
+            None => break,
+        };
+        from = start + after_brackets(&body[start..])?;
+        open = from + body[from..].find('(')?;
+    }
     let mut before = body[..open].trim_end();
     let operator = before.find("operator").filter(|at| !before[at + 8..].starts_with(is_name));
     if operator.is_some() && before.ends_with("operator") {
@@ -596,11 +681,13 @@ fn typed_function<'a>(body: &'a str, rest: &str) -> Option<&'a str> {
         None => {
             // `Go<T>(a)`
             let end = if before.ends_with('>') { before_types(before)? } else { before.len() };
-            let start = last_name(&before[..end], |c| is_name(c) || matches!(c, ':' | '~'));
+            let is_part = |c| is_name(c) || matches!(c, ':' | '~') || c == '.' && language.name == "Dart";
+            let start = last_name(&before[..end], is_part);
             &before[start..end]
         }
     };
-    let words = before[..name.as_ptr() as usize - body.as_ptr() as usize].trim();
+    let end = name.as_ptr() as usize - body.as_ptr() as usize;
+    let words = before.get(from..end)?.trim();
     let first = first_word(body).0;
     let is_control = CONTROL.contains(&name) || CONTROL.contains(&first);
     let is_other =
@@ -609,10 +696,12 @@ fn typed_function<'a>(body: &'a str, rest: &str) -> Option<&'a str> {
         return None;
     }
     let after = &rest[open + after_brackets(&rest[open..])?..];
-    if words.is_empty() && !name.contains(':') {
-        // A constructor, or a macro.
+    if words.is_empty() && from == 0 && operator.is_none() && !name.contains(':') {
+        // A constructor, or a macro, which is all that this can be inside of a function of C.
         let is_loud = name.len() > 1 && !name.contains(char::is_lowercase);
-        if is_loud || !after.trim_start().starts_with(['{', ':']) {
+        let after = after.trim_start();
+        let starts = after.starts_with(['{', ':']) || after.starts_with("noexcept") || after.starts_with("throws ");
+        if is_loud || !starts || is_inner && language.name == "C" {
             return None;
         }
     }

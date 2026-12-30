@@ -286,12 +286,17 @@ impl App {
         true
     }
 
+    /// The text box with the keyboard, in any part of the window.
+    pub(super) fn text_box(&self) -> Option<HWND> {
+        let focus = unsafe { GetFocus() };
+        let [finder, name] = self.explorer.text_boxes();
+        let is_it = |edit: &HWND| *edit == focus && !edit.is_invalid();
+        self.find.focused().or_else(|| [finder, name, self.panel.search.edit].into_iter().find(is_it))
+    }
+
     /// Does a command of the Edit menu in the text box with the keyboard. Returns true if it did.
     pub(super) fn field_command(&self, command: u16) -> bool {
-        let focus = unsafe { GetFocus() };
-        let others = [self.explorer.find_box(), self.panel.search.edit];
-        let other = others.into_iter().find(|&edit| edit == focus && !edit.is_invalid());
-        let Some(field) = self.find.focused().or(other) else { return false };
+        let Some(field) = self.text_box() else { return false };
         let send = |message, start, end| unsafe {
             SendMessageW(field, message, Some(WPARAM(start)), Some(LPARAM(end)));
         };

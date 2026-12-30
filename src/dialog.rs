@@ -115,6 +115,12 @@ struct Running<'a> {
     content: &'a dyn Content,
 }
 
+/// Where something of this size starts to be in the middle of `around`, but still on the screen. If it is larger than
+/// that, its start is there.
+fn middle(around: (i32, i32), size: i32, screen: (i32, i32)) -> i32 {
+    ((around.0 + around.1 - size) / 2).min(screen.1 - size).max(screen.0)
+}
+
 impl Dialog {
     /// Creates a hidden dialog in the middle of its owner. Sizes and positions here and
     /// below are at 96 dots per inch.
@@ -139,9 +145,14 @@ impl Dialog {
             let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
             let mut around = RECT::default();
             GetWindowRect(owner, &mut around)?;
+            let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromRect(&around, MONITOR_DEFAULTTONEAREST), &mut monitor);
+            let screen = monitor.rcWork;
+            let left = middle((around.left, around.right), width, (screen.left, screen.right));
+            let top = middle((around.top, around.bottom), height, (screen.top, screen.bottom));
             let window = CreateWindowExW(
                 extended, w!("StrykDialog"), &HSTRING::from(title), style,
-                (around.left + around.right - width) / 2, (around.top + around.bottom - height) / 2, width, height,
+                left, top, width, height,
                 Some(owner), None, Some(instance), None,
             )?;
             let theme = look.theme();
@@ -1147,5 +1158,20 @@ extern "system" fn list_procedure(
             let _ = InvalidateRect(Some(list), None, false);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_stays_on_the_screen() {
+        assert_eq!(middle((100, 500), 200, (0, 1000)), 200);
+        assert_eq!(middle((0, 200), 400, (0, 1000)), 0);
+        assert_eq!(middle((-900, -700), 400, (-1000, 0)), -1000);
+        assert_eq!(middle((800, 1000), 400, (0, 1000)), 600);
+        // The title is never cut off.
+        assert_eq!(middle((100, 500), 1200, (40, 1000)), 40);
     }
 }

@@ -221,7 +221,13 @@ impl App {
         let place = place.unwrap_or_else(|| self.toolbar_place(cmd::GO_TO));
         self.asks_line.set(!from_status);
         self.update_status();
+        let text = || (self.sci.send(SCI_GETDOCPOINTER, 0, 0), self.sci.len());
+        let before = text();
         let answer = go_to::ask(self.hwnd, place, &self.menu_look(), &question);
+        if !unsafe { IsWindow(Some(self.hwnd)) }.as_bool() {
+            // Windows is shutting down, for example.
+            return;
+        }
         self.asks_line.set(false);
         self.set_status_hot(None);
         self.update_status();
@@ -234,9 +240,9 @@ impl App {
                 self.sci.select(place..place);
                 self.sci.send(SCI_SCROLLCARET, 0, 0);
             }
-            Ok(Some(Answer::Place(index))) => {
-                // Another program can have changed the file meanwhile.
-                let at = question.places[index].at.min(self.sci.len());
+            // Another program can have changed the file meanwhile, or opened another one.
+            Ok(Some(Answer::Place(index))) if text() == before => {
+                let at = question.places[index].at;
                 self.leave_preview();
                 self.sci.select(at..at);
                 if shows_lines {
@@ -247,7 +253,7 @@ impl App {
                 }
                 self.focus_document();
             }
-            Ok(None) => {}
+            Ok(_) => {}
             Err(error) => self.notify(&format!("Can't ask where to go: {error}")),
         }
     }

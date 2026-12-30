@@ -188,7 +188,11 @@ impl Content for About {
         IDCANCEL.0
     }
 
-    fn command(&self, dialog: &Dialog, id: i32, _: u32) {
+    fn command(&self, dialog: &Dialog, id: i32, code: u32) {
+        if code == BN_DOUBLECLICKED {
+            // The first of the two clicks has done it.
+            return;
+        }
         let page = match id {
             UPDATES => {
                 // If the window can't be shown, the menu Help tells why.

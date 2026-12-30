@@ -536,6 +536,44 @@ add_library(b)
 }
 
 #[test]
+fn other_ways_to_write_functions() {
+    check("C#", "class A {\n    public static (int X, int Y) Size() {\n    }\n}\npublic record struct P(int X);\n",
+        &["A", "  Size()", "P"]);
+    check("C++", "std::function<void(int)> make() {\n}\ntemplate <class T> class Foo {\n  Foo(Foo&& o) noexcept {\n  }\n\
+\x20 operator bool() const {\n  }\n};\nextern \"C\" void f() {\n}\n  - (float)w * 0.5f;\nint x() {\n}\n",
+        &["make()", "Foo", "  Foo()", "  operator bool()", "f()", "x()"]);
+    check("C", "static __attribute__((noinline)) void slow(void) {\n  each_entry(p, head) {\n  }\n}\nmain(void) {\n}\n\
+typedef struct {\n  int a;\n} Late;\n", &["slow()", "main()", "Late"]);
+    check("Swift", "class A {\n    override class func setUp() {\n    }\n    class var b = 1\n}\n", &["A", "  setUp()"]);
+    check("Kotlin", "fun <T> List<T>.second() {\n}\nfun interface X {\n}\nenum class Color {\n}\n\
+@Test fun `a b`() {\n}\n",
+        &["List.second()", "X", "Color", "a b()"]);
+    check("Java", "class A {\n  @Get(\"/x\") public String a() {\n    String s = b\n\
++ (x ? \"b\" : \"c\") + \"d\";\n  }\n  A() throws B {\n  }\n}\n", &["A", "  a()", "  A()"]);
+    check("Objective-C", "@implementation A\n- (void)go:(int)a {\n}\n+ (id)made {\n}\n", &["A", "go()", "made()"]);
+    check("Dart", "class A {\n  A.of(int a) {\n  }\n  factory A.from(Map m) => A();\n}\n",
+        &["A", "  A.of()", "  A.from()"]);
+    check("Zig", "test \"adds\" {\n}\n", &["test \"adds\""]);
+    check("HTML", "<header><h1>One</h1></header>\n", &["One"]);
+}
+
+#[test]
+fn text_at_the_left_in_a_string_ends_nothing() {
+    let text = "class A:\n    def f(self):\n        \"\"\"one\ntwo\n\"\"\"\n    def g(self):\n        pass\n";
+    let inside = text.find("one").unwrap()..text.find("\"\"\"\n    def g").unwrap();
+    let places = code(named("Python").unwrap(), text, |at| !inside.contains(&at));
+    assert_eq!(shown(&places), "A\n  f()\n  g()\n");
+}
+
+#[test]
+fn names_after_very_many_other_lines_are_found() {
+    let inner = "    \"b\": 1,\n".repeat(30_000);
+    check("JSON", &format!("{{\n  \"a\": {{\n{inner}  }},\n  \"c\": 1\n}}\n"), &["a", "c"]);
+    let text = format!("class A:\n    pass\n{}def b():\n    pass\n", "x = 1\n".repeat(30_000));
+    check("Python", &text, &["A", "b()"]);
+}
+
+#[test]
 fn odd_text_does_no_harm() {
     let odd = [
         "(", ")", "a(", "fn", "fn ", "class", "impl<", "\\section{", "\"", "\"a", "x = (", "=>", "function*",

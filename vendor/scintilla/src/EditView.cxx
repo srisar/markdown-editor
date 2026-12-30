@@ -1226,7 +1226,7 @@ FoldEnd EndOfFold(const EditModel &model, Sci::Line line) {
 	Sci::Line last = ((displayNext < model.pcs->LinesDisplayed()) ?
 		model.pcs->DocFromDisplay(displayNext) : model.pdoc->LinesTotal()) - 1;
 	// Some languages count empty lines after a block to it.
-	for (int i = 0; i < 20 && last > line && model.pdoc->LineStart(last) == model.pdoc->LineEnd(last); i++) {
+	for (int i = 0; i < 20 && last > line && model.pdoc->IsWhiteLine(last); i++) {
 		last--;
 	}
 	if (last <= line) {

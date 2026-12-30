@@ -190,6 +190,11 @@ pub fn needs_text(command: u16) -> bool {
         || matches!(command, UNDO..=EOL_LF | REPLACE_ONE..=FIND_CLOSE | FIND_CASE | FIND_WORD | ROW_ABOVE..=CODE_COPY)
 }
 
+/// Whether a command can be for a text box, such as the one for the name of a file.
+pub fn is_for_boxes(command: u16) -> bool {
+    matches!(command, CUT | COPY | PASTE | DELETE | SELECT_ALL)
+}
+
 /// All shortcuts, or only those that leave the text as it is.
 pub fn accelerators(writing: bool) -> Result<HACCEL> {
     let (c, s, a) = (FCONTROL, FSHIFT, FALT);

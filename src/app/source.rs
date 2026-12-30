@@ -266,8 +266,12 @@ impl App {
             return None;
         }
         let end = self.sci.line_range(line).end as isize;
-        let (left, top) =
+        let (mut left, top) =
             (self.sci.send(SCI_POINTXFROMPOSITION, 0, end), self.sci.send(SCI_POINTYFROMPOSITION, 0, end));
+        if self.sci.send(SCI_GETVIEWEOL, 0, 0) != 0 {
+            // They are after the sign for the end of the line.
+            left += self.sci.send_str(SCI_TEXTWIDTH, STYLE_CONTROLCHAR as usize, LINE_END);
+        }
         let bottom = top + self.sci.send(SCI_TEXTHEIGHT, line, 0);
         // `DrawFoldDisplayText` in Scintilla draws them, with these sizes. A bit beside them is fine too.
         let letters: String = ('a'..='z').chain('A'..='Z').collect();

@@ -50,6 +50,8 @@ pub struct Notification {
 /// One of several documents that Scintilla can show. It must go back to `Sci::release`.
 pub struct Text(isize);
 
+/// What is shown at the end of a line, if that is on.
+pub const LINE_END: &str = "↵";
 /// The indicators for what was found, and for the one that is selected. Two are between them, see `code_colours`.
 const FOUND: usize = INDICATOR_CONTAINER as usize;
 const FOUND_MORE: usize = FOUND + 3;
@@ -155,7 +157,7 @@ impl Sci {
     fn configure_text(&self) {
         for end in [c"\r\n", c"\n", c"\r"] {
             // Which kind it is, is in the status bar.
-            self.send(SCI_SETREPRESENTATION, end.as_ptr() as usize, c"↵".as_ptr() as isize);
+            self.send_str(SCI_SETREPRESENTATION, end.as_ptr() as usize, LINE_END);
             self.send(SCI_SETREPRESENTATIONAPPEARANCE, end.as_ptr() as usize, SC_REPRESENTATION_COLOUR as isize);
             self.send(SCI_SETREPRESENTATIONCOLOUR, end.as_ptr() as usize, self.faint.get());
         }

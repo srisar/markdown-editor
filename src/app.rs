@@ -1,7 +1,7 @@
 //! The main window: toolbar, editor, preview and status bar.
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -30,7 +30,7 @@ use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreci
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, GetProcessTimes};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, WM_MOUSELEAVE,
+    DRAWITEMSTRUCT, EM_CANUNDO, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -85,6 +85,8 @@ const NAME: &str = "Stryk";
 const GUIDE: &str = "--help";
 /// The argument for an empty window.
 const NEW_WINDOW: &str = "--new";
+/// The argument that keeps the window on top from the start.
+const ON_TOP: &str = "--on-top";
 /// The window with the guide has a property of this name. A document could have the same title.
 const GUIDE_MARK: PCWSTR = w!("StrykGuide");
 /// `lparam` is a `Box<Parsed>`.
@@ -264,6 +266,7 @@ pub fn run() -> Result<()> {
         arguments.next();
         measure = arguments.next().map(PathBuf::from);
     }
+    let is_on_top = arguments.next_if(|argument| argument == ON_TOP).is_some();
     let is_guide = arguments.next_if(|argument| argument == GUIDE).is_some();
     let mut is_new = arguments.next_if(|argument| argument == NEW_WINDOW).is_some();
     let mut files: Vec<_> = arguments.map(|path| std::path::absolute(&path).unwrap_or(path.into())).collect();
@@ -418,6 +421,9 @@ pub fn run() -> Result<()> {
         }
         app.start(&files, is_new, reopens)?;
         drop(lock);
+        if is_on_top {
+            app.switch_on_top();
+        }
         if app.settings.borrow().tour_waits && !is_apart && !is_new && files.is_empty() {
             // Once the window is there. Whoever opens a file wants to see that.
             PostMessageW(Some(hwnd), WM_SHOW_TOUR, WPARAM(0), LPARAM(0))?;
@@ -828,10 +834,16 @@ impl App {
     fn show_tour(&self) {
         self.follow_saved();
         self.settings.borrow_mut().tour_waits = false;
+        // Another window that opens meanwhile doesn't show it too.
+        self.save_settings();
+        let field = self.find.focused();
         let settings = self.settings.borrow().clone();
         let apply = |settings: &Settings| self.apply_settings(settings);
         let shown = welcome::show(self.hwnd, self.menu_look(), &settings, self.mono, &apply);
-        self.focus_document();
+        match field {
+            Some(field) => self.find.focus(field),
+            None => self.focus_document(),
+        }
         self.save_settings();
         match shown {
             Ok(Some(command)) => self.command(command),
@@ -941,13 +953,18 @@ impl App {
                     if IsIconic(window).as_bool() {
                         let _ = ShowWindow(window, SW_RESTORE);
                     }
+                    if self.is_on_top() {
+                        // It would open behind this one.
+                        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                        let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                    }
                     let _ = SetForegroundWindow(window);
                     return;
                 }
                 last = Some(window);
             }
         }
-        if let Err(error) = start_another([GUIDE]) {
+        if let Err(error) = self.open_another([GUIDE]) {
             self.notify(&format!("Can't open the guide: {error}"));
         }
     }
@@ -969,6 +986,13 @@ impl App {
     fn is_on_top(&self) -> bool {
         let style = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) };
         style as u32 & WS_EX_TOPMOST.0 != 0
+    }
+
+    /// Opens another window, which would be behind this one if only this one stayed on top.
+    fn open_another(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> io::Result<()> {
+        let mut all: Vec<OsString> = self.is_on_top().then(|| ON_TOP.into()).into_iter().collect();
+        all.extend(arguments.into_iter().map(|argument| argument.as_ref().to_os_string()));
+        start_another(all)
     }
 
     /// Only for this window, and until it is closed.
@@ -2110,13 +2134,20 @@ impl App {
         let in_preview = self.in_preview();
         let editing = self.can_type();
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
-        // These are for the text in the bar for Find and Replace while the keyboard is there.
-        let in_field = with_undo && self.find.focused().is_some();
+        // These are for the text box with the keyboard, such as those of the bar for Find and Replace.
+        let field = self.text_box().filter(|_| with_undo);
+        let in_field = field.is_some();
+        // That also works where there is no document.
+        let is_textless = menu.is_textless;
+        menu.is_textless &= !in_field;
         let can = |message| self.sci.send(message, 0, 0) != 0;
         let selected = if in_viewer { self.viewer.has_selection() } else { !self.sci.selection().is_empty() };
         let can_cut = !self.sci.selection().is_empty() || (self.settings.borrow().copy_line && !in_preview);
         if with_undo {
-            let can_undo = if in_field { self.find.can_undo() } else { can(SCI_CANUNDO) };
+            let can_undo = match field {
+                Some(field) => unsafe { SendMessageW(field, EM_CANUNDO, None, None) }.0 != 0,
+                None => can(SCI_CANUNDO),
+            };
             menu.item(cmd::UNDO, "Undo\tCtrl+Z", can_undo, false);
             menu.item(cmd::REDO, "Redo\tCtrl+Y", !in_field && can(SCI_CANREDO), false);
             menu.separator();
@@ -2124,10 +2155,11 @@ impl App {
         }
         menu.item(cmd::COPY, "Copy\tCtrl+C", in_field || selected || (!in_viewer && can_cut), false);
         if with_undo {
-            menu.item(cmd::PASTE, "Paste\tCtrl+V", editing && clipboard::can_paste(), false);
+            menu.item(cmd::PASTE, "Paste\tCtrl+V", (in_field || editing) && clipboard::can_paste(), false);
             menu.item(cmd::DELETE, "Delete\tDel", in_field || (editing && !self.sci.selection().is_empty()), false);
         }
         menu.item(cmd::SELECT_ALL, "Select all\tCtrl+A", true, false);
+        menu.is_textless = is_textless;
         Ok(())
     }
 
@@ -2211,8 +2243,6 @@ impl App {
 
     /// Shows the menu of a toolbar button, and then others that the mouse or the arrow keys go to from there.
     fn show_menu(&self, which: u16) -> Result<()> {
-        // Its commands are for the document.
-        self.end_naming();
         let menus = [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU, cmd::APPEARANCE_MENU, cmd::HELP_MENU];
         let bar = MenuBar::new(menus.map(|command| (command, self.toolbar_place(command))).to_vec());
         let mut which = which;
@@ -2232,8 +2262,15 @@ impl App {
             self.set_hot(None);
             match chosen {
                 // The Edit menu is about the field with the keyboard, but the button in the toolbar isn't.
-                Some(cmd::UNDO) if which == cmd::EDIT_MENU && self.find.focused().is_some() => self.find.undo(),
-                Some(command) => self.command(command),
+                Some(cmd::UNDO) if which == cmd::EDIT_MENU && let Some(field) = self.text_box() => {
+                    unsafe { SendMessageW(field, WM_UNDO, None, None) };
+                }
+                Some(command) => {
+                    if !cmd::is_for_boxes(command) {
+                        self.end_naming();
+                    }
+                    self.command(command);
+                }
                 None => {}
             }
             return Ok(());
@@ -2437,6 +2474,10 @@ impl App {
         if self.shows_guide() && (cmd::writes(command) || command == cmd::SETTINGS) {
             return;
         }
+        // Before the rest, as there are text boxes where no document is.
+        if self.field_command(command) {
+            return;
+        }
         if self.is_plain() && cmd::formats(command) || self.is_blank() && cmd::needs_text(command) {
             return;
         }
@@ -2446,7 +2487,7 @@ impl App {
             }
             return;
         }
-        if self.field_command(command) || self.preview_command(command) || self.text_command(command) {
+        if self.preview_command(command) || self.text_command(command) {
             return;
         }
         match command {
@@ -2454,7 +2495,7 @@ impl App {
                 let _ = self.show_menu(command);
             }
             cmd::NEW_WINDOW => {
-                if let Err(error) = start_another([NEW_WINDOW]) {
+                if let Err(error) = self.open_another([NEW_WINDOW]) {
                     self.notify(&format!("Can't open a window: {error}"));
                 }
             }
@@ -2866,8 +2907,13 @@ impl App {
                 self.set_start_hot(None);
             }
             WM_LBUTTONDOWN => {
-                self.end_naming();
                 let (x, y) = point();
+                // The clipboard can be for the name of a file that is being written.
+                let is_menu = |command| (cmd::FILE_MENU..=cmd::APPEARANCE_MENU).contains(&command);
+                let keeps = |command| cmd::is_for_boxes(command) || is_menu(command);
+                if !self.toolbar.command_at(x, y).is_some_and(keeps) {
+                    self.end_naming();
+                }
                 if self.on_splitter(x, y) {
                     self.dragging_splitter.set(true);
                     unsafe { SetCapture(self.hwnd) };

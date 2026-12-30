@@ -16,6 +16,7 @@ use crate::dialog::{Content, Dialog, FIELD, Role};
 use crate::gloss;
 use crate::icons;
 use crate::menu::Look;
+use crate::picker::name_window;
 use crate::settings_window::{ACCENTS, STYLES, THEMES};
 use crate::theme::{self, Theme};
 
@@ -278,6 +279,13 @@ impl Tour<'_> {
             let text = if self.is_chosen(id) { format!("{name}, chosen") } else { name.to_string() };
             set_text(dialog.control(id), &text);
         }
+        // The text of these is on them.
+        let themes = (THEME..).zip(THEMES.iter().map(|(name, _)| name));
+        for (id, name) in themes.chain((STYLE..).zip(STYLES.iter().map(|(name, _)| name))) {
+            let text = if self.is_chosen(id) { format!("{name}, chosen") } else { name.to_string() };
+            // It can be used without this too.
+            let _ = name_window(dialog.control(id), &text);
+        }
     }
 
     fn draw_picture(&self, dialog: &Dialog, dc: HDC) {
@@ -351,7 +359,7 @@ impl Content for Tour<'_> {
         NEXT
     }
 
-    fn command(&self, dialog: &Dialog, id: i32, _: u32) {
+    fn command(&self, dialog: &Dialog, id: i32, code: u32) {
         let page = self.page.get();
         match id {
             NEXT if page < LAST => self.show_page(dialog, page + 1),
@@ -361,6 +369,8 @@ impl Content for Tour<'_> {
                     self.chosen.set(Some(*command));
                     dialog.close();
                 }
+                // The first of two clicks has done it.
+                None if code == BN_DOUBLECLICKED => {}
                 None => default_app::choose_or_tell(dialog.window()),
             },
             SAMPLE.. => {
