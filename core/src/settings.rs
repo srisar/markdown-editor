@@ -234,6 +234,8 @@ pub struct Settings {
     pub reopen: bool,
     /// Show what changed since the last commit, if there is Git.
     pub git: bool,
+    /// Whether words are suggested while code is written.
+    pub suggest_words: bool,
     /// The folders with repositories that it may be used in, in small letters.
     pub git_folders: Vec<String>,
     /// Keep text that isn't saved until the next time, and don't ask when the last window is closed.
@@ -321,6 +323,7 @@ impl Default for Settings {
             reopen: true,
             keep_unsaved: true,
             git: true,
+            suggest_words: true,
             git_folders: Vec::new(),
             open: Vec::new(),
             front: 0,
@@ -442,6 +445,7 @@ impl Settings {
                 ("folders_in_new_window", _) => read_bool(value, &mut s.folders_in_new_window),
                 ("reopen", _) => read_bool(value, &mut s.reopen),
                 ("git", _) => read_bool(value, &mut s.git),
+                ("suggest_words", _) => read_bool(value, &mut s.suggest_words),
                 ("git_folder", _) => s.git_folders.push(value.to_string()),
                 ("keep_unsaved", _) => read_bool(value, &mut s.keep_unsaved),
                 ("open", _) => s.open.push(value.to_string()),
@@ -527,6 +531,7 @@ impl Settings {
             ("reopen", self.reopen),
             ("keep_unsaved", self.keep_unsaved),
             ("git", self.git),
+            ("suggest_words", self.suggest_words),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
             ("minimap", self.minimap),

@@ -143,7 +143,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 24] = [
+const CHECKS: [(&str, Get<bool>); 25] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -168,6 +168,7 @@ const CHECKS: [(&str, Get<bool>); 24] = [
     ("Mark a selected word everywhere", |settings| &mut settings.same_word),
     ("Keep text that isn't saved, and don't ask when closing", |settings| &mut settings.keep_unsaved),
     ("Show what changed since the last commit", |settings| &mut settings.git),
+    ("Suggest words while I write code", |settings| &mut settings.suggest_words),
 ];
 /// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap,
 /// files, the explorer and the editor again.
@@ -183,6 +184,7 @@ const PAST_END: usize = 20;
 const SAME_WORD: usize = 21;
 const KEEP: usize = 22;
 const GIT: usize = 23;
+const SUGGEST: usize = 24;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -388,7 +390,10 @@ pub fn show(
     editor.two_lists(&dialog, [indent, ends])?;
     editor.section(&dialog, icons::KEYBOARD, "While writing", "What Stryk does for you as you type and copy.")?;
     editor.checks(&dialog, EDITOR, &mut settings)?;
-    editor.checks(&dialog, PAST_END..PAST_END + 1, &mut settings)?;
+    // Side by side, as there is no room for another row.
+    editor.check(&dialog, SUGGEST, LEFT, COLUMN, &mut settings)?;
+    editor.top -= CHECK_ROW;
+    editor.check(&dialog, PAST_END, LEFT + INNER - COLUMN, COLUMN, &mut settings)?;
     editor.section(&dialog, icons::FIND, "Find", "How the places with what you look for stand out in the text.")?;
     let chosen = FoundStyle::ALL.iter().position(|(_, style)| *style == settings.found_style).unwrap_or(0);
     editor.list(&dialog, FOUND, "Mark them with", &FOUND_STYLES, chosen)?;

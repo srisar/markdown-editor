@@ -968,7 +968,7 @@ fn in_one_go(dc: HDC, area: RECT, draw: impl FnOnce(HDC)) {
 }
 
 /// Lets Windows tell when the mouse leaves a control.
-fn track_leaving(control: HWND) {
+pub fn track_leaving(control: HWND) {
     let mut track = TRACKMOUSEEVENT {
         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
         dwFlags: TME_LEAVE,

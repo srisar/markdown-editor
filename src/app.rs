@@ -40,6 +40,7 @@ use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
 mod changes;
 mod code_editing;
+mod completing;
 mod explorer;
 mod finding;
 mod minimap;
@@ -74,6 +75,7 @@ use crate::row_list::RowList;
 use crate::script_fonts::{self, ScriptFonts};
 use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED, WM_MARK_PRESSED};
 use crate::settings_window;
+use crate::suggestions::WM_SUGGESTED;
 use crate::table_grid;
 use crate::theme::{self, LIGHT, Theme, bgr};
 use crate::toolbar::{self, Toolbar};
@@ -229,6 +231,7 @@ pub struct App {
     /// The place in the text that goes to the top of the preview when that is ready.
     wanted_top: Cell<Option<usize>>,
     changes: changes::Changes,
+    completing: completing::Completing,
     parser: Sender<Job>,
     /// Counts the documents that were shown, so that what was parsed for one doesn't end up in the next.
     number: Cell<usize>,
@@ -414,6 +417,7 @@ pub fn run() -> Result<()> {
             guide: Cell::new(None),
             wanted_top: Cell::default(),
             changes: Default::default(),
+            completing: Default::default(),
             parser,
             number: Cell::new(0),
             parsing: Cell::new(false),
@@ -1701,6 +1705,9 @@ impl App {
         if self.sci.send(SCI_AUTOCACTIVE, 0, 0) != 0 {
             return false;
         }
+        if self.key_for_words(key) {
+            return true;
+        }
         if key == VK_ESCAPE && self.find.is_open() {
             self.hide_find();
             return true;
@@ -2418,6 +2425,7 @@ impl App {
                 menu.item(cmd::MOVE_DOWN, "Move line down\tAlt+Down", lines, false);
                 self.add_text_tools(&mut menu, lines)?;
                 menu.item(cmd::COMMENT, "Comment lines\tCtrl+/", lines && self.has_comments(), false);
+                menu.item(cmd::SUGGEST, "Suggest words\tCtrl+Space", editing && !self.in_preview(), false);
                 let mut endings = Menu::new()?;
                 self.add_line_endings(&mut endings);
                 let has_endings = self.view() != View::Preview && !self.is_blank();
@@ -2533,6 +2541,7 @@ impl App {
     }
 
     fn command(&self, command: u16) {
+        self.hide_words();
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
         let send = |message| {
             self.sci.send(message, 0, 0);
@@ -2760,7 +2769,12 @@ impl App {
                     self.size_margins();
                 }
             }
-            SCN_CHARADDED | SCN_AUTOCCHARDELETED => self.suggest_emoji(),
+            SCN_CHARADDED => {
+                self.suggest_emoji();
+                self.suggest_while_writing();
+            }
+            SCN_AUTOCCHARDELETED => self.suggest_emoji(),
+            SCN_FOCUSOUT => self.hide_words(),
             SCN_AUTOCSELECTION => {
                 // The text is "name emoji"; `position` is where the name starts.
                 let text = unsafe { std::ffi::CStr::from_ptr(notification.text.cast()) }.to_string_lossy();
@@ -2772,6 +2786,7 @@ impl App {
             SCN_UPDATEUI => {
                 self.update_status();
                 self.show_current();
+                self.follow_words(notification.updated as u32 & SC_UPDATE_CONTENT != 0);
                 if notification.updated as u32 & (SC_UPDATE_CONTENT | SC_UPDATE_SELECTION) != 0 {
                     self.show_brackets();
                     self.selection_changed();
@@ -2855,7 +2870,12 @@ impl App {
                 menu::draw(item, &self.menu_look());
                 return Some(LRESULT(1));
             },
-            WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => self.arrange(),
+            WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => {
+                self.hide_words();
+                self.arrange();
+            }
+            WM_MOVE => self.hide_words(),
+            WM_SUGGESTED => self.take_word(Some(wparam.0)),
             WM_GETMINMAXINFO => unsafe {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);
                 info.ptMinTrackSize = POINT { x: self.scale(420), y: self.scale(260) };

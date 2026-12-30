@@ -260,6 +260,7 @@ impl App {
     fn put_away(&self) {
         self.tab_bar.end_drag();
         self.wanted_top.set(None);
+        self.hide_words();
         self.leave_changes();
         let in_preview = self.in_preview();
         self.leave_preview();

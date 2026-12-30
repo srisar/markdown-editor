@@ -1,0 +1,220 @@
+//! Suggests words while code is written, see `mdcore::completion`.
+use mdcore::completion::{Letters, suggest};
+use mdcore::languages::Look;
+
+use super::*;
+use crate::suggestions::List;
+
+/// After this many letters, words are suggested without being asked for.
+const LEAST: usize = 2;
+/// How far around the caret words are looked for, in bytes on each side. It is done with each letter.
+const AROUND: usize = 256 << 10;
+/// The colours can be this far behind. If it is more, whether the caret is in a comment isn't worth the time.
+const BEHIND: usize = 256 << 10;
+/// The sizes of the letters, in points. The list isn't for reading, so it doesn't need very large ones.
+const SIZES: std::ops::RangeInclusive<i32> = 8..=16;
+
+#[derive(Default)]
+pub(super) struct Completing {
+    list: List,
+    /// Where the word starts that is being written, and the caret.
+    place: Cell<(usize, usize)>,
+    /// Whether the user asked for the list.
+    is_asked: Cell<bool>,
+    /// Whether what is written is a word already.
+    is_word: Cell<bool>,
+    /// Whether the user went through the list.
+    has_moved: Cell<bool>,
+}
+
+impl App {
+    /// Suggests words after a letter was written.
+    pub(super) fn suggest_while_writing(&self) {
+        let own = &self.completing;
+        let is_asked = own.list.is_open() && own.is_asked.get();
+        let is_on = self.settings.borrow().suggest_words && matches!(self.kind(), Kind::Code(_));
+        if is_on || is_asked {
+            self.suggest_words(is_asked);
+        }
+    }
+
+    /// Suggests words because the user wants some, in any text.
+    pub(super) fn ask_for_words(&self) {
+        if !self.can_type() || unsafe { GetFocus() } != self.sci.hwnd {
+            return;
+        }
+        self.sci.send(SCI_AUTOCCANCEL, 0, 0);
+        self.suggest_words(true);
+        if !self.completing.list.is_open() {
+            self.notify("No suggestions");
+        }
+    }
+
+    fn suggest_words(&self, is_asked: bool) {
+        if !self.show_words(is_asked) {
+            self.hide_words();
+        }
+    }
+
+    /// Shows the list if there is something to suggest, and says whether there is.
+    fn show_words(&self, is_asked: bool) -> bool {
+        let (own, sci, kind) = (&self.completing, &self.sci, self.kind());
+        let selection = sci.selection();
+        let has_other = sci.send(SCI_GETSELECTIONS, 0, 0) != 1 || sci.send(SCI_AUTOCACTIVE, 0, 0) != 0;
+        if !selection.is_empty() || has_other {
+            return false;
+        }
+        let caret = selection.start;
+        let language = match kind {
+            Kind::Code(language) => Some(language),
+            _ => None,
+        };
+        let letters = Letters { dash: language.is_some_and(Language::has_dashes) };
+        let before = self.text_around(caret.saturating_sub(AROUND)..caret);
+        let Some(typed) = letters.typed(&before) else { return false };
+        if !is_asked && (typed.chars().count() < LEAST || self.is_prose(caret)) {
+            return false;
+        }
+        let after = self.text_around(caret..(caret + AROUND).min(sci.len()));
+        if !is_asked && letters.goes_on(&after) {
+            return false;
+        }
+        let words = language.into_iter().flat_map(|language| language.words);
+        let words = words.flat_map(|(_, words)| words.split_whitespace());
+        let is_loose = language.is_some_and(Language::ignores_case);
+        // Without being asked, it isn't worth it for a single letter.
+        let more = if is_asked { 1 } else { 2 };
+        let found = suggest(letters, &before, &after, typed, more, words, is_loose);
+        if found.words.is_empty() {
+            return false;
+        }
+        own.place.set((caret - typed.len(), caret));
+        own.is_asked.set(is_asked);
+        own.is_word.set(found.is_word);
+        own.has_moved.set(false);
+        let Some(place) = self.place_of_word() else { return false };
+        let (name, size) = {
+            let settings = self.settings.borrow();
+            (settings.editor_font.name.clone(), settings.editor_font.size + settings.zoom)
+        };
+        let font = (if name.is_empty() { EDITOR_FONT } else { &name }, size.clamp(*SIZES.start(), *SIZES.end()));
+        let typed = typed.chars().count();
+        own.list.show(self.hwnd, place, found.words, typed, &self.menu_look(), font).is_ok()
+    }
+
+    /// A part of the text, without what is cut off of a letter at its ends.
+    fn text_around(&self, range: std::ops::Range<usize>) -> String {
+        let is_within = |place: &usize| (self.sci.send(SCI_GETCHARAT, *place, 0) as u8) & 0xC0 == 0x80;
+        let start = (range.start..range.end).find(|place| !is_within(place)).unwrap_or(range.end);
+        let end = (start..=range.end).rev().find(|place| !is_within(place)).unwrap_or(start);
+        self.sci.text_in(start..end)
+    }
+
+    /// Whether the caret is where people write to people: in a comment, in quotes, or in the text of a page.
+    fn is_prose(&self, caret: usize) -> bool {
+        let Kind::Code(language) = self.kind() else { return true };
+        let coloured = self.sci.send(SCI_GETENDSTYLED, 0, 0) as usize;
+        if caret == 0 || caret > coloured + BEHIND {
+            return false;
+        }
+        let look = self.sci.look_at(caret - 1);
+        let is_page = matches!(language.lexer, "hypertext" | "xml");
+        matches!(look, Look::Str | Look::Comment | Look::Bad)
+            || is_page && self.sci.send(SCI_GETSTYLEINDEXAT, caret - 1, 0) == 0
+    }
+
+    /// Where the written word is on the screen, if it is in sight.
+    fn place_of_word(&self) -> Option<RECT> {
+        let (start, caret) = self.completing.place.get();
+        let at = |message, place: usize| self.sci.send(message, 0, place as isize) as i32;
+        let (left, right) = (at(SCI_POINTXFROMPOSITION, start), at(SCI_POINTXFROMPOSITION, caret));
+        let top = at(SCI_POINTYFROMPOSITION, caret);
+        let bottom = top + self.sci.send(SCI_TEXTHEIGHT, 0, 0) as i32;
+        let mut client = RECT::default();
+        let mut area = RECT { left: left.min(right), top, right: right.max(left) + 1, bottom };
+        unsafe {
+            let _ = GetClientRect(self.sci.hwnd, &mut client);
+            if bottom <= 0 || top >= client.bottom || right < 0 || right > client.right {
+                return None;
+            }
+            MapWindowPoints(Some(self.sci.hwnd), None, std::slice::from_raw_parts_mut((&raw mut area).cast(), 2));
+        }
+        Some(area)
+    }
+
+    pub(super) fn hide_words(&self) {
+        self.completing.list.hide();
+    }
+
+    /// Keeps the list with its word after something happened in the text, or hides it.
+    pub(super) fn follow_words(&self, has_changed: bool) {
+        let own = &self.completing;
+        if !own.list.is_open() {
+            return;
+        }
+        let ((start, end), selection) = (own.place.get(), self.sci.selection());
+        match selection.end {
+            _ if !selection.is_empty() => self.hide_words(),
+            caret if caret == end => match self.place_of_word() {
+                Some(place) => own.list.follow(place),
+                None => self.hide_words(),
+            },
+            // Some letters were deleted.
+            caret if has_changed && (start..end).contains(&caret) => self.suggest_words(own.is_asked.get()),
+            _ => self.hide_words(),
+        }
+    }
+
+    /// Handles a key while the list is there. Returns true if it was for the list.
+    pub(super) fn key_for_words(&self, key: VIRTUAL_KEY) -> bool {
+        let own = &self.completing;
+        let is_modifier = matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU | VK_CAPITAL);
+        if !own.list.is_open() || is_modifier {
+            return false;
+        }
+        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+        if down(VK_SHIFT) || down(VK_CONTROL) || down(VK_MENU) {
+            // Capital letters are written with one of them.
+            return false;
+        }
+        let step = match key {
+            VK_UP => -1,
+            VK_DOWN => 1,
+            VK_PRIOR => -own.list.page(),
+            VK_NEXT => own.list.page(),
+            VK_ESCAPE => {
+                self.hide_words();
+                return true;
+            }
+            // If the word is finished already, the line is too.
+            VK_RETURN if own.is_word.get() && !own.has_moved.get() => {
+                self.hide_words();
+                return false;
+            }
+            VK_TAB | VK_RETURN => {
+                self.take_word(None);
+                return true;
+            }
+            _ => return false,
+        };
+        own.has_moved.set(true);
+        own.list.step(step);
+        true
+    }
+
+    /// Writes the word of a row, or the chosen one.
+    pub(super) fn take_word(&self, row: Option<usize>) {
+        let own = &self.completing;
+        let Some(word) = own.list.word(row) else { return };
+        let (start, end) = own.place.get();
+        self.hide_words();
+        let selection = self.sci.selection();
+        // The text can be another one by now, such as after it was read again.
+        let is_same = || word.to_lowercase().starts_with(&self.sci.text_in(start..end).to_lowercase());
+        if self.can_type() && selection.is_empty() && selection.end == end && is_same() {
+            let caret = start + word.len();
+            self.change(start..end, &word, caret..caret);
+            self.sci.send(SCI_SCROLLCARET, 0, 0);
+        }
+    }
+}

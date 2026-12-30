@@ -105,6 +105,11 @@ What helps with writing code, and only there:
 - The bracket beside the caret and its partner get a box, or a red one if there is no partner. **Ctrl+M** goes to the
   partner.
 - **Ctrl+/** makes comments of the selected lines, or of the line with the caret, and turns them back.
+- After two letters, a list suggests words that start like that: those in the file, the nearest first, and those of the
+  language. **Tab** or **Enter** takes the chosen one, the arrows choose another, and **Esc** closes the list. If the word
+  is finished already, **Enter** starts a new line as usual. The list stays away from comments and quotes. **Ctrl+Space**
+  shows it anywhere, also in markdown and plain text. **File > Settings > Editor** can switch it off, except for
+  **Ctrl+Space**.
 - **Enter** starts a deeper line after an opening bracket, with the indentation that the file has.
 - The arrows beside the line numbers collapse and expand blocks. **Ctrl+Shift+[** and **Ctrl+Shift+]** do it for the
   block with the caret. The group Blocks of the toolbar and **View > Folding** can also do it for all of them at once.
@@ -240,6 +245,7 @@ window. **View > Always on top** does the same.
 | Go to a heading, a function or a line | Ctrl+G, or click the line in the status bar |
 | Make comments of lines of code, or turn them back | Ctrl+/ |
 | Go to the matching bracket in code | Ctrl+M |
+| Suggest words that start like the one at the caret | Ctrl+Space |
 | Collapse or expand a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
 | UPPER CASE, lower case | Ctrl+Shift+U, Ctrl+U |
 | Write the time and the date | F5 |

@@ -4,6 +4,7 @@ pub mod cells;
 pub mod changes;
 pub mod code;
 pub mod comments;
+pub mod completion;
 pub mod edit;
 pub mod emoji;
 pub mod explorer;

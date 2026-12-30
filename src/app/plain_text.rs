@@ -362,6 +362,7 @@ impl App {
             cmd::TRUST_GIT => self.trust_git(),
             cmd::SHOW_CHANGES => self.show_changes(),
             cmd::BRANCHES => self.ask_for_branches(),
+            cmd::SUGGEST => self.ask_for_words(),
             cmd::GO_TO if !self.is_blank() => self.ask_where(),
             cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
             cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),

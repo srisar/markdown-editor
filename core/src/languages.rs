@@ -29,6 +29,16 @@ impl Language {
         !matches!(self.lexer, "batch" | "makefile")
     }
 
+    /// Whether a dash can be within a word, as in `font-size`.
+    pub fn has_dashes(&self) -> bool {
+        matches!(self.lexer, "css" | "hypertext" | "xml" | "yaml" | "toml" | "props" | "powershell")
+    }
+
+    /// Whether its words can be written in capitals as well.
+    pub fn ignores_case(&self) -> bool {
+        matches!(self.lexer, "sql" | "vb" | "pascal" | "batch")
+    }
+
     /// Whether a colon at the end of a line starts a block.
     pub fn has_colon_blocks(&self) -> bool {
         matches!(self.lexer, "python" | "nim" | "yaml")
