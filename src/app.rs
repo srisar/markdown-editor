@@ -114,6 +114,10 @@ const WM_GIT: u32 = WM_APP + 41;
 const WM_COMPARED: u32 = WM_APP + 42;
 /// `lparam` is a `Box<git::Texts>`.
 const WM_REVIEWED: u32 = WM_APP + 43;
+/// `lparam` is a `Box<git::Done>`.
+const WM_GIT_DONE: u32 = WM_APP + 44;
+/// `lparam` is a `Box<Vec<String>>`.
+const WM_BRANCHES: u32 = WM_APP + 45;
 // The next ones are those of the viewer and of scroll bars.
 /// Shows the tour for new users.
 const WM_SHOW_TOUR: u32 = WM_APP + 40;
@@ -491,7 +495,7 @@ impl App {
             for window in [
                 self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd, self.explorer.hwnd,
                 self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit, self.panel.review.list.hwnd,
-                self.panel.review.hwnd,
+                self.panel.review.hwnd, self.panel.review.edit,
             ] {
                 DragAcceptFiles(window, true);
             }
@@ -1147,7 +1151,9 @@ impl App {
             let pad = self.scale(12);
             self.draw_opener(dc, self.status_hot.get() == Some(cmd::SEARCH_FILES));
             self.draw_branch(dc);
-            let start = self.branch().map(|(_, area)| area).or(self.opener()).map_or(0, |area| area.right) + pad;
+            let parts = self.branch_parts();
+            let beside = parts.last().map(|(_, _, area)| *area).or(self.opener());
+            let start = beside.map_or(0, |area| area.right) + pad;
             let end = self.status_places().last().map_or(client.right - pad, |(_, part)| part.left);
             let line = area(start, status + pixel, end.max(start), client.bottom);
             self.draw_status(dc, |text, area, colour, align| write(text, area, colour, fonts_text, align));
@@ -1457,12 +1463,17 @@ impl App {
                 return self.update_title();
             }
         }
+        self.show_again(&path, &content, encoding);
+        self.notify("Reloaded: the file was changed by another program");
+    }
+
+    /// Shows what the file in use has now, at the same place.
+    fn show_again(&self, path: &Path, content: &str, encoding: Encoding) {
         let (top, caret) = (self.top_line(), self.sci.selection().start);
-        self.show_text(&content, encoding, Some(&path));
+        self.show_text(content, encoding, Some(path));
         let caret = caret.min(self.sci.len());
         self.sci.select(caret..caret);
         self.show_at_top(top);
-        self.notify("Reloaded: the file was changed by another program");
     }
 
     /// Asks for the files to open.
@@ -2461,6 +2472,8 @@ impl App {
                 menu.item(cmd::EXPLORER, "Explorer\tCtrl+Shift+B", files.is_some(), files == Some(true));
                 let shows_changes = self.is_page_shown(panel::Page::Changes);
                 menu.item(cmd::SHOW_CHANGES, "Changed files\tCtrl+Shift+G", self.has_repository(), shows_changes);
+                let has_branches = self.has_repository() && !self.may_trust_git();
+                menu.item(cmd::BRANCHES, "Branches…", has_branches, false);
                 menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
                 menu.item(cmd::ON_TOP, "Always on top", true, self.is_on_top());
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
@@ -3020,6 +3033,8 @@ impl App {
             WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
+            WM_GIT_DONE => self.git_done(*unsafe { Box::from_raw(lparam.0 as *mut git::Done) }),
+            WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut Vec<String>) }),
             WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
             WM_COMPARED => self.compared(*unsafe { Box::from_raw(lparam.0 as *mut changes::Compared) }),
             WM_SHOW_TOUR => self.show_tour(),

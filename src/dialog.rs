@@ -488,7 +488,7 @@ impl Dialog {
                 fonts: Vec::new(),
                 sample: "",
                 words: Vec::new(),
-                can_type: false,
+                typed: None,
                 can_search: title.is_some(),
             };
             let (chosen, mut field) = (self.chosen(id), RECT::default());

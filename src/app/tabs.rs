@@ -172,6 +172,14 @@ impl App {
         tabs::names(&paths.iter().map(Option::as_deref).collect::<Vec<_>>())
     }
 
+    pub(super) fn tab_count(&self) -> usize {
+        self.tabs.borrow().len()
+    }
+
+    pub(super) fn current_tab(&self) -> usize {
+        self.tab.get()
+    }
+
     fn paths(&self) -> Vec<Option<PathBuf>> {
         (0..self.tabs.borrow().len()).map(|tab| self.path_of(tab)).collect()
     }

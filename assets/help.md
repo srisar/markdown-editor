@@ -252,9 +252,16 @@ new ones and red where some were deleted. Click a mark to see what was there bef
 arrows go to the next change. Alt+F5 and Shift+Alt+F5 do that from the text. The explorer shows changed and new files in
 the same colours, and the status bar has the branch. This needs Git on the computer.
 
-**Ctrl+Shift+G**, or a click on the branch in the status bar, lists all files that changed. The last commit and the text
+**Ctrl+Shift+G**, or a click on the number of changed files in the status bar, lists them. The last commit and the text
 now are beside each other, also while you type. The arrows go from change to change, and a double click or Enter opens
 the file there.
+
+**To commit**, tick the files, write what you changed and click **Commit**, or press Ctrl+Enter. Only the ticked files are
+in the commit. A right click on a file has **Discard changes**, which brings back the last commit. The file as it was goes
+to the Recycle Bin.
+
+**A click on the branch** in the status bar lists all branches. Choose one to go there, or type a new name to make a branch
+from where you are. If that would overwrite something that isn't committed, nothing happens and Stryk says why.
 
 The first time in each repository, click **Show Git changes** in the status bar and say yes. Only do that for folders you
 trust, as Git follows what is in them. **File > Settings > Files** switches

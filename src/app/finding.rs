@@ -340,7 +340,8 @@ impl App {
         let focus = unsafe { GetFocus() };
         let [finder, name] = self.explorer.text_boxes();
         let is_it = |edit: &HWND| *edit == focus && !edit.is_invalid();
-        self.find.focused().or_else(|| [finder, name, self.panel.search.edit].into_iter().find(is_it))
+        let others = [finder, name, self.panel.search.edit, self.panel.review.edit];
+        self.find.focused().or_else(|| others.into_iter().find(is_it))
     }
 
     /// Does a command of the Edit menu in the text box with the keyboard. Returns true if it did.

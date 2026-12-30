@@ -1,4 +1,4 @@
-use mdcore::git::{State, Status, filters, is_elsewhere, is_safe};
+use mdcore::git::{State, Status, filters, in_the_way, is_elsewhere, is_safe, plain_answer};
 
 #[test]
 fn the_answer_of_git_is_read() {
@@ -71,4 +71,18 @@ fn only_known_settings_of_a_repository_are_safe() {
         assert!(!is_safe(format!("core.bare\nfalse\0{setting}\0").as_bytes(), here), "{setting}");
     }
     assert!(!is_safe(b"user.name\n\xff\0", here));
+}
+
+#[test]
+fn why_another_branch_is_refused() {
+    let answer = "error: Your local changes to the following files would be overwritten by checkout:\n\
+        \ta.txt\n\tb/c d.txt\n\
+        Please commit your changes or stash them before you switch branches.\n\
+        error: The following untracked working tree files would be overwritten by checkout:\n\tnew.txt\n\
+        Please move or remove them before you switch branches.\nAborting\n";
+    assert_eq!(in_the_way(answer), ["a.txt", "b/c d.txt", "new.txt"]);
+    assert!(in_the_way("fatal: invalid reference: x\n\ty\n").is_empty());
+    let answer = "fatal: a branch named 'x' already exists\nhint: more\nAborting\n";
+    assert_eq!(plain_answer(answer), "a branch named 'x' already exists");
+    assert_eq!(plain_answer(&"é".repeat(5000)).chars().count(), 1201);
 }

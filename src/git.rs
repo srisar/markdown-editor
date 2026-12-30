@@ -2,9 +2,10 @@
 //! there is nothing to show.
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Read, Write};
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
 
@@ -14,7 +15,7 @@ use mdcore::text;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::folder::send;
+use crate::folder::{is_online, send};
 
 /// Larger files are no text that anyone compares.
 const LARGEST: usize = 20 << 20;
@@ -180,7 +181,7 @@ fn read(root: &Path) -> io::Result<Repository> {
         files: HashMap::new(),
         folders: HashMap::new(),
     };
-    for File { path, state, from } in files {
+    for File { path, state, from } in files.into_iter().filter(|file| is_inside(&file.path)) {
         let path = root.join(path.replace('/', "\\"));
         for folder in path.ancestors().skip(1).take_while(|folder| *folder != root) {
             if repository.folders.insert(lower(folder), ()).is_some() {
@@ -197,6 +198,12 @@ fn read(root: &Path) -> io::Result<Repository> {
     Ok(repository)
 }
 
+/// Whether a path of Git is one in its folder for Windows too. On other systems, names can have these signs in them.
+fn is_inside(path: &str) -> bool {
+    let is_plain = |part| matches!(part, Component::Normal(_));
+    !path.is_empty() && !path.contains(['\\', ':']) && Path::new(path).components().all(is_plain)
+}
+
 pub fn lower(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
@@ -208,10 +215,19 @@ fn text_before(root: &Path, file: &Path) -> Option<Arc<str>> {
     (bytes.len() <= LARGEST).then(|| Arc::from(text::decode(&bytes).0))
 }
 
-/// What a file had in it in the last commit. Only after `read`, which has checked the repository.
+/// What a file had in it in the last commit. Only after `read`, which has checked the repository. Of one that is too
+/// large, this is only a little more than `LARGEST`, as a small repository can have enormous files.
 fn bytes_before(root: &Path, path: &str) -> Option<Vec<u8>> {
-    let answer = run(root, &[], &["cat-file", "blob", &format!("HEAD:{path}")]).ok()?;
-    answer.status.success().then_some(answer.stdout)
+    let mut command = asking(root, &[], &["cat-file", "blob", &format!("HEAD:{path}")]);
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut bytes = Vec::new();
+    let read = child.stdout.take()?.take(LARGEST as u64 + 1).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() > LARGEST {
+        let _ = child.kill();
+        let _ = child.wait();
+        return read.is_ok().then_some(bytes);
+    }
+    child.wait().ok()?.success().then_some(bytes)
 }
 
 /// Reads both texts of a file, and sends `message` with a `Box<Texts>` in `lparam`. `unsaved` is the text of the editor,
@@ -238,7 +254,8 @@ fn both_texts(
         }
         Ok(Arc::from(text::decode(&bytes).0))
     };
-    let own = file.path.strip_prefix(root).unwrap_or(&file.path).to_string_lossy().replace('\\', "/");
+    let Ok(own) = file.path.strip_prefix(root) else { return Err("This file is somewhere else") };
+    let own = own.to_string_lossy().replace('\\', "/");
     let before = match file.state {
         State::New => Vec::new(),
         _ => bytes_before(root, file.from.as_deref().unwrap_or(&own)).unwrap_or_default(),
@@ -248,9 +265,17 @@ fn both_texts(
         Some(text) => text,
         None if file.state == State::Deleted => Arc::from(""),
         None => {
-            let is_large = std::fs::metadata(&file.path).is_ok_and(|about| about.len() > LARGEST as u64);
-            if is_large {
+            // A link could lead anywhere, also to another computer.
+            let is_link = |path: &Path| path.symlink_metadata().is_ok_and(|about| about.file_type().is_symlink());
+            if file.path.ancestors().take_while(|path| *path != root).any(is_link) {
+                return Err("This is a link to another place");
+            }
+            let about = file.path.symlink_metadata().map_err(|_| "This file can't be read now")?;
+            if about.len() > LARGEST as u64 {
                 return Err("This file is too large to compare");
+            }
+            if is_online(about.file_attributes()) {
+                return Err("This file isn't on this computer yet");
             }
             text(std::fs::read(&file.path).map_err(|_| "This file can't be read now")?)?
         }
@@ -260,8 +285,12 @@ fn both_texts(
 }
 
 fn run(root: &Path, options: &[String], arguments: &[&str]) -> io::Result<Output> {
-    let mut command = Command::new(program());
-    command.arg("-C").arg(root);
+    asking(root, options, arguments).output()
+}
+
+/// Git for a question that must not change or start anything.
+fn asking(root: &Path, options: &[String], arguments: &[&str]) -> Command {
+    let mut command = plain(root);
     // Only the repository in this folder, which was checked, and none around it.
     if let Some(around) = root.parent() {
         command.env("GIT_CEILING_DIRECTORIES", around);
@@ -270,16 +299,103 @@ fn run(root: &Path, options: &[String], arguments: &[&str]) -> io::Result<Output
     for option in always.into_iter().chain(options.iter().map(String::as_str)) {
         command.args(["-c", option]);
     }
+    // It must not be in the way of a commit that somebody makes at the same time.
+    command.env("GIT_OPTIONAL_LOCKS", "0");
+    // What is missing here would be fetched with a program that the repository names. Older versions of Git only know
+    // the second one, which allows no way to fetch.
+    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
+    command.args(arguments).stdin(Stdio::null());
+    command
+}
+
+fn plain(root: &Path) -> Command {
+    let mut command = Command::new(program());
+    command.arg("-C").arg(root).env("GIT_TERMINAL_PROMPT", "0").creation_flags(CREATE_NO_WINDOW.0);
     // Set if a program of Git started this one, and about another repository then.
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"] {
         command.env_remove(name);
     }
-    // It must not be in the way of a commit that somebody makes at the same time.
-    command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
-    // What is missing here would be fetched with a program that the repository names. Older versions of Git only know
-    // the second one, which allows no way to fetch.
-    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
-    command.args(arguments).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output()
+    command
+}
+
+/// Something to do in a repository, because somebody asked for it. Paths are from its folder, with `/` between folders.
+pub enum Action {
+    /// Commits these files as they are now, and nothing else. `new` are those that the last commit doesn't have.
+    Commit { files: Vec<String>, new: Vec<String>, message: String },
+    Switch(String),
+    /// Makes a branch from where one is, and goes to it.
+    Create(String),
+    /// Brings files back as they were in the last commit, and forgets others that it doesn't have.
+    Restore { files: Vec<String>, new: Vec<String> },
+}
+
+pub struct Done {
+    pub action: Action,
+    /// What Git said if it didn't work.
+    pub result: Result<(), String>,
+}
+
+/// Does it on a thread of its own, and sends `message` with a `Box<Done>` in `lparam`. Returns false if it can't start.
+pub fn act(window: HWND, message: u32, root: PathBuf, action: Action) -> bool {
+    let window = window.0 as isize;
+    let work = move || {
+        let result = work(&root, &action);
+        send(window, message, Done { action, result });
+    };
+    std::thread::Builder::new().spawn(work).is_ok()
+}
+
+fn work(root: &Path, action: &Action) -> Result<(), String> {
+    let of_files = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+    let with = |first: &[&str], files: &[String]| {
+        if files.is_empty() { Ok(()) } else { command(root, &[first, &of_files].concat(), files) }
+    };
+    match action {
+        Action::Commit { files, new, message } => {
+            // Git only commits what it knows.
+            with(&["add"], new)?;
+            with(&["commit", "--quiet", "--only", "-m", message], files)
+        }
+        Action::Switch(name) => command(root, &["switch", "--quiet", "--no-guess", name], &[]),
+        Action::Create(name) => command(root, &["switch", "--quiet", "--create", name], &[]),
+        Action::Restore { files, new } => {
+            with(&["rm", "--quiet", "--cached", "--ignore-unmatch"], new)?;
+            with(&["restore", "--source=HEAD", "--staged", "--worktree"], files)
+        }
+    }
+}
+
+/// Runs Git as it is set up, with the hooks and filters of the repository. Only for what somebody asked for.
+fn command(root: &Path, arguments: &[&str], files: &[String]) -> Result<(), String> {
+    let mut command = plain(root);
+    // The answers are read, so they have to be in English. No file is meant to be a pattern.
+    command.env("LC_ALL", "C").env("GIT_LITERAL_PATHSPECS", "1");
+    command.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let run = || -> io::Result<Output> {
+        let mut child = command.spawn()?;
+        if let Some(mut input) = child.stdin.take() {
+            // If it stops before it has read all, its answer says why.
+            let _ = input.write_all(files.join("\0").as_bytes());
+        }
+        child.wait_with_output()
+    };
+    let output = { run }().map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    // Hooks can write to either.
+    Err([output.stderr, output.stdout].map(|text| String::from_utf8_lossy(&text).into_owned()).concat())
+}
+
+/// Sends `message` with a `Box<Vec<String>>` in `lparam`: the branches, the one with the latest commit first.
+pub fn branches(window: HWND, message: u32, root: PathBuf) {
+    let window = window.0 as isize;
+    let _ = std::thread::Builder::new().spawn(move || {
+        let list = ["for-each-ref", "--format=%(refname:lstrip=2)", "--sort=-committerdate", "refs/heads"];
+        let answer = check(&root).and_then(|()| run(&root, &[], &list));
+        let text = answer.map_or(String::new(), |answer| String::from_utf8_lossy(&answer.stdout).into_owned());
+        send(window, message, text.lines().map(str::to_string).collect::<Vec<_>>());
+    });
 }
 
 /// Where Git is. Its installer can leave it out of the path.
@@ -314,6 +430,8 @@ mod tests {
         }
         std::fs::write(root.join("src/a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(root.join("gone.txt"), "x\n").unwrap();
+        // Whatever is usual on this computer.
+        assert!(git(&["config", "core.autocrlf", "false"]));
         assert!(git(&["add", "."]) && git(&["commit", "-q", "-m", "First"]));
         Some(root)
     }
@@ -375,6 +493,96 @@ mod tests {
         std::fs::write(root.join("src/new file.txt"), b"\x89PNG\0\0").unwrap();
         assert!(texts(2, None).is_err());
         assert_eq!((repository.listed.len(), repository.folders.contains_key(&lower(&root.join("src")))), (3, true));
+        remove(&root);
+    }
+
+    /// Lines that Git answers.
+    fn told(root: &Path, arguments: &[&str]) -> Vec<String> {
+        let output = run(root, &[], arguments).unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_commit_has_the_files_that_were_chosen_and_no_others() {
+        let Some(root) = repository("commit") else { return };
+        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
+            told(&root, &["config", key, value]);
+        }
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("src/a.txt", "one\n");
+        write("src/[b] ä.txt", "new\n");
+        write("other.txt", "not this\n");
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        // Something else is ready for a commit, and stays so.
+        write("staged.txt", "x\n");
+        told(&root, &["add", "staged.txt"]);
+        let names = |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
+        let new = names(&["src/[b] ä.txt"]);
+        let files = names(&["src/a.txt", "src/[b] ä.txt", "gone.txt"]);
+        let message = "First line\n\nMore \"words\" -m x".to_string();
+        assert_eq!(work(&root, &Action::Commit { files, new, message: message.clone() }), Ok(()));
+        let shown = told(&root, &["show", "--name-status", "--format=%B", "HEAD"]);
+        assert_eq!(shown[..3].join("\n"), message);
+        assert_eq!(shown[shown.len() - 3..], ["D\tgone.txt", "A\tsrc/[b] ä.txt", "M\tsrc/a.txt"]);
+        assert_eq!(told(&root, &["status", "--porcelain"]), ["A  staged.txt", "?? other.txt"]);
+        // Nothing to commit, and a hook that refuses.
+        let again = Action::Commit { files: names(&["src/a.txt"]), new: Vec::new(), message: "x".into() };
+        assert!(work(&root, &again).is_err());
+        write(".git/hooks/pre-commit", "#!/bin/sh\necho too long >&2\nexit 1\n");
+        write("src/a.txt", "three\n");
+        assert!(work(&root, &again).unwrap_err().contains("too long"));
+        remove(&root);
+    }
+
+    #[test]
+    fn only_files_of_the_folder_are_shown() {
+        assert!(is_inside("a.txt") && is_inside("src/ä b.txt") && is_inside("..a/b"));
+        for path in ["", "../a", "a/../../b", "/a", "C:/a", "c:a", "//server/x", r"\\server\x", r"a\..\b", "a:b"] {
+            assert!(!is_inside(path), "{path}");
+        }
+        let Some(root) = repository("inside") else { return };
+        let elsewhere = Listed { path: r"C:\Windows\win.ini".into(), state: State::Changed, from: None };
+        assert!(both_texts(&root, &elsewhere, None).is_err());
+        // More than is read of any file.
+        std::fs::write(root.join("large.txt"), vec![b'x'; LARGEST + 5000]).unwrap();
+        told(&root, &["add", "large.txt"]);
+        let who = ["user.name=T".to_string(), "user.email=t@example.com".into(), "commit.gpgsign=false".into()];
+        assert!(run(&root, &who, &["commit", "-q", "-m", "x"]).unwrap().status.success());
+        assert_eq!(bytes_before(&root, "large.txt").map(|bytes| bytes.len()), Some(LARGEST + 1));
+        assert_eq!(text_before(&root, &root.join("large.txt")), None);
+        assert_eq!(bytes_before(&root, "nothing.txt"), None);
+        remove(&root);
+    }
+
+    #[test]
+    fn branches_are_made_and_changed() {
+        let Some(root) = repository("branches") else { return };
+        assert_eq!(work(&root, &Action::Create("feature/x".into())), Ok(()));
+        assert_eq!(read(&root).unwrap().branch, "feature/x");
+        assert!(work(&root, &Action::Create("feature/x".into())).unwrap_err().contains("already exists"));
+        assert!(work(&root, &Action::Create("a b".into())).is_err());
+        assert!(work(&root, &Action::Switch("no".into())).is_err());
+        std::fs::write(root.join("src/a.txt"), "other\n").unwrap();
+        told(&root, &["add", "."]);
+        let who = ["user.name=T".to_string(), "user.email=t@example.com".into(), "commit.gpgsign=false".into()];
+        assert!(run(&root, &who, &["commit", "-q", "-m", "x"]).unwrap().status.success());
+        // What isn't committed is never overwritten.
+        std::fs::write(root.join("src/a.txt"), "mine\n").unwrap();
+        let answer = work(&root, &Action::Switch("main".into())).unwrap_err();
+        assert_eq!(mdcore::git::in_the_way(&answer), ["src/a.txt"]);
+        assert_eq!(std::fs::read_to_string(root.join("src/a.txt")).unwrap(), "mine\n");
+        let files = vec!["src/a.txt".to_string()];
+        assert_eq!(work(&root, &Action::Restore { files, new: Vec::new() }), Ok(()));
+        assert_eq!(std::fs::read_to_string(root.join("src/a.txt")).unwrap(), "other\n");
+        assert_eq!(work(&root, &Action::Switch("main".into())), Ok(()));
+        assert_eq!(std::fs::read_to_string(root.join("src/a.txt")).unwrap(), "one\ntwo\n");
+        // A new file that Git knew already is unknown to it again.
+        std::fs::write(root.join("new.txt"), "x").unwrap();
+        told(&root, &["add", "new.txt"]);
+        let new = vec!["new.txt".to_string(), "never.txt".into()];
+        assert_eq!(work(&root, &Action::Restore { files: Vec::new(), new }), Ok(()));
+        assert_eq!(told(&root, &["status", "--porcelain"]), ["?? new.txt"]);
         remove(&root);
     }
 

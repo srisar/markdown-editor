@@ -140,3 +140,32 @@ pub fn is_safe(settings: &[u8], own: &str) -> bool {
 fn is_plain(path: &str) -> bool {
     !path.is_empty() && !path.starts_with(['/', '\\', '~', '%', ':', '"']) && !path.contains(':')
 }
+
+/// The files that are in the way of another branch, from what `git switch` said when it refused, in English.
+pub fn in_the_way(answer: &str) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    let mut is_list = false;
+    for line in answer.lines() {
+        if let Some(file) = line.strip_prefix('\t').filter(|_| is_list) {
+            files.push(file.to_string());
+        } else {
+            is_list = line.contains("would be overwritten by");
+        }
+    }
+    files
+}
+
+/// What Git said, without the words for programs.
+pub fn plain_answer(answer: &str) -> String {
+    let own = |line: &str| {
+        let line = ["error: ", "fatal: "].iter().find_map(|start| line.strip_prefix(start)).unwrap_or(line);
+        line.trim_end().to_string()
+    };
+    let is_wanted = |line: &&str| !line.starts_with("hint: ") && line.trim() != "Aborting";
+    let text = answer.lines().filter(is_wanted).map(own).collect::<Vec<_>>().join("\n");
+    let text = text.trim();
+    match text.char_indices().nth(1200) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}

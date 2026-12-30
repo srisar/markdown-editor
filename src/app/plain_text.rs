@@ -105,7 +105,7 @@ impl App {
         let Some(area) = self.status_place(cmd::MODE_MENU) else { return };
         let fonts = Vec::new();
         let title = "languages".into();
-        let list = List { title, names, fonts, sample: "", words, can_type: false, can_search: true };
+        let list = List { title, names, fonts, sample: "", words, typed: None, can_search: true };
         self.set_status_hot(Some(cmd::MODE_MENU));
         let picked = picker::pick(self.hwnd, area, &self.menu_look(), &list, chosen);
         self.set_status_hot(None);
@@ -361,6 +361,7 @@ impl App {
             }
             cmd::TRUST_GIT => self.trust_git(),
             cmd::SHOW_CHANGES => self.show_changes(),
+            cmd::BRANCHES => self.ask_for_branches(),
             cmd::GO_TO if !self.is_blank() => self.ask_where(),
             cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
             cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),
@@ -470,8 +471,8 @@ impl App {
         if self.opener().is_some_and(|opener| is_here(&opener)) {
             return Some(cmd::SEARCH_FILES);
         }
-        if self.branch().is_some_and(|(_, area)| is_here(&area)) {
-            return Some(if self.may_trust_git() { cmd::TRUST_GIT } else { cmd::SHOW_CHANGES });
+        if let Some((_, command, _)) = self.branch_parts().into_iter().find(|(_, _, area)| is_here(area)) {
+            return Some(command);
         }
         let (index, _) = self.status_places().into_iter().find(|(_, area)| is_here(area))?;
         let command = self.status.borrow()[index].command;

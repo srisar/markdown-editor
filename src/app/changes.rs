@@ -391,6 +391,10 @@ impl App {
 
     // ---- The branch in the status bar
 
+    pub(super) fn branch_name(&self) -> Option<String> {
+        self.changes.repositories.borrow().first().map(|repository| repository.branch.clone())
+    }
+
     /// Whether there is a repository, also one that nobody said yes to yet.
     pub(super) fn has_repository(&self) -> bool {
         !self.changes.repositories.borrow().is_empty() || self.may_trust_git()
@@ -401,57 +405,68 @@ impl App {
         self.settings.borrow().git && self.changes.asks_for.borrow().is_some()
     }
 
-    /// The branch, and how many files changed. In a narrow window, only as much as there is room for.
-    pub(super) fn branch(&self) -> Option<(String, RECT)> {
+    /// The parts for Git in the status bar: what each says and does, and where it is. In a narrow window, there is only
+    /// as much as there is room for.
+    pub(super) fn branch_parts(&self) -> Vec<(String, u16, RECT)> {
         let look = self.menu_look();
-        let repositories = self.changes.repositories.borrow();
-        let left = self.opener().map_or(0, |opener| opener.right);
+        let start = self.opener().map_or(0, |opener| opener.right);
         let end = self.status_places().last().map_or(self.client().right, |(_, part)| part.left);
         let texts = if self.may_trust_git() {
-            vec!["Show Git changes…".to_string(), "Git…".to_string()]
+            vec![("Show Git changes…".to_string(), cmd::TRUST_GIT)]
         } else {
-            let repository = repositories.first()?;
-            let count = repository.listed.len();
-            let short: String = match repository.branch.char_indices().nth(40) {
+            let repositories = self.changes.repositories.borrow();
+            let Some(repository) = repositories.first() else { return Vec::new() };
+            let name = match repository.branch.char_indices().nth(40) {
                 Some((end, _)) => format!("{}…", &repository.branch[..end]),
                 None => repository.branch.clone(),
             };
+            let count = repository.listed.len();
             let plural = if count == 1 { "" } else { "s" };
-            let long = format!("{short}   {count} file{plural} changed");
-            if count > 0 { vec![long, short] } else { vec![short] }
+            let files = (count > 0).then(|| (format!("{count} file{plural} changed"), cmd::SHOW_CHANGES));
+            [(name, cmd::BRANCHES)].into_iter().chain(files).collect()
         };
-        let top = self.client().bottom - look.scale(STATUS) + look.scale(1).max(1);
-        texts.into_iter().find_map(|text| {
-            let width = look.text_width(&text).min(look.scale(BRANCH_MOST)) + look.scale(2 * BRANCH_PAD + BRANCH_ICON);
-            let area = RECT { left, top, right: left + width, bottom: self.client().bottom };
-            (area.right <= end).then_some((text, area))
-        })
+        let bottom = self.client().bottom;
+        let top = bottom - look.scale(STATUS) + look.scale(1).max(1);
+        let mut left = start;
+        let place = |(text, command): (String, u16)| {
+            let icon = if command == cmd::SHOW_CHANGES { 0 } else { look.scale(BRANCH_ICON) };
+            let width = look.text_width(&text).min(look.scale(BRANCH_MOST)) + 2 * look.scale(BRANCH_PAD) + icon;
+            let area = RECT { left, top, right: left + width, bottom };
+            left = area.right;
+            (text, command, area)
+        };
+        texts.into_iter().map(place).take_while(|(_, _, area)| area.right <= end).collect()
     }
 
     pub(super) fn draw_branch(&self, dc: HDC) {
-        let Some((text, area)) = self.branch() else { return };
         let (look, theme) = (self.menu_look(), self.theme.get());
-        let left = area.left + look.scale(BRANCH_PAD);
-        let icon = RECT { left, right: left + look.scale(BRANCH_ICON), ..area };
         let line = DT_SINGLELINE | DT_VCENTER;
-        unsafe {
-            let is_hot = matches!(self.status_hot.get(), Some(cmd::TRUST_GIT | cmd::SHOW_CHANGES));
-            let is_open = self.is_page_shown(Page::Changes) && self.panel_height() > 0;
-            let colour = if is_hot || is_open { theme.text } else { theme.muted };
-            let fill = |area: RECT, colour: u32| {
-                let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
-                FillRect(dc, &area, brush);
-                let _ = DeleteObject(brush.into());
-            };
-            if is_hot || is_open {
-                fill(area, theme.hover);
+        for (text, command, area) in self.branch_parts() {
+            let is_open =
+                command == cmd::SHOW_CHANGES && self.is_page_shown(Page::Changes) && self.panel_height() > 0;
+            let is_lit = is_open || self.status_hot.get() == Some(command);
+            let colour = if is_lit { theme.text } else { theme.muted };
+            unsafe {
+                let fill = |area: RECT, colour: u32| {
+                    let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
+                    FillRect(dc, &area, brush);
+                    let _ = DeleteObject(brush.into());
+                };
+                if is_lit {
+                    fill(area, theme.hover);
+                }
+                if is_open {
+                    fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
+                }
+                let mut left = area.left + look.scale(BRANCH_PAD);
+                if command != cmd::SHOW_CHANGES {
+                    let icon = RECT { left, right: left + look.scale(BRANCH_ICON), ..area };
+                    write(dc, icons::BRANCH, look.small_icons, icon, colour, line);
+                    left = icon.right;
+                }
+                let words = RECT { left, right: area.right - look.scale(BRANCH_PAD), ..area };
+                write(dc, &text, look.text, words, colour, line | DT_END_ELLIPSIS);
             }
-            if is_open {
-                fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
-            }
-            write(dc, icons::BRANCH, look.small_icons, icon, colour, line);
-            let words = RECT { left: icon.right, right: area.right - look.scale(BRANCH_PAD), ..area };
-            write(dc, &text, look.text, words, colour, line | DT_END_ELLIPSIS);
         }
     }
 }

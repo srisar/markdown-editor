@@ -344,7 +344,7 @@ pub fn show(
             fonts: with(default.to_string()),
             sample: "",
             words: Vec::new(),
-            can_type: false,
+            typed: None,
             can_search: true,
         }
     });
@@ -596,7 +596,7 @@ impl SettingsWindow<'_> {
             fonts,
             sample: script.sample,
             words: Vec::new(),
-            can_type: false,
+            typed: None,
             can_search: true,
         };
         let chosen = match self.script_font() {

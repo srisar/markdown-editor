@@ -31,6 +31,8 @@ pub const PREVIOUS_CHANGE: u16 = 321;
 pub const TRUST_GIT: u16 = 322;
 /// The page of the panel with all files that changed.
 pub const SHOW_CHANGES: u16 = 323;
+/// The branches to go to.
+pub const BRANCHES: u16 = 324;
 /// Shows or hides spaces, tabs and line ends.
 pub const SPACES: u16 = 70;
 /// What the document is shown as.

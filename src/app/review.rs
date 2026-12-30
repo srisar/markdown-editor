@@ -1,20 +1,22 @@
 //! The page of the panel with all files that changed since the last commit, and the old and the new text of one of them
 //! beside each other.
+use std::collections::HashSet;
 use std::ops::Range;
 
 use mdcore::changes::{Pair, different_part, side_by_side};
-use mdcore::git::State;
+use mdcore::git::{State, in_the_way, plain_answer};
 use mdcore::minimap::Scroll;
-use windows::Win32::UI::Controls::ODS_SELECTED;
+use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
 
 use super::changes::look_of;
 use super::explorer::{track_leaving, write};
 use super::panel::{Page, hover_colour};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
-use crate::git::{self, Listed};
+use crate::file_work;
+use crate::git::{self, Action, Listed};
 use crate::gloss::{EDGE, ROUND};
-use crate::picker::name_window;
+use crate::picker::{self, List, Picked, keep_steady, name_window, paint_cue};
 use crate::scroll_bar::Marks;
 
 /// Sizes at 96 dots per inch: a row of the list, how wide that is, and the row above the texts.
@@ -26,6 +28,25 @@ const HEAD: i32 = 24;
 const GAP: i32 = 8;
 /// How many rows are above a change that was gone to.
 const ABOVE: usize = 2;
+/// The box to tick in front of a file, and the room for it.
+const TICK: i32 = 15;
+const TICK_ROOM: i32 = 34;
+/// Below the list: around the box for the message, how high that is, and the button. A low panel has a lower box.
+const AROUND: i32 = 8;
+const MESSAGE: i32 = 54;
+const LOW_MESSAGE: i32 = 27;
+const BUTTON: i32 = 28;
+/// Below this height of the panel it is low.
+const LOW: i32 = 240;
+
+const CUE: &str = "What you changed";
+
+/// What can be chosen for a file with a right click.
+const OPEN: u16 = 1;
+const DISCARD: u16 = 2;
+const TICK_ALL: u16 = 3;
+const TICK_NONE: u16 = 4;
+
 /// Nobody reads further to the right than this, in letters.
 const LONGEST: usize = 2000;
 
@@ -71,11 +92,21 @@ pub(super) struct Review {
     /// The window with the texts, and its bars.
     pub hwnd: HWND,
     bars: [ScrollBar; 2],
+    /// The box for what the commit is about.
+    pub edit: HWND,
     files: RefCell<Vec<Listed>>,
+    /// The files that aren't for the next commit, by their paths in small letters. All others are.
+    unticked: RefCell<HashSet<String>>,
+    /// Whether Git is doing something that was asked for.
+    is_busy: Cell<bool>,
+    /// The file that gets its text from the last commit again.
+    restored: RefCell<Option<PathBuf>>,
     root: RefCell<Option<PathBuf>>,
     /// The file that is to be shown.
     wanted: RefCell<Option<PathBuf>>,
     both: RefCell<Option<Both>>,
+    /// Whether the caret goes to the first change of the file when its texts are there.
+    reaches: Cell<bool>,
     /// Why a file has no texts.
     trouble: Cell<&'static str>,
     /// Counts the questions, so that an answer about another file isn't used.
@@ -110,14 +141,27 @@ impl Review {
             )?;
             let list = RowList::new(panel, instance, Some(list_procedure))?;
             let _ = name_window(list.hwnd, "Changed files");
+            let lines = WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
+            let edit = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("EDIT"), None, WS_CHILD | WS_CLIPSIBLINGS | lines, 0, 0, 0, 0, Some(panel), None,
+                Some(instance), None,
+            )?;
+            let _ = SetWindowSubclass(edit, Some(edit_procedure), 1, 0);
+            let _ = name_window(edit, CUE);
+            keep_steady(edit);
             Ok(Review {
                 list,
                 hwnd,
                 bars: [ScrollBar::new(hwnd, hwnd, hwnd, false)?, ScrollBar::new(hwnd, hwnd, hwnd, true)?],
+                edit,
                 files: RefCell::default(),
+                unticked: RefCell::default(),
+                is_busy: Cell::default(),
+                restored: RefCell::default(),
                 root: RefCell::default(),
                 wanted: RefCell::default(),
                 both: RefCell::default(),
+                reaches: Cell::default(),
                 trouble: Cell::default(),
                 number: Cell::default(),
                 first: Cell::default(),
@@ -138,6 +182,7 @@ impl Review {
             bar.set_look(theme, theme.editor);
         }
         unsafe {
+            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1)));
             let font = CreateFontW(
                 -look.scale(13), 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, &HSTRING::from(code_font),
@@ -168,6 +213,22 @@ impl Review {
         self.files.borrow().len()
     }
 
+    fn is_ticked(&self, file: &Listed) -> bool {
+        !self.unticked.borrow().contains(&git::lower(&file.path))
+    }
+
+    /// The files for the next commit.
+    fn ticked(&self) -> Vec<Listed> {
+        self.files.borrow().iter().filter(|file| self.is_ticked(file)).cloned().collect()
+    }
+
+    fn tick(&self, files: &[Listed], is_on: bool) {
+        let mut unticked = self.unticked.borrow_mut();
+        for path in files.iter().map(|file| git::lower(&file.path)) {
+            if is_on { unticked.remove(&path) } else { unticked.insert(path) };
+        }
+    }
+
     fn client(&self) -> RECT {
         let mut client = RECT::default();
         unsafe {
@@ -191,6 +252,21 @@ extern "system" fn list_procedure(
         .filter(|app| app.panel.review.list.hwnd == list)
         .and_then(|app| app.changed_files_message(message, wparam, lparam))
         .unwrap_or_else(|| unsafe { DefSubclassProc(list, message, wparam, lparam) })
+}
+
+extern "system" fn edit_procedure(
+    edit: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    app()
+        .filter(|app| app.panel.review.edit == edit)
+        .and_then(|app| app.message_box_message(message, wparam, lparam))
+        .unwrap_or_else(|| unsafe { DefSubclassProc(edit, message, wparam, lparam) })
+}
+
+/// Where the message and the button are, below the list.
+pub(super) struct CommitPlaces {
+    pub field: RECT,
+    pub button: RECT,
 }
 
 impl App {
@@ -253,7 +329,11 @@ impl App {
             review.both.take();
             return review.redraw_texts();
         };
-        review.wanted.replace(Some(file.path.clone()));
+        if review.wanted.replace(Some(file.path.clone())).as_ref() != Some(&file.path) {
+            // Until its texts are there, nothing is known about it.
+            review.trouble.set("");
+            review.reaches.set(false);
+        }
         // What is typed and not saved yet is what somebody wants to see.
         let small = git::lower(&file.path);
         let unsaved = self.unsaved_texts().into_iter().find(|(path, _)| git::lower(path) == small);
@@ -294,6 +374,10 @@ impl App {
         }
         self.arrange_texts();
         self.panel.redraw_top();
+        if review.reaches.take() {
+            let path = review.wanted.borrow().clone().unwrap_or_default();
+            self.reach_reviewed(&path);
+        }
     }
 
     /// The file that is shown, and which of its changes.
@@ -355,13 +439,24 @@ impl App {
         if review.files.borrow().iter().any(is_deleted) {
             return self.notify("This file was deleted. It is only in the last commit");
         }
-        let line = review.both.borrow().as_ref().and_then(|both| {
+        self.open_file(&path);
+        self.reach_reviewed(&path);
+    }
+
+    /// Puts the caret on the change of the file in use that is in sight in the panel, or as soon as its texts are there.
+    fn reach_reviewed(&self, path: &Path) {
+        let review = &self.panel.review;
+        if self.path.borrow().as_deref() != Some(path) || self.view() == View::Preview {
+            return;
+        }
+        let is_there = review.both.borrow().as_ref().is_some_and(|both| both.path == path);
+        review.reaches.set(!is_there && review.trouble.get().is_empty());
+        let line = review.both.borrow().as_ref().filter(|_| is_there).and_then(|both| {
             let at = review.current.get().map_or(review.first.get(), |current| both.starts[current]);
             let start = both.starts.iter().copied().find(|start| *start >= at).or(both.starts.last().copied())?;
             both.rows[start..].iter().find_map(|row| row.new)
         });
-        self.open_file(&path);
-        if let Some(line) = line.filter(|_| *self.path.borrow() == Some(path) && self.view() != View::Preview) {
+        if let Some(line) = line {
             let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
             let at = self.sci.line_range(line.min(last)).start;
             self.leave_preview();
@@ -379,6 +474,10 @@ impl App {
                 let _ = unsafe { SetFocus(Some(list.hwnd)) };
                 // Windows would take the last row for a click below it.
                 if let Some(row) = list.row_at(x, y) {
+                    if x < self.scale(TICK_ROOM) {
+                        self.switch_tick(row);
+                        return Some(LRESULT(0));
+                    }
                     list.select(Some(row));
                     if message == WM_LBUTTONDBLCLK { self.open_reviewed() } else { self.show_file(Some(row)) }
                 }
@@ -393,6 +492,15 @@ impl App {
             WM_MOUSEWHEEL => list.turn_wheel(wparam),
             WM_KEYDOWN => match VIRTUAL_KEY(wparam.0 as u16) {
                 VK_RETURN => self.open_reviewed(),
+                VK_SPACE => {
+                    if let Some(row) = list.selected() {
+                        self.switch_tick(row);
+                    }
+                }
+                VK_TAB => {
+                    let _ = unsafe { SetFocus(Some(self.panel.review.edit)) };
+                }
+                VK_DELETE => self.discard(list.selected()),
                 VK_ESCAPE => {
                     self.hide_panel();
                     self.focus_document();
@@ -407,13 +515,16 @@ impl App {
                     return Some(done);
                 }
             },
-            WM_CHAR if matches!(wparam.0, 13 | 27) => {}
+            // The list would look for a row that starts with the letter.
+            WM_CHAR => {}
+            WM_CONTEXTMENU => self.show_file_menu(lparam),
             LB_GETTEXT | LB_GETTEXTLEN => {
                 let files = self.panel.review.files.borrow();
                 let text = files.get(wparam.0).map_or(String::new(), |file| {
                     let what = ["changed", "new", "deleted"][look_of(file.state).0];
                     let name = file.path.file_name().unwrap_or_default().to_string_lossy();
-                    format!("{name}, {what}")
+                    let ticked = if self.panel.review.is_ticked(file) { "" } else { ", not for the commit" };
+                    format!("{name}, {what}{ticked}")
                 });
                 return Some(list.give_text(message, wparam, lparam, &text));
             }
@@ -454,7 +565,19 @@ impl App {
         let folder = folder.map_or(String::new(), |folder| folder.to_string_lossy().into_owned());
         let name = file.path.file_name().unwrap_or_default().to_string_lossy();
         let line = DT_VCENTER | DT_SINGLELINE;
-        let (left, right) = (look.scale(12), width - look.scale(12));
+        let (left, right) = (look.scale(TICK_ROOM), width - look.scale(12));
+        let tick = {
+            let (size, left) = (look.scale(TICK), look.scale(12));
+            let top = (height - size) / 2;
+            RECT { left, top, right: left + size, bottom: top + size }
+        };
+        let is_ticked = review.is_ticked(file);
+        let (gloss, round) = (look.gloss(), Round::all(look.scale(3)));
+        if is_ticked {
+            gloss.lay_glass(&mut canvas, tick, round, false, false, look.dpi);
+        } else {
+            canvas.framed(tick, round, look.scale(1).max(1), theme.muted, &[theme.editor]);
+        }
         let end = right - look.scale(16);
         let name_area = RECT { left, right: (left + look.text_width(&name)).min(end), ..whole };
         unsafe {
@@ -463,6 +586,9 @@ impl App {
             let bitmap = CreateCompatibleBitmap(item.hDC, width.max(1), height.max(1));
             let before = SelectObject(dc, bitmap.into());
             canvas.show(dc);
+            if is_ticked {
+                write(dc, icons::CHECK, look.small_icons, tick, gloss.on_glass, DT_CENTER | line);
+            }
             write(dc, &name, look.text, name_area, colour, line | DT_END_ELLIPSIS);
             let beside = RECT { left: name_area.right + look.scale(8), right: end, ..whole };
             // Less than this only has dots in it.
@@ -485,9 +611,12 @@ impl App {
         let (count, height) = (review.count(), (room.bottom - room.top).max(0));
         let is_shown = is_shown && count > 0;
         let width = room.right - room.left;
-        let wide = self.scale(LIST).min(width / 3).max(self.scale(LEAST_LIST));
+        let wide = self.list_width();
+        let places = self.commit_places();
+        let height = (places.field.top - self.scale(AROUND) - room.top).min(height).max(0);
         let is_long = count as i32 * self.scale(ROW) > height;
-        let bar = RECT { left: wide - self.scale(scroll_bar::ROOM), right: wide, ..room };
+        let bottom = room.top + height;
+        let bar = RECT { left: wide - self.scale(scroll_bar::ROOM), right: wide, bottom, ..room };
         let list_width = if is_long { bar.left } else { wide };
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | if is_shown { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
         let top = room.top - self.scale(EDGE);
@@ -496,13 +625,352 @@ impl App {
             let _ = SetWindowPos(review.list.hwnd, None, room.left, room.top, list_width, height, flags);
             let texts = (width - wide).max(0);
             let _ = SetWindowPos(review.hwnd, None, room.left + wide, top, texts, room.bottom - top, flags);
-            if had_focus && !is_shown {
+            let (field, inset) = (places.field, self.scale(6));
+            let (left, top) = (field.left + inset, field.top + self.scale(4));
+            let (width, height) = (field.right - inset - left, field.bottom - self.scale(4) - top);
+            let has_box = GetFocus() == review.edit;
+            let _ = SetWindowPos(review.edit, None, left, top, width.max(0), height, flags);
+            if (had_focus || has_box) && !is_shown {
                 let _ = SetFocus(Some(self.panel.hwnd));
             }
         }
         review.list.bar.place((is_shown && is_long).then_some(bar));
         review.list.scroll_to(review.list.scroll().first);
         self.arrange_texts();
+    }
+
+    /// How wide the column with the list is.
+    fn list_width(&self) -> i32 {
+        let room = self.panel_room();
+        self.scale(LIST).min((room.right - room.left) / 3).max(self.scale(LEAST_LIST))
+    }
+
+    pub(super) fn commit_places(&self) -> CommitPlaces {
+        let (room, around) = (self.panel_room(), self.scale(AROUND));
+        let is_low = room.bottom - room.top < self.scale(LOW);
+        let (left, right) = (around, self.list_width() - around);
+        let bottom = room.bottom - around;
+        let button = RECT { left, top: bottom - self.scale(BUTTON), right, bottom };
+        let bottom = button.top - self.scale(6);
+        let high = self.scale(if is_low { LOW_MESSAGE } else { MESSAGE });
+        CommitPlaces { field: RECT { left, top: bottom - high, right, bottom }, button }
+    }
+
+    // ---- Committing
+
+    fn switch_tick(&self, row: usize) {
+        let review = &self.panel.review;
+        let file = review.files.borrow().get(row).cloned();
+        if let Some(file) = file {
+            review.tick(std::slice::from_ref(&file), !review.is_ticked(&file));
+            review.list.redraw_row(row);
+            self.panel.redraw_top();
+        }
+    }
+
+    /// What the button says, and whether it does something.
+    pub(super) fn commit_button(&self) -> (String, bool) {
+        let review = &self.panel.review;
+        let count = review.ticked().len();
+        let plural = if count == 1 { "" } else { "s" };
+        match count {
+            _ if review.is_busy.get() => ("One moment…".into(), false),
+            0 => ("Commit".into(), false),
+            _ => (format!("Commit {count} file{plural}"), true),
+        }
+    }
+
+    pub(super) fn commit(&self) {
+        let review = &self.panel.review;
+        let (files, message) = (review.ticked(), Dialog::text_of(review.edit).replace("\r\n", "\n"));
+        if review.is_busy.get() {
+            return;
+        }
+        if files.is_empty() {
+            return self.notify("Tick the files for the commit first");
+        }
+        let message = message.trim().to_string();
+        if message.is_empty() {
+            let _ = unsafe { SetFocus(Some(review.edit)) };
+            return self.notify("Write what you changed first");
+        }
+        let is_own = |path: &Path| files.iter().any(|file| git::lower(&file.path) == git::lower(path));
+        if !self.save_for_git(is_own, "Save them first, so that the commit has what you see?") {
+            return;
+        }
+        let Some(root) = review.root.borrow().clone() else { return };
+        let inside = |file: &Listed| Some(file.path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
+        let new = files.iter().filter(|file| file.state == State::New).filter_map(inside).collect();
+        // A file with another name now is also gone from its place before.
+        let from = files.iter().filter_map(|file| file.from.clone());
+        let files = files.iter().filter_map(inside).chain(from).collect();
+        self.act(root.clone(), Action::Commit { files, new, message });
+    }
+
+    /// Asks what to do with text that isn't saved, for the files that `is_meant` says. Returns false if somebody wants
+    /// to stay.
+    fn save_for_git(&self, is_meant: impl Fn(&Path) -> bool, question: &str) -> bool {
+        let count = self.tab_count();
+        let is_meant = |tab: usize| self.path_of(tab).is_some_and(|path| is_meant(&path));
+        let is_unsaved = |tab: &usize| self.is_tab_modified(*tab) && is_meant(*tab);
+        let unsaved: Vec<usize> = (0..count).filter(is_unsaved).collect();
+        if unsaved.is_empty() {
+            return true;
+        }
+        let names = self.tab_names();
+        let list = unsaved.iter().take(10).map(|tab| names[*tab].clone()).collect::<Vec<_>>().join("\n");
+        match self.ask(&format!("These files aren't saved:\n\n{list}\n\n{question}"), MB_YESNOCANCEL | MB_ICONWARNING) {
+            IDYES => {}
+            IDNO => return true,
+            _ => return false,
+        }
+        let front = self.current_tab();
+        let is_done = unsaved.iter().all(|tab| self.go_to_tab(*tab) && self.save());
+        self.go_to_tab(front);
+        is_done
+    }
+
+    fn act(&self, root: PathBuf, action: Action) {
+        let review = &self.panel.review;
+        if review.is_busy.get() {
+            return self.notify("Git is still busy");
+        }
+        if git::act(self.hwnd, WM_GIT_DONE, root, action) {
+            review.is_busy.set(true);
+            self.panel.redraw_top();
+        } else {
+            self.notify("Git can't be started now");
+        }
+    }
+
+    pub(super) fn git_done(&self, git::Done { action, result }: git::Done) {
+        let review = &self.panel.review;
+        review.is_busy.set(false);
+        self.panel.redraw_top();
+        // Also if it didn't work: some of it can be done.
+        self.ask_git_soon();
+        self.check_folder();
+        let what = match &action {
+            Action::Commit { .. } => "commit".to_string(),
+            Action::Switch(name) => format!("switch to {name}"),
+            Action::Create(name) => format!("make the branch {name}"),
+            Action::Restore { .. } => "discard the changes".into(),
+        };
+        if let Err(answer) = result {
+            let files = in_the_way(&answer);
+            let why = if files.is_empty() {
+                plain_answer(&answer)
+            } else {
+                let more = if files.len() > 12 { "\n…" } else { "" };
+                let list = files[..files.len().min(12)].join("\n");
+                format!("These files have changes that would be lost:\n\n{list}{more}\n\nCommit or discard them first.")
+            };
+            self.ask(&format!("Can't {what}.\n\n{why}"), MB_ICONWARNING);
+            return;
+        }
+        match action {
+            Action::Commit { .. } => {
+                unsafe {
+                    let _ = SetWindowTextW(review.edit, w!(""));
+                }
+                self.notify("Committed");
+            }
+            Action::Switch(name) | Action::Create(name) => {
+                self.check_file();
+                self.notify(&format!("Now on {name}"));
+            }
+            Action::Restore { .. } => {
+                self.show_restored();
+                self.notify("Done. If there was a file before, it is in the Recycle Bin");
+            }
+        }
+    }
+
+    fn message_box_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let review = &self.panel.review;
+        match message {
+            WM_KEYDOWN => {
+                let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+                // Both together are AltGr, which is for letters on some keyboards.
+                let has_control = down(VK_CONTROL) && !down(VK_MENU);
+                match VIRTUAL_KEY(wparam.0 as u16) {
+                    VK_RETURN if has_control => self.commit(),
+                    VK_ESCAPE | VK_TAB => {
+                        let _ = unsafe { SetFocus(Some(review.list.hwnd)) };
+                    }
+                    VK_A if has_control => unsafe {
+                        SendMessageW(review.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    },
+                    VK_BACK if has_control => self.find.delete_word(review.edit),
+                    _ => return None,
+                }
+            }
+            // The letters that come with these keys.
+            WM_CHAR if matches!(wparam.0, 1 | 9 | 10 | 27 | 127) => {}
+            WM_CONTEXTMENU => {
+                let _ = menu::show_for_text_box(review.edit, self.hwnd, &self.menu_look(), lparam);
+            }
+            WM_PAINT => {
+                let done = unsafe { DefSubclassProc(review.edit, message, wparam, lparam) };
+                paint_cue(review.edit, CUE, &self.menu_look());
+                return Some(done);
+            }
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                let done = unsafe { DefSubclassProc(review.edit, message, wparam, lparam) };
+                // The frame shows where the keyboard is.
+                self.panel.redraw_top();
+                return Some(done);
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+
+    // ---- For one file
+
+    fn show_file_menu(&self, lparam: LPARAM) {
+        let (review, clicked) = (&self.panel.review, menu::clicked(lparam));
+        let mut at = clicked.unwrap_or_default();
+        unsafe {
+            if clicked.is_some() {
+                let _ = ScreenToClient(review.list.hwnd, &mut at);
+                let Some(row) = review.list.row_at(at.x, at.y) else { return };
+                let _ = SetFocus(Some(review.list.hwnd));
+                review.list.select(Some(row));
+                self.show_file(Some(row));
+            } else {
+                at = POINT { x: self.scale(TICK_ROOM), y: self.scale(ROW) };
+            }
+            let _ = ClientToScreen(review.list.hwnd, &mut at);
+        }
+        let Some(row) = review.list.selected() else { return };
+        let Ok(mut menu) = Menu::new() else { return };
+        let is_there = review.files.borrow().get(row).is_some_and(|file| file.state != State::Deleted);
+        menu.item(OPEN, "Open\tEnter", is_there, false);
+        menu.item(DISCARD, "Discard changes…\tDel", !review.is_busy.get(), false);
+        menu.separator();
+        menu.item(TICK_ALL, "Tick all", true, false);
+        menu.item(TICK_NONE, "Tick none", true, false);
+        let files = review.files.borrow().clone();
+        match menu.show(self.hwnd, at.x, at.y, &self.menu_look()) {
+            Some(OPEN) => self.open_reviewed(),
+            Some(DISCARD) => self.discard(Some(row)),
+            Some(which @ (TICK_ALL | TICK_NONE)) => {
+                review.tick(&files, which == TICK_ALL);
+                self.panel.redraw();
+            }
+            _ => {}
+        }
+    }
+
+    /// Brings a file back as it was in the last commit. The one that is there now goes to the Recycle Bin.
+    fn discard(&self, row: Option<usize>) {
+        let review = &self.panel.review;
+        let file = row.and_then(|row| review.files.borrow().get(row).cloned());
+        let (Some(file), Some(root)) = (file, review.root.borrow().clone()) else { return };
+        let Ok(own) = file.path.strip_prefix(&root) else { return };
+        let (own, name) = (own.to_string_lossy().replace('\\', "/"), file.path.file_name().unwrap_or_default());
+        let name = name.to_string_lossy();
+        let question = match file.state {
+            State::New => format!("{name} is new, and no commit has it. Move it to the Recycle Bin?"),
+            State::Deleted => format!("Bring back {name} from the last commit?"),
+            State::Changed => format!(
+                "Discard all changes to {name} since the last commit?\n\nThe file as it is now goes to the Recycle Bin."
+            ),
+        };
+        if self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
+            return;
+        }
+        // What isn't saved yet belongs to the file that goes to the Recycle Bin.
+        if let Some(tab) = self.tab_of(&file.path).filter(|tab| self.is_tab_modified(*tab)) {
+            let front = self.current_tab();
+            let is_saved = self.go_to_tab(tab) && self.save();
+            self.go_to_tab(front);
+            if !is_saved {
+                return;
+            }
+        }
+        let in_tabs = self.files_in_tabs(&file.path);
+        if file.path.symlink_metadata().is_ok() {
+            match file_work::recycle(self.hwnd, &file.path) {
+                Ok(true) if file.state == State::New => self.close_deleted(&in_tabs),
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => return self.notify(&format!("Can't discard {name}: {}", error.message())),
+            }
+        }
+        let (files, new) = match (file.state, file.from) {
+            (State::New, _) => (Vec::new(), vec![own]),
+            // It gets the name from before again.
+            (_, Some(from)) => (vec![from], vec![own]),
+            _ => (vec![own], Vec::new()),
+        };
+        review.restored.replace(Some(file.path));
+        self.act(root, Action::Restore { files, new });
+    }
+
+    /// The file in use has its text from the last commit again. That was asked for, so there is no question.
+    fn show_restored(&self) {
+        let path = self.panel.review.restored.take();
+        let is_own = path.is_some() && *self.path.borrow() == path;
+        if let Some(path) = path.filter(|path| is_own && path.exists())
+            && let Some((content, encoding)) = self.read(&path)
+        {
+            self.show_again(&path, &content, encoding);
+        }
+    }
+
+    // ---- Branches
+
+    pub(super) fn ask_for_branches(&self) {
+        let root = self.panel.review.root.borrow().clone();
+        match root {
+            Some(root) => git::branches(self.hwnd, WM_BRANCHES, root),
+            None => self.show_changes(),
+        }
+    }
+
+    /// Shows the branches, above the status bar.
+    pub(super) fn choose_branch(&self, names: Vec<String>) {
+        if self.is_asking() {
+            return;
+        }
+        let parts = self.branch_parts();
+        let own = parts.into_iter().find(|(_, command, _)| *command == cmd::BRANCHES);
+        let mut area = own.map_or(RECT { top: self.client().bottom, ..self.client() }, |(_, _, area)| area);
+        unsafe {
+            MapWindowPoints(Some(self.hwnd), None, std::slice::from_raw_parts_mut((&raw mut area).cast(), 2));
+        }
+        let current = self.branch_name();
+        let chosen = names.iter().position(|name| Some(name) == current.as_ref());
+        let list = List {
+            title: "branches".into(),
+            fonts: Vec::new(),
+            sample: "",
+            words: Vec::new(),
+            typed: Some(("Search, or type a new branch", "New branch")),
+            can_search: true,
+            names,
+        };
+        self.set_status_hot(Some(cmd::BRANCHES));
+        let picked = picker::pick(self.hwnd, area, &self.menu_look(), &list, chosen);
+        self.set_status_hot(None);
+        self.focus_document();
+        let action = match picked {
+            Ok(Some(Picked::Item(index))) if Some(index) == chosen => return,
+            Ok(Some(Picked::Item(index))) => Action::Switch(list.names[index].clone()),
+            // Branches can't have spaces in their names.
+            Ok(Some(Picked::Typed(name))) => Action::Create(name.split_whitespace().collect::<Vec<_>>().join("-")),
+            Ok(None) => return,
+            Err(error) => return self.notify(&format!("Can't show the branches: {error}")),
+        };
+        let Some(root) = self.panel.review.root.borrow().clone() else { return };
+        let is_new = matches!(action, Action::Create(_));
+        // A new branch starts with what is there, so no file changes.
+        let is_inside = |path: &Path| !is_new && path.starts_with(&root);
+        if self.save_for_git(is_inside, "Save them before switching to the other branch?") {
+            self.act(root, action);
+        }
     }
 
     /// Where the texts are in their window, with room for the bars.

@@ -55,6 +55,7 @@ enum Part {
     Previous,
     Next,
     Open,
+    Commit,
     Case,
     Word,
     More,
@@ -136,7 +137,8 @@ impl Panel {
 
     /// Whether the keyboard works in the panel when it is in this window.
     pub fn is_part(&self, window: HWND) -> bool {
-        [self.search.edit, self.search.list.hwnd, self.review.list.hwnd, self.hwnd].contains(&window)
+        let review = [self.review.list.hwnd, self.review.edit, self.hwnd];
+        [self.search.edit, self.search.list.hwnd].contains(&window) || review.contains(&window)
     }
 
     pub fn has_focus(&self) -> bool {
@@ -461,6 +463,7 @@ impl App {
             Page::Changes if self.panel.review.count() > 0 => {
                 let own = self.review_places();
                 parts.extend([(Part::Previous, own.previous), (Part::Next, own.next), (Part::Open, own.open)]);
+                parts.push((Part::Commit, self.commit_places().button));
             }
             Page::Changes => {}
         }
@@ -478,6 +481,7 @@ impl App {
             Some(Part::Case) => panel.tip.show(0, places.case, "Match case (Alt+C)"),
             Some(Part::Word) => panel.tip.show(1, places.word, "Whole word (Alt+W)"),
             Some(Part::Close) => panel.tip.show(2, places.close, "Close (Esc)"),
+            Some(Part::Commit) => panel.tip.show(6, self.commit_places().button, "Commit the ticked files (Ctrl+Enter)"),
             Some(Part::More) => panel.tip.show(3, places.more, "More"),
             Some(Part::Previous) => panel.tip.show(4, self.review_places().previous, "Previous change (Shift+Alt+F5)"),
             Some(Part::Next) => panel.tip.show(5, self.review_places().next, "Next change (Alt+F5)"),
@@ -613,6 +617,7 @@ impl App {
                     Some(Part::Previous) => self.step_in_review(false),
                     Some(Part::Next) => self.step_in_review(true),
                     Some(Part::Open) => self.open_reviewed(),
+                    Some(Part::Commit) => self.commit(),
                     // Beside the parts, such as in the frame around the box.
                     None if panel.page.get() == Page::Search => panel.search.focus(false),
                     None => {}
@@ -666,6 +671,21 @@ impl App {
             }
         }
         let has_focus = unsafe { GetFocus() } == panel.search.edit;
+        let (commit, (button, can_commit)) = (self.commit_places(), self.commit_button());
+        if has_files {
+            let writes = unsafe { GetFocus() } == panel.review.edit;
+            look.draw_box(&mut canvas, commit.field, writes.then_some(gloss.accent));
+            let round = Round::all(look.scale(ROUND));
+            if can_commit {
+                let is_pressed = panel.pressed.get() == Some(Part::Commit);
+                gloss.lay_glass(&mut canvas, commit.button, round, is_pressed, false, look.dpi);
+                if panel.hot.get() == Some(Part::Commit) {
+                    gloss.light_up(&mut canvas, commit.button, round, look.dpi);
+                }
+            } else {
+                canvas.framed(commit.button, round, pixel, theme.border, &[theme.bar]);
+            }
+        }
         if is_search {
             look.draw_box(&mut canvas, places.field, has_focus.then_some(gloss.accent));
         }
@@ -699,6 +719,8 @@ impl App {
                 write(dc, icons::UP, look.small_icons, own.previous, theme.muted, DT_CENTER | line);
                 write(dc, icons::DOWN, look.small_icons, own.next, theme.muted, DT_CENTER | line);
                 write(dc, OPEN_FILE, look.text, own.open, theme.text, DT_CENTER | line);
+                let colour = if can_commit { gloss.on_glass } else { theme.muted };
+                write(dc, &button, look.text, commit.button, colour, DT_CENTER | line);
                 if let Some((name, number)) = self.reviewed_name() {
                     let wide = look.text_width(&name).min(own.file.right - own.file.left);
                     write(dc, &name, look.text, own.file, theme.text, line | DT_PATH_ELLIPSIS);

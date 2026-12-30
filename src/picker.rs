@@ -58,8 +58,8 @@ pub struct List {
     pub sample: &'static str,
     /// What to look for in the search instead of the names, if there is something else.
     pub words: Vec<String>,
-    /// Whether something else can be typed.
-    pub can_type: bool,
+    /// Whether something else can be typed: what the search box says then, and the word before what was typed.
+    pub typed: Option<(&'static str, &'static str)>,
     /// Whether there is a search box. Without one, the list is as wide as its field.
     pub can_search: bool,
 }
@@ -333,7 +333,8 @@ impl Picker<'_> {
     }
 
     fn cue(&self) -> String {
-        if self.names.can_type { "Search, or type another name".into() } else { format!("Search {}", self.names.title) }
+        let Some((cue, _)) = self.names.typed else { return format!("Search {}", self.names.title) };
+        cue.into()
     }
 
     /// Tells screen readers what the search box is for.
@@ -352,7 +353,10 @@ impl Picker<'_> {
 
     /// What a row says.
     fn name(&self, row: usize) -> String {
-        if row == TYPED { format!("Use “{}”", self.typed()) } else { self.names.names[row].clone() }
+        if row != TYPED {
+            return self.names.names[row].clone();
+        }
+        format!("{} “{}”", self.names.typed.map_or("", |(_, word)| word), self.typed())
     }
 
     /// Lists what matches the search.
@@ -361,7 +365,7 @@ impl Picker<'_> {
         let words = if self.names.words.is_empty() { &self.names.names } else { &self.names.words };
         let mut shown = search(words, &query);
         let is_name = |index: &usize| words[*index].split(' ').any(|word| word.eq_ignore_ascii_case(&query));
-        if self.names.can_type && !query.is_empty() && !shown.iter().any(is_name) {
+        if self.names.typed.is_some() && !query.is_empty() && !shown.iter().any(is_name) {
             shown.push(TYPED);
         }
         // Start at the current choice; while searching, at the best match.
