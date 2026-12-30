@@ -291,10 +291,6 @@ fn run(root: &Path, options: &[String], arguments: &[&str]) -> io::Result<Output
 /// Git for a question that must not change or start anything.
 fn asking(root: &Path, options: &[String], arguments: &[&str]) -> Command {
     let mut command = plain(root);
-    // Only the repository in this folder, which was checked, and none around it.
-    if let Some(around) = root.parent() {
-        command.env("GIT_CEILING_DIRECTORIES", around);
-    }
     let always = ["core.fsmonitor=false", "core.hooksPath=NUL", "safe.bareRepository=explicit", "core.quotePath=false"];
     for option in always.into_iter().chain(options.iter().map(String::as_str)) {
         command.args(["-c", option]);
@@ -311,6 +307,10 @@ fn asking(root: &Path, options: &[String], arguments: &[&str]) -> Command {
 fn plain(root: &Path) -> Command {
     let mut command = Command::new(program());
     command.arg("-C").arg(root).env("GIT_TERMINAL_PROMPT", "0").creation_flags(CREATE_NO_WINDOW.0);
+    // Only the repository in this folder, which was checked, and none around it.
+    if let Some(around) = root.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", around);
+    }
     // Set if a program of Git started this one, and about another repository then.
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"] {
         command.env_remove(name);
@@ -346,6 +346,8 @@ pub fn act(window: HWND, message: u32, root: PathBuf, action: Action) -> bool {
 }
 
 fn work(root: &Path, action: &Action) -> Result<(), String> {
+    // It can be another repository by now than the one that is shown.
+    check(root).map_err(|error| error.to_string())?;
     let of_files = ["--pathspec-from-file=-", "--pathspec-file-nul"];
     let with = |first: &[&str], files: &[String]| {
         if files.is_empty() { Ok(()) } else { command(root, &[first, &of_files].concat(), files) }
@@ -365,7 +367,8 @@ fn work(root: &Path, action: &Action) -> Result<(), String> {
     }
 }
 
-/// Runs Git as it is set up, with the hooks and filters of the repository. Only for what somebody asked for.
+/// Runs Git as it is set up, with the hooks and filters of the repository, which a commit may need. Only for what
+/// somebody asked for, in a folder that they said yes to, after being told that Git can start programs there.
 fn command(root: &Path, arguments: &[&str], files: &[String]) -> Result<(), String> {
     let mut command = plain(root);
     // The answers are read, so they have to be in English. No file is meant to be a pattern.
@@ -640,6 +643,7 @@ mod tests {
         for (key, value) in [("core.excludesFile", "//example.invalid/x"), ("include.path", "other")] {
             set(key, value);
             assert!(check(&root).is_err() && read(&root).is_err(), "{key}");
+            assert!(work(&root, &Action::Create("x".into())).unwrap_err().contains("isn't safe"), "{key}");
             // Without asking Git in this folder, which would open what it names.
             let file = root.join(".git/config");
             let text = std::fs::read_to_string(&file).unwrap();
