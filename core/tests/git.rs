@@ -1,4 +1,4 @@
-use mdcore::git::{State, Status, filters, is_elsewhere, leads_elsewhere};
+use mdcore::git::{State, Status, filters, is_elsewhere, is_safe};
 
 #[test]
 fn the_answer_of_git_is_read() {
@@ -49,10 +49,22 @@ fn what_is_on_another_computer() {
     }
     // A repository on a server can use the rest of that.
     assert!(!is_elsewhere("//Server/x", r"\\server\work") && is_elsewhere("//other/x", r"\\server\work"));
+}
 
-    let leads = |settings: &str| leads_elsewhere(settings.as_bytes(), here);
-    assert!(!leads("core.bare\nfalse\0remote.origin.url\n//server/x\0core.autocrlf\0"));
-    for settings in ["core.excludesfile\n//server/x\0", "a.b\nc\0include.path\nx\0", "includeif.gitdir:x.path\nx\0"] {
-        assert!(leads(settings), "{settings}");
+#[test]
+fn only_known_settings_of_a_repository_are_safe() {
+    let usual = "core.repositoryformatversion\n0\0core.bare\nfalse\0core.ignorecase\ntrue\0core.autocrlf\0\
+        core.hookspath\n.husky\0core.worktree\n../../../lib\0extensions.worktreeconfig\ntrue\0\
+        remote.origin.url\n//server/x\0user.name\nA\0filter.lfs.clean\ngit-lfs clean\0branch.a.b.merge\nx\0";
+    assert!(is_safe(usual.as_bytes()) && is_safe(b""));
+    for setting in [
+        "core.excludesfile\nx", "core.attributesfile\n%(prefix)//server/x", "core.excludesfile\n:(optional)//server/x",
+        "core.worktree\n//server/x", "core.worktree\nC:/x", "core.worktree\n~a/x", "core.worktree",
+        "core.virtualfilesystem\nx", "core.alternaterefscommand\nx", "core.new\n1", "core",
+        "include.path\nx", "includeif.gitdir:x.path\nx", "filter.a=b.clean\nx",
+        "extensions.refstorage\nreftable://server/x", "extensions.new\n1",
+    ] {
+        assert!(!is_safe(format!("core.bare\nfalse\0{setting}\0").as_bytes()), "{setting}");
     }
+    assert!(!is_safe(b"user.name\n\xff\0"));
 }

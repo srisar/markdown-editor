@@ -87,13 +87,43 @@ pub fn is_elsewhere(path: &str, own: &str) -> bool {
     computer(path).is_some_and(|there| Some(there) != computer(own))
 }
 
-/// Whether the settings of a repository make Git open something on another computer, or can do that through other
-/// files, from `git config --file … --no-includes -z --list`. Addresses that are only for fetching don't matter.
-pub fn leads_elsewhere(answer: &[u8], own: &str) -> bool {
-    let text = String::from_utf8_lossy(answer);
-    text.split('\0').any(|setting| {
+/// Settings of a repository in `core` that can't make Git open or start anything while it is only asked. Some of them are
+/// about programs, but either only for other tasks or switched off with each question.
+const CORE: &[&str] = &[
+    "abbrev", "askpass", "autocrlf", "bare", "bigfilethreshold", "checkstat", "commentchar", "commentstring",
+    "compression", "editor", "eol", "filemode", "fscache", "fsmonitor", "hidedotfiles", "hookspath", "ignorecase",
+    "logallrefupdates", "longpaths", "pager", "precomposeunicode", "protecthfs", "protectntfs", "quotepath",
+    "repositoryformatversion", "safecrlf", "sharedrepository", "sparsecheckout", "sparsecheckoutcone", "splitindex",
+    "sshcommand", "symlinks", "trustctime", "untrackedcache", "whitespace",
+];
+
+/// Whether Git can be asked about a repository with these settings, from `git config --file … --no-includes -z --list`.
+/// What isn't known here counts as unsafe: it could make Git run a program, or open a file on another computer.
+pub fn is_safe(settings: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(settings) else { return false };
+    text.split_terminator('\0').all(|setting| {
         let (key, value) = setting.split_once('\n').unwrap_or((setting, ""));
-        let only_fetches = ["remote.", "url.", "submodule.", "branch."].iter().any(|start| key.starts_with(start));
-        key.starts_with("include.") || key.starts_with("includeif.") || !only_fetches && is_elsewhere(value, own)
+        let (section, name) = key.split_once('.').unwrap_or((key, ""));
+        match section {
+            "core" if name == "worktree" => is_plain(value),
+            "core" => CORE.contains(&name),
+            "extensions" => match name {
+                "noop" | "partialclone" | "preciousobjects" | "relativeworktrees" | "worktreeconfig" => true,
+                "objectformat" | "compatobjectformat" => matches!(value, "sha1" | "sha256"),
+                "refstorage" => matches!(value, "files" | "reftable"),
+                _ => false,
+            },
+            // Other files can have anything in them.
+            "include" | "includeif" => false,
+            // Git has other uses for the first `=` of a name, so that filter couldn't be switched off.
+            "filter" => !name.contains('='),
+            // The rest is for other tasks.
+            _ => true,
+        }
     })
+}
+
+/// Whether a path just goes from one folder to another one near it, as that of a submodule does.
+fn is_plain(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with(['/', '\\', '~', '%', ':', '"']) && !path.contains(':')
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
 
-use mdcore::git::{State, Status, filters, is_elsewhere, leads_elsewhere};
+use mdcore::git::{State, Status, filters, is_elsewhere, is_safe};
 use mdcore::text;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -70,37 +70,56 @@ fn root_of(folder: &Path) -> Option<PathBuf> {
     folder.ancestors().find(|folder| folder.join(".git").exists()).map(Path::to_path_buf)
 }
 
-/// Fails for a repository that would make Git open something on another computer, which Windows would tell the name and a
-/// proof of the password of whoever is signed in. Files that include others can hide that, and are rare here.
+/// Fails for a repository that could make Git do more than answer: run a program, or open something on another computer,
+/// which gets the name and a proof of the password of whoever is signed in. When in doubt, it fails too.
 fn check(root: &Path) -> io::Result<()> {
-    let own = root.to_string_lossy();
+    let unsafe_ = |what: &str| Err(io::Error::other(format!("the repository isn't safe to use: {what}")));
     // Follows a file that has the path of the real folder.
-    let follow = |from: &Path, path: &str| {
+    let own = root.to_string_lossy();
+    let follow = |from: &Path, path: &str| -> io::Result<PathBuf> {
         let path = path.trim();
-        if is_elsewhere(path, &own) {
-            return Err(io::Error::other("the repository is on another computer"));
+        if path.is_empty() || is_elsewhere(path, &own) {
+            unsafe_("its place")?;
         }
         Ok(from.join(path))
     };
+    let read = |file: PathBuf| -> io::Result<Option<String>> {
+        match std::fs::read_to_string(file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            text => text.map(Some),
+        }
+    };
     let mut folder = root.join(".git");
     if folder.is_file() {
-        let link = std::fs::read_to_string(&folder)?;
-        folder = follow(root, link.trim().strip_prefix("gitdir:").unwrap_or_default())?;
+        let link = read(folder)?.unwrap_or_default();
+        folder = follow(root, link.strip_prefix("gitdir: ").unwrap_or_default())?;
     }
-    let common = match std::fs::read_to_string(folder.join("commondir")) {
-        Ok(path) => follow(&folder, &path)?,
-        Err(_) => folder.clone(),
+    let common = match read(folder.join("commondir"))? {
+        Some(path) => follow(&folder, &path)?,
+        None => folder.clone(),
     };
-    for path in std::fs::read_to_string(common.join("objects/info/alternates")).unwrap_or_default().lines() {
-        follow(&common, path)?;
+    // Otherwise Git would look for another repository, which nobody checked.
+    let is_repository = |folder: &Path, common: &Path| {
+        folder.join("HEAD").is_file() && common.join("objects").is_dir() && common.join("refs").is_dir()
+    };
+    if !is_repository(&folder, &common) || is_repository(root, root) {
+        return unsafe_("its form");
+    }
+    // They lead to the objects of other repositories, and those can have such files as well.
+    let alternates = common.join("objects/info/alternates").symlink_metadata();
+    if !alternates.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        return unsafe_("its objects are elsewhere");
     }
     // From a folder without a repository, as this one isn't checked yet.
     let outside = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()));
-    for file in [common.join("config"), folder.join("config.worktree")].iter().filter(|file| file.is_file()) {
+    for file in [common.join("config"), folder.join("config.worktree")] {
+        if read(file.clone())?.is_none() {
+            continue;
+        }
         let list = ["config", "--file", &file.to_string_lossy(), "--no-includes", "-z", "--list"];
         let settings = run(&outside, &[], &list)?;
-        if !settings.status.success() || leads_elsewhere(&settings.stdout, &own) {
-            return Err(io::Error::other("the settings of the repository aren't safe to use"));
+        if !settings.status.success() || !is_safe(&settings.stdout) {
+            return unsafe_("its settings");
         }
     }
     Ok(())
@@ -117,9 +136,6 @@ fn read(root: &Path) -> io::Result<Repository> {
         return Err(io::Error::other("the filters of the repository can't be read"));
     }
     for name in filters(&listed.stdout) {
-        if name.contains(['=', char::REPLACEMENT_CHARACTER]) {
-            return Err(io::Error::other("the repository has a filter that can't be switched off"));
-        }
         off.extend([format!("filter.{name}.clean="), format!("filter.{name}.process=")]);
         off.push(format!("filter.{name}.required=false"));
     }
@@ -165,6 +181,10 @@ fn text_before(root: &Path, file: &Path) -> Option<Arc<str>> {
 fn run(root: &Path, options: &[String], arguments: &[&str]) -> io::Result<Output> {
     let mut command = Command::new(program());
     command.arg("-C").arg(root);
+    // Only the repository in this folder, which was checked, and none around it.
+    if let Some(around) = root.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", around);
+    }
     let always = ["core.fsmonitor=false", "core.hooksPath=NUL", "safe.bareRepository=explicit", "core.quotePath=false"];
     for option in always.into_iter().chain(options.iter().map(String::as_str)) {
         command.args(["-c", option]);
@@ -175,8 +195,8 @@ fn run(root: &Path, options: &[String], arguments: &[&str]) -> io::Result<Output
     }
     // It must not be in the way of a commit that somebody makes at the same time.
     command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
-    // What is missing here would be fetched with a program that the repository names. Older versions of Git only know the
-    // second one, which allows no way to fetch.
+    // What is missing here would be fetched with a program that the repository names. Older versions of Git only know
+    // the second one, which allows no way to fetch.
     command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
     command.args(arguments).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output()
 }
@@ -301,7 +321,7 @@ mod tests {
         let set = |key: &str, value: &str| {
             assert!(run(&root, &[], &["config", key, value]).unwrap().status.success());
         };
-        set("remote.origin.url", "//example.invalid/x");
+        set("remote.origin.url", "//example.invalid/y");
         assert!(check(&root).is_ok());
         for (key, value) in [("core.excludesFile", "//example.invalid/x"), ("include.path", "other")] {
             set(key, value);
@@ -313,12 +333,37 @@ mod tests {
             std::fs::write(&file, without.join("\n")).unwrap();
             assert!(check(&root).is_ok(), "{key}");
         }
-        std::fs::write(root.join(".git/objects/info/alternates"), "\\\\example.invalid\\x\n").unwrap();
+        // Git takes quotes off, and others in there can lead on. One that can't be read isn't better.
+        let alternates = root.join(".git/objects/info/alternates");
+        for text in [&b"\\\\example.invalid\\x\n"[..], b"\"//example.invalid/x\"\n", b"../../other\n", b"\xff"] {
+            std::fs::write(&alternates, text).unwrap();
+            assert!(check(&root).is_err());
+        }
+        std::fs::remove_file(alternates).unwrap();
+        std::fs::write(root.join(".git/commondir"), b"\xff").unwrap();
         assert!(check(&root).is_err());
+        std::fs::remove_file(root.join(".git/commondir")).unwrap();
+        assert!(check(&root).is_ok());
+        // An empty one inside, for which Git would take the one around it.
+        let inside = root.join("inside");
+        std::fs::create_dir_all(inside.join(".git")).unwrap();
+        assert!(check(&inside).is_err() && !run(&inside, &[], &["status"]).unwrap().status.success());
         let linked = root.join("linked");
         std::fs::create_dir(&linked).unwrap();
         std::fs::write(linked.join(".git"), "gitdir: //example.invalid/x\n").unwrap();
         assert!(check(&linked).is_err());
+        remove(&root);
+    }
+
+    #[test]
+    fn a_second_folder_of_a_repository_works_as_well() {
+        let Some(root) = repository("second") else { return };
+        let second = root.join("second");
+        assert!(run(&root, &[], &["worktree", "add", "-q", "-b", "other", "second"]).unwrap().status.success());
+        std::fs::write(second.join("src/a.txt"), "one\n").unwrap();
+        let repository = read(&second).unwrap();
+        assert_eq!((repository.branch.as_str(), repository.count), ("other", 1));
+        assert_eq!(text_before(&second, &second.join("src/a.txt")).as_deref(), Some("one\ntwo\n"));
         remove(&root);
     }
 

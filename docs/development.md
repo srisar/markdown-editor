@@ -86,8 +86,9 @@ administrator rights. Its script is `installer/stryk.iss`.
   `core/src/folder_search.rs` finds the lines and has the list of them.
   `core/src/ignore.rs` has the rules of `.gitignore` files.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
-- Changes since the last commit: `src/git.rs` asks the Git that is installed, without letting a repository start programs,
-  and `core/src/git.rs` reads its answers. `core/src/changes.rs` compares the lines, `src/app/changes.rs` has the marks and
+- Changes since the last commit: `src/git.rs` asks the Git that is installed, and `core/src/git.rs` reads its answers.
+  Before that, `check` looks at the settings of the repository: only known ones are allowed, as others could start
+  programs or open files on other computers. `core/src/changes.rs` compares the lines, `src/app/changes.rs` has the marks and
   the branch, and `src/change_view.rs` the window with the old lines.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the small window that asks for a line, and lists the headings or the functions and classes.
