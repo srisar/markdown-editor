@@ -56,6 +56,15 @@ fn is_same_path(one: &Path, other: &Path) -> bool {
     one == other || one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
 }
 
+/// Where to go when there are results.
+#[derive(Clone, Copy, PartialEq)]
+enum Go {
+    /// To the line that is selected, or else the first one.
+    Here,
+    Down,
+    Up,
+}
+
 pub(super) struct Search {
     pub edit: HWND,
     pub list: RowList,
@@ -78,9 +87,11 @@ pub(super) struct Search {
     /// Whether they are even those of something else.
     are_others: Cell<bool>,
     /// Set to go to the first match when it is there, if the user is still at the same place.
-    awaited: RefCell<Option<Place>>,
+    awaited: RefCell<Option<(Place, Go)>>,
     /// Whether the text in use has changed since its lines were listed.
     is_text_new: Cell<bool>,
+    /// Whether it was even edited, and not only read from its file.
+    is_edited: Cell<bool>,
     /// Whether that was so for a text that isn't in use any more, while a search was running.
     is_behind: Cell<bool>,
     /// The match that was gone to last: its file, its line and where it is in that. The line changes with the text.
@@ -126,6 +137,7 @@ impl Search {
             are_others: Cell::default(),
             awaited: RefCell::default(),
             is_text_new: Cell::default(),
+            is_edited: Cell::default(),
             is_behind: Cell::default(),
             went_to: RefCell::default(),
             cut: Cell::default(),
@@ -197,6 +209,17 @@ impl Search {
     fn asked(&self) -> Option<(String, bool, bool)> {
         let (has_case, is_word) = self.options();
         Some((self.text(), has_case, is_word)).filter(|(needle, ..)| !needle.is_empty())
+    }
+
+    /// Whether the line that was selected before the search isn't there again yet.
+    fn is_coming_back(&self) -> bool {
+        self.back.borrow().as_ref().is_some_and(|back| back.selected.is_some())
+    }
+
+    fn comes_back_to(&self, place: Option<(PathBuf, Option<usize>)>) {
+        if let Some(back) = self.back.borrow_mut().as_mut() {
+            back.selected = place;
+        }
     }
 
     /// The next or previous line from the one that is selected, or from where that was.
@@ -364,6 +387,7 @@ impl App {
         let query = asked.and_then(|(needle, has_case, is_word)| Query::new(&needle, has_case, is_word));
         // The texts are read as they are now.
         search.is_text_new.set(false);
+        search.is_edited.set(false);
         let Some((query, root)) = query.zip(self.folder_root()) else {
             search.are_others.set(false);
             search.results.take();
@@ -417,7 +441,9 @@ impl App {
         search.large.set(search.large.get() + catch.large);
         search.has_skipped.set(search.has_skipped.get() | catch.has_skipped);
         search.is_vast.set(search.is_vast.get() | catch.is_vast);
-        let mut selected = if was_old { None } else { search.list.selected() };
+        let selected = if was_old { None } else { search.list.selected().and_then(|row| search.place_of(row)) };
+        // What was selected before the search is so again as soon as it is there.
+        let selected = selected.or_else(|| search.back.borrow().as_ref().and_then(|back| back.selected.clone()));
         let first_before = search.back.borrow().as_ref().map_or(0, |back| back.first);
         let mut first = if was_old { first_before } else { search.list.scroll().first };
         if catch.is_done {
@@ -429,18 +455,26 @@ impl App {
                         results.set_open(file, false);
                     }
                 }
-                selected = back.selected.and_then(|(path, line)| results.position(&path, line));
                 first = back.first;
             }
+        }
+        let selected = selected.and_then(|(path, line)| search.results.borrow().position(&path, line));
+        if selected.is_some() {
+            search.comes_back_to(None);
         }
         self.list_results(selected, first);
         if catch.is_done && search.is_text_new.get() {
             self.follow_text();
         }
         let is_behind = catch.is_done && search.is_behind.take();
-        let row = search.next_row(true);
-        if row.is_some() || catch.is_done {
-            let awaited = search.awaited.take();
+        let go = search.awaited.borrow().as_ref().map(|(_, go)| *go);
+        let row = match (go, search.list.selected()) {
+            (Some(Go::Here), Some(row)) => Some(row),
+            (Some(Go::Up), Some(_)) => search.next_row(false),
+            _ => search.next_row(true),
+        };
+        if catch.is_done || row.is_some() && !search.is_coming_back() {
+            let awaited = search.awaited.take().map(|(place, _)| place);
             if let Some(row) = row.filter(|_| awaited == Some(self.place()) && !self.is_busy()) {
                 self.select_result(row);
                 self.use_result(row);
@@ -455,16 +489,17 @@ impl App {
         Place { focus: unsafe { GetFocus() }, tab: self.tab.get(), selection: self.sci.selection() }
     }
 
-    /// Whether what was typed isn't found yet. Then it goes to the first match when there is one.
-    fn waits_for_results(&self) -> bool {
+    /// Whether what was typed isn't found yet, or the line where the user was. Then it goes on when that is there.
+    fn waits_for_results(&self, go: Go) -> bool {
         let search = &self.panel.search;
         if self.is_panel_shown() && search.asked() != *search.query.borrow() {
             // It was typed just now.
             self.run_search();
         }
-        let has_none = search.are_others.get() || search.results.borrow().rows().is_empty();
+        let is_coming = !search.is_old.get() && search.is_coming_back();
+        let has_none = search.are_others.get() || search.results.borrow().rows().is_empty() || is_coming;
         let has_to_wait = has_none && search.walk.borrow().is_some();
-        search.awaited.replace(has_to_wait.then(|| self.place()));
+        search.awaited.replace(has_to_wait.then(|| (self.place(), go)));
         has_to_wait
     }
 
@@ -475,6 +510,7 @@ impl App {
             return;
         }
         search.is_text_new.set(true);
+        search.is_edited.set(true);
         unsafe {
             SetTimer(Some(self.hwnd), FOLLOW, FOLLOW_PAUSE, None);
         }
@@ -489,26 +525,28 @@ impl App {
             if let Some((_, before)) = cut.filter(|(place, _)| *place == position && lines_added > 0) {
                 *number = line + before.min(lines_added as usize);
             } else if line < *number || line == *number && position - self.sci.line_range(line).start <= *at {
-                let after = number.saturating_add_signed(lines_added);
-                if after < line {
-                    search.cut.set(Some((position, *number - line)));
+                let before = *number - line;
+                if lines_added < 0 && lines_added.unsigned_abs() > before {
+                    search.cut.set(Some((position, before)));
                 }
-                *number = after.max(line);
+                *number = number.saturating_add_signed(lines_added).max(line);
             }
         }
     }
 
     /// Does something that reads the text again. The match that was gone to is most likely still in the same line.
     pub(super) fn keep_result(&self, load: impl FnOnce()) {
-        let went_to = self.panel.search.went_to.take();
+        let search = &self.panel.search;
+        let (went_to, is_edited) = (search.went_to.take(), search.is_edited.get());
         load();
-        self.panel.search.went_to.replace(went_to);
+        search.went_to.replace(went_to);
+        search.is_edited.set(is_edited);
     }
 
     /// Another document comes into use.
     pub(super) fn leave_searched_text(&self) {
         let search = &self.panel.search;
-        if search.walk.borrow().is_some() && search.is_text_new.take() {
+        if search.walk.borrow().is_some() && search.is_text_new.take() && search.is_edited.take() {
             // Its text can't be searched by itself later.
             search.is_behind.set(true);
         }
@@ -533,6 +571,7 @@ impl App {
             // When that is done.
             return search.is_text_new.set(true);
         }
+        search.is_edited.set(false);
         let query = search.query.borrow().as_ref().and_then(|(needle, case, word)| Query::new(needle, *case, *word));
         let (Some(query), Some(path), Some(root)) = (query, self.path.borrow().clone(), self.folder_root()) else {
             return;
@@ -618,6 +657,9 @@ impl App {
             let _ = SetWindowPos(list.hwnd, None, room.left, room.top, right - room.left, height, flags);
             if had_focus && count == 0 {
                 self.panel.search.focus(false);
+                if let Some((place, _)) = self.panel.search.awaited.borrow_mut().as_mut() {
+                    place.focus = GetFocus();
+                }
             }
         }
         list.bar.place(is_long.then_some(bar));
@@ -721,7 +763,7 @@ impl App {
 
     /// Goes to the next or previous match of all files.
     pub(super) fn next_result(&self, down: bool) {
-        if self.waits_for_results() {
+        if self.waits_for_results(if down { Go::Down } else { Go::Up }) {
             return;
         }
         // There may be others now after typing.
@@ -736,7 +778,9 @@ impl App {
     }
 
     fn select_result(&self, row: usize) {
-        self.panel.search.went_to.take();
+        let search = &self.panel.search;
+        search.went_to.take();
+        search.comes_back_to(if search.is_old.get() { search.place_of(row) } else { None });
         self.panel.search.list.select(Some(row));
         self.panel.search.list.show(row);
     }
@@ -754,7 +798,7 @@ impl App {
                 return true;
             }
             VK_RETURN => {
-                if self.waits_for_results() {
+                if self.waits_for_results(Go::Here) {
                     return true;
                 }
                 if let Some(row) = selected.or_else(|| search.next_row(true)) {
