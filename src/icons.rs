@@ -132,6 +132,7 @@ icons! {
     FOLDER = "\u{F918}";
     FOLDER_OPEN = "\u{FAF7}";
     EXPLORER = "\u{EADA}";
+    PIN = "\u{EC9C}";
     FILE_CODE = "\u{EBD0}";
     CSS = "\u{ED6B}";
     HTML = "\u{ED6C}";
@@ -235,6 +236,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::SPACES => SPACES,
         cmd::MINIMAP => MINIMAP,
         cmd::EXPLORER => EXPLORER,
+        cmd::ON_TOP => PIN,
         cmd::OPEN_FOLDER => FOLDER_OPEN,
         cmd::CLOSE_FOLDER => CLOSE_FOLDER,
         cmd::CLOSE_FOLDERS => FOLD_ALL,

@@ -138,6 +138,8 @@ pub const FOOTNOTE: u16 = 175;
 pub const TABLE_SIZE: u16 = 176;
 /// Shows or hides the second row of the toolbar.
 pub const TOOLBAR: u16 = 177;
+/// Whether the window stays in front of those of other programs.
+pub const ON_TOP: u16 = 49;
 /// Buttons of the bar for Find and Replace.
 pub const FIND_CASE: u16 = 178;
 pub const FIND_WORD: u16 = 179;

@@ -338,6 +338,7 @@ pub fn run() -> Result<()> {
             explorer: Some(false),
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
+            on_top: false,
             find: Shown::Closed,
             case: false,
             word: false,
@@ -956,6 +957,31 @@ impl App {
         }
     }
 
+    /// Whether the window stays in front of those of other programs.
+    fn is_on_top(&self) -> bool {
+        let style = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) };
+        style as u32 & WS_EX_TOPMOST.0 != 0
+    }
+
+    /// Only for this window, and until it is closed.
+    fn switch_on_top(&self) {
+        let wanted = !self.is_on_top();
+        let put = |place| {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            unsafe { SetWindowPos(self.hwnd, Some(place), 0, 0, 0, 0, flags) }
+        };
+        // The window of the toolbar's tips is always on top. While it is, Windows can do nothing and call it a success,
+        // so this takes it down first.
+        let mut done = put(HWND_NOTOPMOST);
+        if wanted {
+            done = done.and_then(|()| put(HWND_TOPMOST));
+        }
+        self.update_status();
+        if let Err(error) = done {
+            self.notify(&format!("Can't keep the window on top: {error}"));
+        }
+    }
+
     /// Shows on the toolbar what can be done at the caret, which is in a line with this heading level.
     fn update_toolbar(&self, heading: usize) {
         let can = |question| self.sci.send(question, 0, 0) != 0;
@@ -979,6 +1005,7 @@ impl App {
             explorer: self.explorer_state(),
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
+            on_top: self.is_on_top(),
             find: self.find.shown.get(),
             case: self.find.case.get(),
             word: self.find.word.get(),
@@ -2341,6 +2368,7 @@ impl App {
                 let files = self.explorer_state();
                 menu.item(cmd::EXPLORER, "Explorer\tCtrl+Shift+B", files.is_some(), files == Some(true));
                 menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
+                menu.item(cmd::ON_TOP, "Always on top", true, self.is_on_top());
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.item(cmd::SPACES, "Spaces and line ends", true, settings.spaces);
@@ -2439,6 +2467,7 @@ impl App {
             cmd::CLOSE_FOLDER => self.close_folder(),
             cmd::CLOSE_FOLDERS => self.close_folders(),
             cmd::EXPLORER => self.switch_explorer(),
+            cmd::ON_TOP => self.switch_on_top(),
             cmd::SAVE => {
                 self.save();
             }

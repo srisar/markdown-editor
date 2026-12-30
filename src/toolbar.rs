@@ -141,6 +141,8 @@ pub struct State {
     pub style: ToolbarStyle,
     /// Whether icons have colours.
     pub coloured: bool,
+    /// Whether the window stays in front of those of other programs.
+    pub on_top: bool,
     /// The bar for Find and Replace: its options, and whether anything was found.
     pub find: Shown,
     pub case: bool,
@@ -272,7 +274,11 @@ fn right_buttons(state: &State) -> Vec<Button> {
         active: state.explorer == Some(true),
         ..button(cmd::EXPLORER, Face::Icon(icons::EXPLORER), "Explorer", "Ctrl+Shift+B", state.explorer.is_some())
     };
-    groups.push(("Tools", vec![files, button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
+    let on_top = Button {
+        active: state.on_top,
+        ..button(cmd::ON_TOP, Face::Icon(icons::PIN), "Always on top", "", true)
+    };
+    groups.push(("Tools", vec![files, on_top, button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
     join(groups)
 }
 
@@ -851,6 +857,7 @@ mod tests {
             explorer: Some(false),
             style: ToolbarStyle::Glossy,
             coloured: true,
+            on_top: false,
             find: Shown::Replace,
             case: false,
             word: false,
@@ -968,6 +975,18 @@ mod tests {
             assert_eq!(lit(state), []);
             assert_eq!(lit(State { wrap: true, spaces: true, ..state }), [cmd::WRAP, cmd::SPACES]);
             assert_eq!(lit(State { numbers: true, map: true, ..state }), [cmd::LINE_NUMBERS, cmd::MINIMAP]);
+        }
+    }
+
+    #[test]
+    fn the_pin_is_near_the_corner_and_lit_when_the_window_stays_on_top() {
+        for state in [state(), code("Rust"), plain()] {
+            for on_top in [false, true] {
+                let row = right_buttons(&State { on_top, ..state });
+                let last: Vec<u16> = row.iter().rev().take(3).map(|button| button.command).collect();
+                assert_eq!(last, [cmd::TOOLBAR, cmd::ON_TOP, cmd::EXPLORER]);
+                assert_eq!(row[row.len() - 2].active, on_top);
+            }
         }
     }
 
