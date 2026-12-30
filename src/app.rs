@@ -805,7 +805,12 @@ impl App {
             None => self.focus_document(),
         }
         match shown {
-            Ok(()) => self.save_settings(),
+            Ok(wants_tour) => {
+                self.save_settings();
+                if wants_tour {
+                    self.show_tour();
+                }
+            }
             Err(error) => self.notify(&format!("Can't show the settings: {error}")),
         }
     }
