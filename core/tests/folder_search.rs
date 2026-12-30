@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use mdcore::folder_search::{Found, Query, Results, Row};
+use mdcore::folder_search::{Found, Near, Query, Results, Row};
 
 fn places(text: &str, needle: &str, case: bool, word: bool) -> Vec<usize> {
     let query = Query::new(needle, case, word).unwrap();
@@ -34,6 +34,17 @@ fn whole_words_have_an_end_on_both_sides() {
     assert_eq!(places("größe größer", "größe", false, true), [0]);
     // After one that isn't a word of its own, the next one can begin inside it.
     assert_eq!(places("xaa aa", "aa", false, true), [4]);
+    // Signs aren't letters, but marks above letters belong to them.
+    for text in ["cost→b", "cost€", "cost™", "cost，b", "cost😀", "cost│b"] {
+        assert_eq!(places(text, "cost", false, true), [0], "{text}");
+    }
+    assert_eq!(places("e\u{301}t cost\u{301}", "cost", false, true), [0; 0]);
+}
+
+#[test]
+fn greek_has_two_small_letters_for_one_large() {
+    assert_eq!(places("ΛΌΓΟΣ λόγος", "λόγος", false, false), [0, 11]);
+    assert_eq!(places("λόγος", "ΛΌΓΟΣ", false, false), [0]);
 }
 
 fn lines(text: &str, needle: &str) -> Found {
@@ -131,6 +142,24 @@ fn the_next_match_can_be_in_the_next_file() {
     assert_eq!(results.neighbour(Some(1), false), Some(5));
     assert_eq!(results.neighbour(None, false), Some(5));
     assert_eq!(Results::default().neighbour(None, true), None);
+}
+
+#[test]
+fn after_a_change_it_goes_on_where_it_was() {
+    let mut results = results(&[("one", "a"), ("two", "a\na\nb\na"), ("three", "a")]);
+    // [one, 0, gap, two, 0, 1, 3, gap, three, 0]
+    assert_eq!(results.near(Path::new("two"), 1), Some(Near::Row(5)));
+    results.update(Path::new("two"), lines("a\nb\nb\na", "a"));
+    assert_eq!(results.near(Path::new("two"), 1), Some(Near::Before(5)));
+    assert_eq!((results.after(5), results.before(5)), (Some(5), Some(4)));
+    assert_eq!(results.near(Path::new("two"), 9), Some(Near::Before(6)));
+    assert_eq!((results.after(6), results.before(6)), (Some(8), Some(5)));
+    // Without the file, its place is that of the next one.
+    results.update(Path::new("two"), lines("b", "a"));
+    assert_eq!(results.near(Path::new("two"), 1), None);
+    assert_eq!((results.after(3), results.before(3)), (Some(4), Some(1)));
+    assert_eq!((results.after(99), results.before(99)), (Some(1), Some(4)));
+    assert_eq!((Results::default().after(0), Results::default().before(0)), (None, None));
 }
 
 #[test]

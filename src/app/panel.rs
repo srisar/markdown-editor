@@ -214,7 +214,7 @@ impl App {
         self.arrange();
         let has_room = self.panel_height() > 0;
         if !has_room {
-            self.panel.is_shown.set(false);
+            self.hide_panel();
             self.notify("The window is too low for the panel");
         }
         has_room
@@ -225,6 +225,7 @@ impl App {
             return;
         }
         self.stop_searching();
+        self.drop_other_results();
         self.arrange();
         self.look_up();
     }

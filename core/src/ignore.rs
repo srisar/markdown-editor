@@ -10,7 +10,15 @@ struct Layer {
     folder: PathBuf,
     rules: Vec<Rule>,
     above: Ignored,
+    /// How many bytes the rules have together with those above, and how many folders these are from.
+    len: usize,
+    depth: usize,
 }
+
+/// More than this in a folder and those above it isn't read. The largest ones that people use have a few kilobytes, but
+/// a folder from somebody else could have so many that they fill the memory.
+pub const MOST: usize = 64 << 10;
+const DEEPEST: usize = 100;
 
 struct Rule {
     parts: Vec<Part>,
@@ -38,12 +46,17 @@ enum Sign {
 impl Ignored {
     /// The rules for a folder with a `.gitignore` that has this text, where these ones count already.
     pub fn with(&self, folder: &Path, text: &str) -> Ignored {
+        let (len, depth) = self.0.as_ref().map_or((0, 0), |layer| (layer.len, layer.depth));
+        let (len, depth) = (len + text.len(), depth + 1);
+        if len > MOST || depth > DEEPEST {
+            return self.clone();
+        }
         let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
         let rules: Vec<_> = text.lines().filter_map(rule).collect();
         if rules.is_empty() {
             return self.clone();
         }
-        Ignored(Some(Arc::new(Layer { folder: folder.into(), rules, above: self.clone() })))
+        Ignored(Some(Arc::new(Layer { folder: folder.into(), rules, above: self.clone(), len, depth })))
     }
 
     /// Whether it leaves out a file or folder. It doesn't look at the folders above that, which can be left out too.
@@ -115,6 +128,12 @@ fn signs(name: &str) -> Option<Vec<Sign>> {
                 loop {
                     let from = match letters.next()? {
                         ']' if !is_first => break,
+                        '[' if letters.as_str().starts_with(':') => {
+                            let (name, rest) = letters.as_str()[1..].split_once(":]")?;
+                            ranges.extend(class(name)?);
+                            (letters, is_first) = (rest.chars(), false);
+                            continue;
+                        }
                         '\\' => letters.next()?,
                         letter => letter,
                     };
@@ -135,6 +154,25 @@ fn signs(name: &str) -> Option<Vec<Sign>> {
         });
     }
     Some(signs)
+}
+
+/// The letters of a class such as `[:digit:]`.
+fn class(name: &str) -> Option<&'static [(char, char)]> {
+    Some(match name {
+        "alnum" => &[('0', '9'), ('A', 'Z'), ('a', 'z')],
+        "alpha" => &[('A', 'Z'), ('a', 'z')],
+        "blank" => &[(' ', ' '), ('\t', '\t')],
+        "cntrl" => &[('\0', '\x1F'), ('\x7F', '\x7F')],
+        "digit" => &[('0', '9')],
+        "graph" => &[('!', '~')],
+        "lower" => &[('a', 'z')],
+        "print" => &[(' ', '~')],
+        "punct" => &[('!', '/'), (':', '@'), ('[', '`'), ('{', '~')],
+        "space" => &[(' ', ' '), ('\t', '\r')],
+        "upper" => &[('A', 'Z')],
+        "xdigit" => &[('0', '9'), ('A', 'F'), ('a', 'f')],
+        _ => return None,
+    })
 }
 
 fn fits_path(parts: &[Part], names: &[Vec<char>]) -> bool {

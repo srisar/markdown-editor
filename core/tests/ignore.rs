@@ -58,6 +58,9 @@ fn letters_in_brackets() {
     check("v[^0-9]", &["va"], &["v3"]);
     check("[]-]", &["]", "-"], &["a"]);
     check("[ab", &[], &["a", "[ab"]);
+    check("a.[[:digit:]_]", &["a.1", "a._"], &["a.x", "a.]"]);
+    check("a.[![:alpha:]]", &["a.1"], &["a.x"]);
+    check("a.[[:nothing:]]", &[], &["a.n", "a.:"]);
 }
 
 #[test]
@@ -83,6 +86,22 @@ fn rules_further_down_come_first() {
     assert!(ignored.has(Path::new("C:/a/b/only"), false));
     assert!(!ignored.has(Path::new("C:/a/b/d/only"), false));
     assert!(!Ignored::default().has(Path::new("C:/a/b/x.txt"), false));
+}
+
+#[test]
+fn there_is_an_end_to_the_rules() {
+    // A folder from somebody else can have as many as it likes.
+    let many = "a\n".repeat(40_000);
+    let mut ignored = Ignored::default().with(Path::new("C:/a"), "own.txt").with(Path::new("C:/a"), &many);
+    assert!(!ignored.has(Path::new("C:/a/a"), false) && ignored.has(Path::new("C:/a/own.txt"), false));
+    let mut folder = std::path::PathBuf::from("C:/a");
+    for _ in 0..200_000 {
+        ignored = ignored.with(&folder, "!*");
+        if folder.as_os_str().len() < 300 {
+            folder.push("x");
+        }
+    }
+    drop(ignored);
 }
 
 #[test]

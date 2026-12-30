@@ -53,13 +53,13 @@ to the other side, or to close the folder. Drag the edge of the explorer to chan
 **File > Recent folders** has the last ten folders, to go back to another one.
 
 If another program deletes or renames a file that is open here, its text stays in the tab. Before Stryk closes that tab,
-it asks if you want to save the file again.
+it asks if you want to save the file again. It also asks before it loads a new file with the same name instead.
 
 What other programs do in the folder is shown by itself. `.git`, `node_modules` and hidden files are left out. Files
 that aren't text, such as pictures, aren't opened.
 
 **File > Settings > Explorer** can open files with a single click, show the hidden ones, and has the side and whether
-the last folder opens when Stryk starts.
+the last folder opens when Stryk starts. The width of the panel for the search in all files is there too.
 
 ## Tabs
 
@@ -199,7 +199,10 @@ files that have it, also of text that isn't saved yet. If a word is selected, it
 | Select a line, and go there | Up and Down, Enter |
 | Go to the next or previous line, also from the text | F4, Shift+F4 |
 | Match case, or whole words only | Alt+C, Alt+W |
-| Close the panel | Esc, or click **Search** again |
+| Close the panel | Esc while you are in it, or click **Search** again |
+
+While the panel is open, the matches are also marked in the text, and F3 goes through those of this file. If the bar for
+Find is open too, it is about what is in that one.
 
 A click on a line goes there, and a click on a file hides or shows its lines. Drag the upper edge of the panel to change
 its height. The button with the three dots has a menu to give it the full width, or only that of the text.
@@ -208,7 +211,8 @@ What a `.gitignore` file lists, such as folders with generated files, is left ou
 lists** in the menu with the three dots changes that.
 
 Files that the explorer doesn't show, files that aren't text, and those over 20 MB are left out. So are links to other
-places, and files of OneDrive that aren't on this computer yet. It stops after about 10,000 matches.
+places, and files of OneDrive that aren't on this computer yet. It stops after about 10,000 matches, or
+100,000 files and folders, and says so.
 
 ## The row with tools
 

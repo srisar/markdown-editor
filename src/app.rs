@@ -180,6 +180,8 @@ pub struct App {
     /// Whether all line ends were changed, which can be undone.
     is_converted: Cell<bool>,
     stamp: Cell<Option<Stamp>>,
+    /// Whether the user kept the text when the file was deleted and another one took its place.
+    is_kept: Cell<bool>,
     theme: Cell<&'static Theme>,
     /// The default font for code in the preview.
     mono: &'static str,
@@ -357,6 +359,7 @@ pub fn run() -> Result<()> {
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
+            is_kept: Cell::default(),
             theme: Cell::new(&LIGHT),
             mono,
             fonts: RefCell::new(create_fonts(GetDpiForWindow(hwnd) as i32)),
@@ -1137,7 +1140,8 @@ impl App {
     // ---- Files
 
     fn modified(&self) -> bool {
-        self.encoding.get() != self.saved_encoding.get() || self.sci.send(SCI_GETMODIFY, 0, 0) != 0
+        let is_changed = || self.sci.send(SCI_GETMODIFY, 0, 0) != 0;
+        self.encoding.get() != self.saved_encoding.get() || self.is_kept.get() || is_changed()
     }
 
     /// Whether a dialog or a message is open that has to be closed before going on.
@@ -1202,6 +1206,7 @@ impl App {
         self.encoding.set(encoding);
         self.saved_encoding.set(encoding);
         self.is_converted.set(false);
+        self.is_kept.set(false);
         self.stamp.set(path.and_then(files::stamp));
         *self.path.borrow_mut() = path.map(Path::to_path_buf);
         self.viewer_leads.set(false);
@@ -1232,6 +1237,10 @@ impl App {
             if self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
                 return false;
             }
+        }
+        if now.is_none() && path.parent().is_some_and(files::is_gone) {
+            self.notify(&format!("The folder of {} isn't there any more", self.name()));
+            return self.save_as();
         }
         self.write(&path)
     }
@@ -1270,6 +1279,7 @@ impl App {
         self.encoding.set(encoding);
         self.saved_encoding.set(encoding);
         self.stamp.set(files::stamp(path));
+        self.is_kept.set(false);
         self.sci.send(SCI_SETSAVEPOINT, 0, 0);
         self.update_title();
         self.update_status();
@@ -1282,16 +1292,39 @@ impl App {
         let path = self.path.borrow().clone();
         let Some(path) = path else { return };
         let now = files::stamp(&path);
+        if now.is_none() && self.stamp.get().is_some() && self.sci.len() > 0 && files::is_gone(&path) {
+            // From now on, this is the only copy of the text.
+            self.stamp.set(Some(files::LOST));
+        }
         if now.is_none() || now == self.stamp.get() {
             return;
         }
         // Ask only once per change.
-        self.stamp.set(now);
-        let question = format!("{} was changed by another program.\n\nLoad the new version and lose your changes?", self.name());
-        if self.modified() && self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
+        let was_lost = self.stamp.replace(now) == Some(files::LOST);
+        let is_no = |question: String| self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES;
+        let name = self.name();
+        if self.modified()
+            && is_no(format!("{name} was changed by another program.\n\nLoad the new version and lose your changes?"))
+        {
             return;
         }
-        let Some((content, encoding)) = self.read(&path) else { return };
+        let Some((content, encoding)) = self.read(&path) else {
+            self.is_kept.set(was_lost);
+            return self.update_title();
+        };
+        if was_lost && !self.modified() {
+            if self.sci.with_text(|text| text == content) {
+                return;
+            }
+            let question = format!(
+                "{name} was deleted, and now there is another file with this name.\n\nLoad that one and lose the text \
+                 that is here?"
+            );
+            if is_no(question) {
+                self.is_kept.set(true);
+                return self.update_title();
+            }
+        }
         let (top, caret) = (self.top_line(), self.sci.selection().start);
         self.show_text(&content, encoding, Some(&path));
         let caret = caret.min(self.sci.len());
@@ -1322,6 +1355,7 @@ impl App {
         let mut buffer = [0u16; 32768];
         {
             let suggested = match &*self.path.borrow() {
+                Some(path) if path.parent().is_some_and(files::is_gone) => self.name(),
                 Some(path) => path.to_string_lossy().into_owned(),
                 None => match self.kind() {
                     Kind::Markdown => "Untitled.md".into(),
@@ -2538,6 +2572,7 @@ impl App {
                 self.text_changed();
                 self.map_typed();
                 self.matches_changed();
+                self.searched_text_changed(notification.position as usize, notification.lines_added);
                 if notification.lines_added != 0 {
                     self.size_margins();
                 }
@@ -2726,8 +2761,8 @@ impl App {
             },
             WM_TIMER if wparam.0 == finding::LOOK_UP => {
                 self.look_up();
-                self.search_text_again();
             }
+            WM_TIMER if wparam.0 == searching::FOLLOW => self.follow_text(),
             WM_COMMAND if lparam.0 == 0 => self.command((wparam.0 & 0xFFFF) as u16),
             WM_MOUSEMOVE => {
                 let (x, y) = point();

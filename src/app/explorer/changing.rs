@@ -319,7 +319,9 @@ impl App {
         let edit = self.explorer.name.edit;
         match message {
             WM_KEYDOWN => {
-                let has_control = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+                // Both together are AltGr, which is for letters on some keyboards.
+                let has_control = down(VK_CONTROL) && !down(VK_MENU);
                 match VIRTUAL_KEY(wparam.0 as u16) {
                     VK_RETURN => self.accept_name(),
                     VK_ESCAPE => self.end_naming(),

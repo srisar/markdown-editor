@@ -8,11 +8,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use mdcore::explorer::is_reachable;
 use mdcore::folder_search::{Found, Query};
-use mdcore::ignore::Ignored;
+use mdcore::ignore::{self, Ignored};
 use mdcore::text;
 use windows::Win32::Foundation::HWND;
 
+use crate::file_work::long;
 use crate::folder::{MOST, Walk, is_online, list, order, send};
 
 /// After this many matches it ends. More of them wouldn't help anyone.
@@ -24,8 +26,7 @@ const TOGETHER: usize = 256;
 /// What was found is told no more often than this.
 const GATHER: Duration = Duration::from_millis(80);
 const RULES: &str = ".gitignore";
-/// A larger file has no rules that anybody wrote.
-const MOST_RULES: u64 = 1 << 20;
+const REPOSITORY: &str = ".git";
 
 /// What to look for, and where.
 pub struct Job {
@@ -49,6 +50,8 @@ pub struct Catch {
     pub is_done: bool,
     /// Whether there can be more matches.
     pub is_cut: bool,
+    /// Whether the folder has more files than are looked at.
+    pub is_vast: bool,
     /// How many files were too large to look at.
     pub large: usize,
     /// Whether something was left out because of a `.gitignore`. Only known when it is done.
@@ -60,7 +63,7 @@ pub struct Catch {
 pub fn start(window: HWND, message: u32, job: Job) -> Walk {
     let (window, stop) = (window.0 as isize, Arc::new(AtomicBool::new(false)));
     let (walk, number) = (Walk::new(stop.clone()), job.number);
-    let work = move || work(&job, &stop, LIMIT, |catch| send(window, message, catch));
+    let work = move || work(&job, &stop, LIMIT, MOST, |catch| send(window, message, catch));
     if std::thread::Builder::new().spawn(work).is_err() {
         // Without a thread nothing is found, but the wait has an end.
         send(window, message, Catch { number, is_done: true, ..Default::default() });
@@ -69,7 +72,7 @@ pub fn start(window: HWND, message: u32, job: Job) -> Walk {
 }
 
 /// Tells nothing more once it was stopped.
-fn work(job: &Job, stop: &AtomicBool, limit: usize, mut tell: impl FnMut(Catch)) {
+fn work(job: &Job, stop: &AtomicBool, limit: usize, most: usize, mut tell: impl FnMut(Catch)) {
     let count = std::thread::available_parallelism().map_or(4, |count| count.get().clamp(1, 8));
     let mut catch = Catch { number: job.number, ..Default::default() };
     let (mut matches, mut told) = (0, None::<Instant>);
@@ -98,13 +101,13 @@ fn work(job: &Job, stop: &AtomicBool, limit: usize, mut tell: impl FnMut(Catch))
         matches < limit
     };
     let mut has_skipped = false;
-    let is_whole = each_file(job, stop, &mut has_skipped, |path| {
+    let end = each_file(job, stop, most, &mut has_skipped, |path| {
         paths.push(path);
         paths.len() < TOGETHER || look(&mut paths)
     });
-    let is_whole = is_whole && look(&mut paths);
+    let is_cut = end == End::Enough || !look(&mut paths);
     if !stop.load(Ordering::Relaxed) {
-        tell(Catch { is_done: true, is_cut: !is_whole, has_skipped, ..catch });
+        tell(Catch { is_done: true, is_cut, is_vast: end == End::Vast, has_skipped, ..catch });
     }
 }
 
@@ -148,7 +151,8 @@ fn look_in(path: &Path, job: &Job, most: usize, bytes: &mut Vec<u8>) -> io::Resu
         return Ok(Looked::Found(job.query.lines(text, most)));
     }
     const START: u64 = 8192;
-    let mut file = File::open(path)?;
+    // With its long name, Windows doesn't take `com1.txt` for a plug of the computer, where it could wait for ever.
+    let mut file = File::open(PathBuf::from(long(path).to_os_string()))?;
     bytes.clear();
     (&mut file).take(START).read_to_end(bytes)?;
     if !text::is_text(bytes) {
@@ -169,29 +173,43 @@ fn look_in(path: &Path, job: &Job, most: usize, bytes: &mut Vec<u8>) -> io::Resu
     Ok(Looked::Found(found))
 }
 
+/// Why no more files are looked at.
+#[derive(PartialEq)]
+enum End {
+    All,
+    Vast,
+    /// There are enough matches, or nobody waits for them any more.
+    Enough,
+}
+
 /// Goes through the files that the tree would show if all folders were open, from the top, as long as `use_file`
-/// returns true. Returns whether these were all.
+/// returns true, and for no more than `most` files and folders.
 fn each_file(
-    job: &Job, stop: &AtomicBool, has_skipped: &mut bool, mut use_file: impl FnMut(PathBuf) -> bool,
-) -> bool {
+    job: &Job, stop: &AtomicBool, most: usize, has_skipped: &mut bool, mut use_file: impl FnMut(PathBuf) -> bool,
+) -> End {
     enum Next {
         Folder(PathBuf, Ignored),
         File(PathBuf),
     }
     let above = if job.shows_ignored { Ignored::default() } else { rules_above(&job.root) };
     let mut waiting = vec![Next::Folder(job.root.clone(), above)];
-    let mut left = MOST;
+    let mut left = most;
     while let Some(next) = waiting.pop() {
-        if stop.load(Ordering::Relaxed) || left == 0 {
-            return false;
+        if stop.load(Ordering::Relaxed) {
+            return End::Enough;
+        }
+        if left == 0 {
+            return End::Vast;
         }
         left -= 1;
         let (folder, mut ignored) = match next {
             Next::File(path) if use_file(path.clone()) => continue,
-            Next::File(_) => return false,
+            Next::File(_) => return End::Enough,
             Next::Folder(path, ignored) => (path, ignored),
         };
         let mut entries = list(&folder).unwrap_or_default();
+        let has = |name: &str| entries.iter().any(|listed| listed.entry.name.eq_ignore_ascii_case(name));
+        let (has_rules, is_repository) = (has(RULES), has(REPOSITORY));
         // Links to folders can lead in circles. One to a file can lead to another computer, which would get the name
         // of the user and a proof of the password, only because a folder from somebody else has it.
         // To read a file that is only online would download it.
@@ -199,13 +217,22 @@ fn each_file(
             (job.shows_hidden || !listed.entry.is_hidden)
                 && !listed.is_link
                 && (listed.entry.is_folder || !listed.is_online)
+                // Windows would take another file for it.
+                && is_reachable(Path::new(&listed.entry.name))
         });
         if !job.shows_ignored {
-            if entries.iter().any(|listed| listed.entry.name.eq_ignore_ascii_case(RULES)) {
+            if is_repository {
+                // The rules of the one around it don't count there.
+                ignored = Ignored::default();
+            }
+            if has_rules {
                 ignored = with_rules_in(&folder, ignored);
             }
             let count = entries.len();
-            entries.retain(|listed| !ignored.has(&folder.join(&listed.entry.name), listed.entry.is_folder));
+            entries.retain(|listed| {
+                let is_out = || ignored.has(&folder.join(&listed.entry.name), listed.entry.is_folder);
+                stop.load(Ordering::Relaxed) || !is_out()
+            });
             *has_skipped |= entries.len() < count;
         }
         entries.sort_by_cached_key(|listed| (!listed.entry.is_folder, order(&listed.entry.name)));
@@ -215,7 +242,7 @@ fn each_file(
             if listed.entry.is_folder { Next::Folder(path, ignored.clone()) } else { Next::File(path) }
         }));
     }
-    true
+    End::All
 }
 
 /// These rules, and those of a folder itself.
@@ -223,7 +250,7 @@ fn with_rules_in(folder: &Path, ignored: Ignored) -> Ignored {
     let path = folder.join(RULES);
     // Not that of a link, as with all other files.
     let is_fine = |about: std::fs::Metadata| {
-        about.is_file() && about.len() <= MOST_RULES && !is_online(about.file_attributes())
+        about.is_file() && about.len() <= ignore::MOST as u64 && !is_online(about.file_attributes())
     };
     if !std::fs::symlink_metadata(&path).is_ok_and(is_fine) {
         return ignored;
@@ -231,10 +258,13 @@ fn with_rules_in(folder: &Path, ignored: Ignored) -> Ignored {
     std::fs::read(&path).map_or(ignored.clone(), |bytes| ignored.with(folder, &String::from_utf8_lossy(&bytes)))
 }
 
+fn is_repository(folder: &Path) -> bool {
+    std::fs::symlink_metadata(folder.join(REPOSITORY)).is_ok()
+}
+
 /// The rules of the folders above one, if it is in a repository.
 fn rules_above(root: &Path) -> Ignored {
-    let is_top = |folder: &Path| std::fs::symlink_metadata(folder.join(".git")).is_ok();
-    let Some(count) = root.ancestors().position(is_top) else { return Ignored::default() };
+    let Some(count) = root.ancestors().position(is_repository) else { return Ignored::default() };
     let mut folders: Vec<_> = root.ancestors().take(count + 1).collect();
     folders.reverse();
     let mut ignored = Ignored::default();
@@ -253,7 +283,8 @@ pub fn is_ignored(root: &Path, path: &Path) -> bool {
     let Ok(below) = path.strip_prefix(root) else { return false };
     let (mut ignored, mut folder) = (rules_above(root), root.to_path_buf());
     below.iter().any(|name| {
-        ignored = with_rules_in(&folder, std::mem::take(&mut ignored));
+        let above = std::mem::take(&mut ignored);
+        ignored = with_rules_in(&folder, if is_repository(&folder) { Ignored::default() } else { above });
         folder.push(name);
         ignored.has(&folder, folder != path)
     })
@@ -281,7 +312,7 @@ mod tests {
     /// The names of the files with how many matches each has, and whether it was cut.
     fn found(job: &Job, limit: usize) -> (Vec<(String, usize)>, bool) {
         let (mut files, mut ends) = (Vec::new(), Vec::new());
-        work(job, &AtomicBool::new(false), limit, |catch| {
+        work(job, &AtomicBool::new(false), limit, MOST, |catch| {
             assert_eq!(catch.number, 7);
             for (path, found) in catch.files {
                 let name = path.strip_prefix(&job.root).unwrap().to_string_lossy().replace('\\', "/");
@@ -316,7 +347,7 @@ mod tests {
         // The mark at the start isn't a part of the line.
         let mut at = usize::MAX;
         let bom = Job { root: dir.clone(), ..job(&dir, "city") };
-        work(&bom, &AtomicBool::new(false), LIMIT, |catch| {
+        work(&bom, &AtomicBool::new(false), LIMIT, MOST, |catch| {
             for (path, found) in catch.files.iter().filter(|(path, _)| path.ends_with("bom.txt")) {
                 assert!(path.exists());
                 at = found.lines[0].at;
@@ -347,7 +378,7 @@ mod tests {
         assert_eq!(found(&Job { shows_ignored: true, ..job(&dir, "city") }, LIMIT).0.len(), 7);
         let skipped = |job: &Job| {
             let mut has_skipped = false;
-            work(job, &AtomicBool::new(false), LIMIT, |catch| has_skipped |= catch.has_skipped);
+            work(job, &AtomicBool::new(false), LIMIT, MOST, |catch| has_skipped |= catch.has_skipped);
             has_skipped
         };
         assert!(skipped(&usual));
@@ -368,6 +399,44 @@ mod tests {
         assert_eq!(found(&job(&dir.join("in/src"), "city"), LIMIT).0, named(&[("a.txt", 1)]));
         // If somebody opens a folder that is left out, it is because of what is in it.
         assert_eq!(found(&job(&dir.join("in/dist"), "city"), LIMIT).0, named(&[("b.log", 1)]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_repository_in_another_one_has_its_own_rules() {
+        let dir = folder("hunt-inner", &[
+            (".gitignore", b"*.log"), ("a.log", b"city"), ("in/.git/x", b""), ("in/.gitignore", b"*.txt"),
+            ("in/b.log", b"city"), ("in/b.txt", b"city"),
+        ]);
+        assert_eq!(found(&job(&dir, "city"), LIMIT).0, named(&[("in/b.log", 1)]));
+        assert!(!is_ignored(&dir, &dir.join("in/b.log")) && is_ignored(&dir, &dir.join("in/b.txt")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn names_that_mean_something_else_to_windows() {
+        let dir = folder("hunt-names", &[("a.txt", b"city")]);
+        for name in ["a.txt ", "com1.txt", "aux"] {
+            std::fs::write(PathBuf::from(long(&dir).to_os_string()).join(name), b"city town").unwrap();
+        }
+        assert_eq!(found(&job(&dir, "city"), LIMIT).0, named(&[("a.txt", 1), ("aux", 1), ("com1.txt", 1)]));
+        assert_eq!(found(&job(&dir, "town"), LIMIT).0, named(&[("aux", 1), ("com1.txt", 1)]));
+        std::fs::remove_dir_all(long(&dir).to_os_string()).unwrap();
+    }
+
+    #[test]
+    fn in_a_vast_folder_it_says_that_there_is_more() {
+        let dir = folder("hunt-vast", &[("a.txt", b"city"), ("b.txt", b"town"), ("c.txt", b"city")]);
+        let look = |most| {
+            let (mut count, mut last) = (0, None);
+            work(&job(&dir, "city"), &AtomicBool::new(false), LIMIT, most, |catch| {
+                count += catch.files.len();
+                last = Some((count, catch.is_vast, catch.is_cut));
+            });
+            last.unwrap()
+        };
+        // The folder itself counts too.
+        assert_eq!((look(3), look(4)), ((1, true, false), (2, false, false)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -394,7 +463,7 @@ mod tests {
         let (first, is_cut) = found(&job(&dir, "city"), 9);
         assert_eq!((&first[..5], is_cut), (&all[..5], true));
         assert!(first.len() < 30, "{}", first.len());
-        work(&job(&dir, "city"), &AtomicBool::new(true), LIMIT, |_| panic!("it was stopped"));
+        work(&job(&dir, "city"), &AtomicBool::new(true), LIMIT, MOST, |_| panic!("it was stopped"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

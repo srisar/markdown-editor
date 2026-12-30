@@ -56,7 +56,7 @@ impl Query {
         } else if needle.is_ascii() {
             How::Ascii
         } else {
-            How::Small(needle.chars().flat_map(char::to_lowercase).collect())
+            How::Small(needle.chars().flat_map(small).collect())
         };
         Some(Query { needle: needle.into(), how, is_word })
     }
@@ -139,6 +139,11 @@ impl Query {
     }
 }
 
+/// Greek has another small letter at the end of a word, for the same large one.
+fn small(letter: char) -> impl Iterator<Item = char> {
+    letter.to_lowercase().map(|small| if small == 'ς' { 'σ' } else { small })
+}
+
 /// How long the start of a text is that is the same as the needle in small letters.
 fn len_of(text: &str, needle: &[char]) -> Option<usize> {
     let mut left = needle;
@@ -146,7 +151,7 @@ fn len_of(text: &str, needle: &[char]) -> Option<usize> {
         if left.is_empty() {
             return Some(at);
         }
-        for small in letter.to_lowercase() {
+        for small in small(letter) {
             left = left.strip_prefix(&[small])?;
         }
     }
@@ -166,8 +171,12 @@ fn class(letter: char) -> Class {
         _ if letter.is_whitespace() || letter.is_control() => Class::Space,
         '_' => Class::Word,
         _ if letter.is_alphanumeric() => Class::Word,
-        // Signs of Latin, and those for punctuation. What is left are marks above and below letters.
-        '\0'..='\u{BF}' | '×' | '÷' | '\u{2000}'..='\u{206F}' | '\u{3000}'..='\u{303F}' => Class::Other,
+        // Marks above and below letters.
+        '\u{20D0}'..='\u{20FF}' | '\u{302A}'..='\u{302F}' | '\u{FE00}'..='\u{FE0F}' => Class::Word,
+        // Signs of Latin, punctuation, money, arrows, lines, mathematics and pictures. What is left are mostly marks.
+        '\0'..='\u{BF}' | '×' | '÷' | '\u{2000}'..='\u{2BFF}' | '\u{2E00}'..='\u{303F}' => Class::Other,
+        '\u{FE10}'..='\u{FE1F}' | '\u{FE30}'..='\u{FF65}' | '\u{FFE0}'..='\u{FFFD}' => Class::Other,
+        '\u{1F000}'..='\u{1FAFF}' => Class::Other,
         _ => Class::Word,
     }
 }
@@ -219,6 +228,14 @@ pub enum Row {
     Line { file: usize, line: usize },
     /// Nothing, between the lines of a file and the next file.
     Gap,
+}
+
+/// Where a line is in the list, or would be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Near {
+    Row(usize),
+    /// It isn't there, and this row comes after it.
+    Before(usize),
 }
 
 fn digits(number: usize) -> usize {
@@ -332,6 +349,29 @@ impl Results {
             Some(Row::Gap) => row - 1,
             _ => row,
         }
+    }
+
+    /// Where a line of a file is, which may have no match any more. `None` without the file.
+    pub fn near(&self, path: &Path, number: usize) -> Option<Near> {
+        let head = self.position(path, None)?;
+        let File { lines, is_open, .. } = &self.files[self.file_at(path)?];
+        if !is_open {
+            return Some(Near::Row(head));
+        }
+        let before = lines.partition_point(|line| line.number < number);
+        let is_there = lines.get(before).is_some_and(|line| line.number == number);
+        let row = head + 1 + before;
+        Some(if is_there { Near::Row(row) } else { Near::Before(row) })
+    }
+
+    /// The first line from a row on. After the last one comes the first.
+    pub fn after(&self, row: usize) -> Option<usize> {
+        self.neighbour(row.min(self.rows.len()).checked_sub(1), true)
+    }
+
+    /// The last line above a row. Before the first one comes the last.
+    pub fn before(&self, row: usize) -> Option<usize> {
+        self.neighbour(Some(row.min(self.rows.len())), false)
     }
 
     pub fn summary(&self) -> String {
