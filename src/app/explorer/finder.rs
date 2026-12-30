@@ -7,7 +7,7 @@ use windows::Win32::UI::Controls::EM_SETSEL;
 use super::changing::is_silent;
 use super::*;
 use crate::folder::{MOST, Walk};
-use crate::picker::paint_cue;
+use crate::picker::{keep_steady, paint_cue};
 
 /// Sizes at 96 dots per inch: how high the frame of the box is, and the room for the icon in it.
 const BOX: i32 = 28;
@@ -39,6 +39,7 @@ impl Finder {
             CreateWindowExW(none, w!("EDIT"), None, style, 0, 0, 0, 0, Some(panel), None, Some(instance), None)?
         };
         let _ = unsafe { SetWindowSubclass(edit, Some(finder_procedure), 1, 0) };
+        keep_steady(edit);
         Ok(Finder {
             edit,
             is_open: Cell::default(),

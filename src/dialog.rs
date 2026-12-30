@@ -372,6 +372,7 @@ impl Dialog {
         unsafe { SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
         unsafe {
             let _ = SetWindowSubclass(edit, Some(edit_procedure), 1, 0);
+            picker::keep_steady(edit);
         }
         self.fields.borrow_mut().push((edit, frame));
         Ok(edit)

@@ -12,7 +12,7 @@ use windows::core::{HSTRING, Result, w};
 
 use crate::dialog::Dialog;
 use crate::menu::Look;
-use crate::picker::{name_window, paint_cue};
+use crate::picker::{keep_steady, name_window, paint_cue};
 use crate::theme::bgr;
 
 /// Sizes at 96 dots per inch.
@@ -154,6 +154,7 @@ impl FindBar {
             let edit =
                 CreateWindowExW(none, class, None, style, 0, 0, 0, 0, Some(owner), None, Some(instance), None)?;
             let _ = name_window(edit, hint);
+            keep_steady(edit);
             let _ = SetWindowSubclass(edit, Some(field_procedure), 1, 0);
             Result::Ok(edit)
         };

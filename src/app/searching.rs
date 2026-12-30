@@ -10,7 +10,7 @@ use crate::canvas::{Canvas, Round, mix};
 use crate::folder::Walk;
 use crate::gloss::{EDGE, ROUND};
 use crate::hunt::{self, Catch, Job, LIMIT};
-use crate::picker::{name_window, paint_cue};
+use crate::picker::{keep_steady, name_window, paint_cue};
 
 /// Sizes at 96 dots per inch: a row, the room for the arrow and for the icon of a file, and the letters of a line.
 const ROW: i32 = 22;
@@ -69,6 +69,7 @@ impl Search {
         };
         let _ = unsafe { SetWindowSubclass(edit, Some(edit_procedure), 1, 0) };
         let _ = name_window(edit, CUE);
+        keep_steady(edit);
         let list = RowList::new(panel, instance, Some(list_procedure))?;
         let _ = name_window(list.hwnd, "Matches");
         Ok(Search {

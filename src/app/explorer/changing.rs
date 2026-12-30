@@ -47,6 +47,7 @@ impl NameBox {
         };
         let (edit, note) = (child(w!("EDIT"), ES_AUTOHSCROLL)?, child(w!("STATIC"), SS_OWNERDRAW)?);
         let _ = unsafe { SetWindowSubclass(edit, Some(name_procedure), 1, 0) };
+        crate::picker::keep_steady(edit);
         Ok(NameBox { edit, note, naming: RefCell::default(), is_deleting: Cell::default() })
     }
 
