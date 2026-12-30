@@ -188,6 +188,8 @@ pub struct App {
     stamp: Cell<Option<Stamp>>,
     /// Whether the user kept the text when the file was deleted and another one took its place.
     is_kept: Cell<bool>,
+    /// The file in the folder of the settings that has the text from last time, until it is saved or given up.
+    kept: RefCell<Option<PathBuf>>,
     theme: Cell<&'static Theme>,
     /// The default font for code in the preview.
     mono: &'static str,
@@ -377,6 +379,7 @@ pub fn run() -> Result<()> {
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
             is_kept: Cell::default(),
+            kept: RefCell::default(),
             theme: Cell::new(&LIGHT),
             mono,
             fonts: RefCell::new(create_fonts(GetDpiForWindow(hwnd) as i32)),
@@ -417,12 +420,13 @@ pub fn run() -> Result<()> {
             SetPropW(hwnd, GUIDE_MARK, Some(HANDLE(1 as _)))?;
         }
         // Another window may have the files from last time.
-        let reopens = !is_apart && !is_new && !family.has_window();
+        let is_first = !is_apart && !family.has_window();
+        let reopens = is_first && !is_new;
         if !is_apart {
             // Before the files are read: that can end in a message, and then others can already bring theirs.
             family.join(hwnd);
         }
-        app.start(&files, is_new, reopens)?;
+        app.start(&files, is_new, is_first, reopens)?;
         drop(lock);
         if is_on_top {
             app.switch_on_top();
@@ -467,7 +471,7 @@ pub fn run() -> Result<()> {
 }
 
 impl App {
-    fn start(&self, files: &[PathBuf], is_new: bool, reopens: bool) -> Result<()> {
+    fn start(&self, files: &[PathBuf], is_new: bool, is_first: bool, reopens: bool) -> Result<()> {
         unsafe {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
@@ -491,8 +495,8 @@ impl App {
             self.settings.borrow_mut().view = View::Preview;
             self.update_status();
         } else {
-            if reopens && self.settings.borrow().reopen {
-                self.reopen(files.is_empty());
+            if is_first {
+                self.reopen(reopens && self.settings.borrow().reopen, files.is_empty());
             }
             for file in files {
                 self.open_file(file);
@@ -1295,6 +1299,8 @@ impl App {
             self.family.join(self.hwnd);
         }
         self.leave_preview();
+        // The text that was here is given up.
+        self.forget_kept();
         // A new document is of the kind that was there before, and a file that is only read again stays as it is.
         let is_other = path.filter(|path| self.path.borrow().as_deref() != Some(path));
         let kind = is_other.map_or(self.kind(), |path| kind_of(path, content));
@@ -1380,6 +1386,7 @@ impl App {
         self.saved_encoding.set(encoding);
         self.stamp.set(files::stamp(path));
         self.is_kept.set(false);
+        self.forget_kept();
         self.sci.send(SCI_SETSAVEPOINT, 0, 0);
         self.update_title();
         self.update_status();
@@ -2993,7 +3000,7 @@ impl App {
             // What is being asked is about the document in use, and so that one has to stay.
             WM_QUERYENDSESSION if self.is_asking() => return Some(LRESULT(!self.is_any_unsaved() as isize)),
             WM_CLOSE if self.is_asking() => {}
-            WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard_all() as isize)),
+            WM_QUERYENDSESSION => return Some(LRESULT(self.may_close() as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question
             // about unsaved changes was already asked by the message above.
             WM_ENDSESSION if wparam.0 != 0 => {
@@ -3006,7 +3013,7 @@ impl App {
                 }
             }
             WM_CLOSE => {
-                if self.may_discard_all() {
+                if self.may_close() {
                     // Its view and its place are not those of documents.
                     if !self.shows_guide() {
                         self.save_settings();

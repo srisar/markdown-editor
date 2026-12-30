@@ -30,4 +30,5 @@ pub mod table;
 pub mod tabs;
 pub mod text;
 pub mod typing;
+pub mod unsaved;
 pub mod update;

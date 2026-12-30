@@ -51,6 +51,7 @@ fn settings_round_trip() {
         files_in_new_window: true,
         folders_in_new_window: false,
         reopen: true,
+        keep_unsaved: false,
         open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
         front: 1,
         spots: vec![Spot { line: 4, column: 12, top: 2 }, Spot::default()],

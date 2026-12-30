@@ -27,7 +27,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 ## Features
 
 - **Type in the preview:** click in the text and write, as in a word processor. Tables, lists, quotes and code blocks can be changed there too, and the markdown stays tidy.
-- **Tabs:** keep many files open in one window. A double click in Windows opens a file there too, and Stryk starts with the files from last time, where you were in them.
+- **Tabs:** keep many files open in one window. A double click in Windows opens a file there too, and Stryk starts with the files from last time, where you were in them, and with the text you hadn't saved.
 - **A file explorer:** drop a folder on the window and its files are beside the text. Find one by a few letters of its name, and make, rename and delete files and folders without leaving Stryk.
 - **Three views:** editor, preview, or both side by side, which scroll together.
 - **Everything has a button:** headings, lists, tables, links, pictures, notes and tips, code blocks and footnotes. And a shortcut, if you prefer the keyboard.

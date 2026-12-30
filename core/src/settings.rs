@@ -143,8 +143,14 @@ pub struct Spot {
     pub top: usize,
 }
 
+impl std::fmt::Display for Spot {
+    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(out, "{}:{}:{}", self.line, self.column, self.top)
+    }
+}
+
 impl Spot {
-    fn read(text: &str) -> Spot {
+    pub fn read(text: &str) -> Spot {
         let mut numbers = text.split(':').map(|part| part.trim().parse().unwrap_or(0));
         let mut next = || numbers.next().unwrap_or(0);
         Spot { line: next(), column: next(), top: next() }
@@ -223,6 +229,8 @@ pub struct Settings {
     pub folders_in_new_window: bool,
     /// Open the files again that were open the last time.
     pub reopen: bool,
+    /// Keep text that isn't saved until the next time, and don't ask when the last window is closed.
+    pub keep_unsaved: bool,
     /// These files, in their order, and which of them was in front.
     pub open: Vec<String>,
     pub front: usize,
@@ -302,6 +310,7 @@ impl Default for Settings {
             files_in_new_window: false,
             folders_in_new_window: true,
             reopen: true,
+            keep_unsaved: true,
             open: Vec::new(),
             front: 0,
             spots: Vec::new(),
@@ -420,6 +429,7 @@ impl Settings {
                 ("files_in_new_window", _) => read_bool(value, &mut s.files_in_new_window),
                 ("folders_in_new_window", _) => read_bool(value, &mut s.folders_in_new_window),
                 ("reopen", _) => read_bool(value, &mut s.reopen),
+                ("keep_unsaved", _) => read_bool(value, &mut s.keep_unsaved),
                 ("open", _) => s.open.push(value.to_string()),
                 ("open_at", _) => s.spots.push(Spot::read(value)),
                 ("front", _) => s.front = value.parse().unwrap_or(0),
@@ -500,6 +510,7 @@ impl Settings {
             ("scroll_past_end", self.scroll_past_end),
             ("same_word", self.same_word),
             ("reopen", self.reopen),
+            ("keep_unsaved", self.keep_unsaved),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
             ("minimap", self.minimap),
@@ -553,8 +564,8 @@ impl Settings {
             for path in &self.open {
                 out += &format!("open={path}\n");
             }
-            for Spot { line, column, top } in &self.spots {
-                out += &format!("open_at={line}:{column}:{top}\n");
+            for spot in &self.spots {
+                out += &format!("open_at={spot}\n");
             }
             out += &format!("front={}\n", self.front);
         }

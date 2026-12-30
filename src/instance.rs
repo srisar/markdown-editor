@@ -106,6 +106,11 @@ impl Family {
         windows().iter().any(|(_, family)| family & !ADMIN == self.0 & !ADMIN)
     }
 
+    /// Whether there is another window with the same settings than this one.
+    pub fn has_other(self, own: HWND) -> bool {
+        windows().iter().any(|(window, family)| *window != own && family & !ADMIN == self.0 & !ADMIN)
+    }
+
     fn last_used(self) -> Option<HWND> {
         self.windows().max_by_key(|window| unsafe { GetPropW(*window, USED) }.0 as usize)
     }

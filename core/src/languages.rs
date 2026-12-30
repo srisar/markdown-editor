@@ -48,6 +48,12 @@ pub enum Kind {
     Code(&'static Language),
 }
 
+impl std::fmt::Debug for Kind {
+    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        out.write_str(self.name())
+    }
+}
+
 impl PartialEq for Kind {
     fn eq(&self, other: &Kind) -> bool {
         match (self, other) {
@@ -65,6 +71,12 @@ impl Kind {
             Kind::Plain => "Plain text",
             Kind::Code(language) => language.name,
         }
+    }
+
+    /// The one that has this name.
+    pub fn named(name: &str) -> Option<Kind> {
+        let plain = [Kind::Markdown, Kind::Plain].into_iter().find(|kind| kind.name() == name);
+        plain.or_else(|| named(name).map(Kind::Code))
     }
 }
 

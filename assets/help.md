@@ -77,8 +77,9 @@ Files that you open in Windows get a tab in the window that has their folder, or
 get a window of their own. **File > Settings > Files** can change both. **File > New window** opens another window.
 If there are more tabs than fit, turn the mouse wheel over them, or click the arrow at the end for a list.
 
-When Stryk starts, it opens the files from last time, each where you were in it. **File > Settings > Files** switches
-that off.
+When Stryk starts, it opens the files from last time, each where you were in it. Text that you haven't saved comes back
+too, also in new documents, so closing the last window doesn't ask about it. The files themselves only change when you
+save. **File > Settings > Files** switches both off.
 
 **File > Settings > Windows** can add **Open with Stryk** to the menu that Windows shows when you right click on a file
 or folder, or take it away. In Windows 11 it is below **Show more options**. Shift and a right click shows that menu at

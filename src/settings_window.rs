@@ -143,7 +143,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 22] = [
+const CHECKS: [(&str, Get<bool>); 23] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -166,6 +166,7 @@ const CHECKS: [(&str, Get<bool>); 22] = [
     ("Open the last folder", |settings| &mut settings.explorer_reopen),
     ("Scroll past the last line", |settings| &mut settings.scroll_past_end),
     ("Mark a selected word everywhere", |settings| &mut settings.same_word),
+    ("Keep text that isn't saved, and don't ask when closing", |settings| &mut settings.keep_unsaved),
 ];
 /// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap,
 /// files, the explorer and the editor again.
@@ -179,6 +180,7 @@ const HIDDEN: usize = 18;
 const LAST_FOLDER: usize = 19;
 const PAST_END: usize = 20;
 const SAME_WORD: usize = 21;
+const KEEP: usize = 22;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -453,6 +455,7 @@ pub fn show(
     let mut files = Page::new();
     files.section(&dialog, icons::HISTORY, "When Stryk starts", "The tabs you had open when you closed it.")?;
     files.checks(&dialog, REOPEN..REOPEN + 1, &mut settings)?;
+    files.checks(&dialog, KEEP..KEEP + 1, &mut settings)?;
     let help = "With a double click or a right click. An empty window is used before a new one.";
     files.section(&dialog, icons::NEW_WINDOW, "When you open something in Windows", help)?;
     files.list(&dialog, FILES_IN, "Show files in", &PLACES, settings.files_in_new_window as usize)?;
