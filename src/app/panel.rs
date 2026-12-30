@@ -1,0 +1,585 @@
+//! The panel below the text. So far it has one page, the search in all files. Another one would get its name beside
+//! that one, in the row at the top.
+use super::explorer::{hover, track_leaving, write};
+use super::searching::Search;
+use super::tab_bar::{Skin, draw_row};
+use super::*;
+use crate::canvas::{Canvas, Round, mix};
+use crate::gloss::{EDGE, ROUND};
+use crate::tip::Tip;
+
+/// Sizes at 96 dots per inch: the least height of the panel, what is left for the text, and how much of the upper edge
+/// can be dragged.
+const LEAST: i32 = 90;
+const TEXT: i32 = 90;
+const GRIP: i32 = 4;
+/// In the row at the top: before its first part, between two parts, the box to write in, and a button.
+const PAD: i32 = 12;
+const GAP: i32 = 10;
+const FIELD: i32 = 320;
+const LEAST_FIELD: i32 = 110;
+/// The box gives up some of its width for the number of matches, but not below the second of these.
+const COUNT: i32 = 170;
+const SHORT_FIELD: i32 = 180;
+const FIELD_HEIGHT: i32 = 26;
+const BUTTON: i32 = 28;
+const BUTTON_HEIGHT: i32 = 24;
+/// A narrower panel doesn't have the name of the page.
+const WIDE: i32 = 460;
+/// Of the button in the status bar that opens the panel: before the icon, for the icon, and after the name.
+const OPENER_PAD: i32 = 10;
+const OPENER_ICON: i32 = 24;
+/// In a narrower window, that button has no name.
+const WIDE_WINDOW: i32 = 560;
+/// The line at the top of that button while the panel is open.
+const OPEN_LINE: i32 = 2;
+
+const NAME: &str = "Search";
+
+/// What can be clicked in the row at the top.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Case,
+    Word,
+    More,
+    Close,
+    /// The edge towards the text, for the height.
+    Edge,
+}
+
+pub(super) struct Panel {
+    pub hwnd: HWND,
+    pub search: Search,
+    tip: Tip,
+    /// For the button in the status bar, which is in the main window.
+    opener_tip: Tip,
+    /// Whether it is wanted. There can be no room for it.
+    is_shown: Cell<bool>,
+    hot: Cell<Option<Part>>,
+    pressed: Cell<Option<Part>>,
+    /// How far from the edge the mouse took it.
+    grip: Cell<i32>,
+    /// What had the keyboard when another window came to the front.
+    had_focus: Cell<Option<HWND>>,
+}
+
+impl Panel {
+    pub fn new(parent: HWND, instance: HINSTANCE) -> Result<Panel> {
+        unsafe {
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(procedure),
+                hInstance: instance,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpszClassName: w!("StrykPanel"),
+                ..Default::default()
+            };
+            RegisterClassExW(&class);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("StrykPanel"), w!(""), WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 0, 0,
+                Some(parent), None, Some(instance), None,
+            )?;
+            Ok(Panel {
+                hwnd,
+                search: Search::new(hwnd, instance)?,
+                tip: Tip::new(hwnd),
+                opener_tip: Tip::new(parent),
+                is_shown: Cell::default(),
+                hot: Cell::default(),
+                pressed: Cell::default(),
+                grip: Cell::default(),
+                had_focus: Cell::default(),
+            })
+        }
+    }
+
+    pub fn set_look(&self, look: &menu::Look, code_font: &str) {
+        self.tip.set_look(look);
+        self.opener_tip.set_look(look);
+        self.search.set_look(look, code_font);
+        self.redraw();
+    }
+
+    pub fn redraw(&self) {
+        self.redraw_top();
+        self.search.list.redraw();
+    }
+
+    pub fn redraw_top(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    /// Whether the keyboard works in the panel when it is in this window.
+    pub fn is_part(&self, window: HWND) -> bool {
+        [self.search.edit, self.search.list.hwnd].contains(&window)
+    }
+
+    pub fn has_focus(&self) -> bool {
+        self.is_part(unsafe { GetFocus() })
+    }
+
+    pub fn remember_focus(&self) {
+        self.had_focus.set(Some(unsafe { GetFocus() }).filter(|window| self.is_part(*window)));
+    }
+
+    /// Gives the keyboard back to what had it. Returns false if that isn't in the panel.
+    pub fn restore_focus(&self) -> bool {
+        let back = self.had_focus.take().filter(|window| unsafe { IsWindowVisible(*window) }.as_bool());
+        if let Some(window) = back {
+            let _ = unsafe { SetFocus(Some(window)) };
+        }
+        back.is_some()
+    }
+
+    fn size(&self) -> (i32, i32) {
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        (client.right, client.bottom)
+    }
+}
+
+/// Where everything in the row at the top goes.
+#[derive(Debug, PartialEq)]
+struct Places {
+    name: Option<RECT>,
+    field: RECT,
+    case: RECT,
+    word: RECT,
+    /// For how many matches there are.
+    count: RECT,
+    more: RECT,
+    close: RECT,
+}
+
+/// `name` is the width of the name, and `room` where the parts can be in the height.
+fn places(width: i32, name: i32, room: std::ops::Range<i32>, scale: impl Fn(i32) -> i32) -> Places {
+    let at = |left: i32, width: i32, height: i32| {
+        let top = (room.start + room.end - height) / 2;
+        RECT { left, top, right: left + width, bottom: top + height }
+    };
+    let (gap, button, high) = (scale(GAP), scale(BUTTON), scale(BUTTON_HEIGHT));
+    let close = at(width - scale(EDGE) - button, button, high);
+    let more = at(close.left - button, button, high);
+    let has_name = width >= scale(WIDE);
+    let start = scale(PAD) + if has_name { name + gap } else { 0 };
+    let buttons = scale(EDGE) + 2 * button;
+    let most = more.left - start - buttons - gap;
+    let beside_count = (most - gap - scale(COUNT)).max(scale(SHORT_FIELD));
+    let wide = most.min(beside_count).min(scale(FIELD)).max(scale(LEAST_FIELD));
+    let field = at(start, wide, scale(FIELD_HEIGHT));
+    let case = at(field.right + scale(EDGE), button, high);
+    let word = at(case.right, button, high);
+    let left = word.right + gap;
+    let count = RECT { left, right: (more.left - gap).max(left), top: room.start, bottom: room.end };
+    let name = has_name.then(|| RECT { left: scale(PAD), right: scale(PAD) + name, top: room.start, bottom: room.end });
+    Places { name, field, case, word, count, more, close }
+}
+
+extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    app()
+        .filter(|app| app.panel.hwnd == hwnd)
+        .and_then(|app| app.panel_message(message, wparam, lparam))
+        .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, message, wparam, lparam) })
+}
+
+impl App {
+    /// How high the panel is now, or 0 without one.
+    pub(super) fn panel_height(&self) -> i32 {
+        if !self.panel.is_shown.get() || self.shows_guide() {
+            return 0;
+        }
+        let room = self.client().bottom - self.scale(STATUS) - self.top();
+        let (wanted, most) = (self.scale(self.settings.borrow().panel_height), room - self.scale(TEXT));
+        if most < self.scale(LEAST) { 0 } else { wanted.clamp(self.scale(LEAST), most) }
+    }
+
+    /// Where the text ends, above the panel and the status bar.
+    pub(super) fn text_bottom(&self) -> i32 {
+        self.client().bottom - self.scale(STATUS) - self.panel_height()
+    }
+
+    pub(super) fn set_panel_look(&self) {
+        let font = self.settings.borrow().editor_font.name.clone();
+        self.panel.set_look(&self.menu_look(), if font.is_empty() { EDITOR_FONT } else { &font });
+    }
+
+    /// Returns false if there is no room for it.
+    pub(super) fn show_panel(&self) -> bool {
+        self.panel.is_shown.set(true);
+        self.arrange();
+        let has_room = self.panel_height() > 0;
+        if !has_room {
+            self.hide_panel();
+            self.notify("The window is too low for the panel");
+        }
+        has_room
+    }
+
+    pub(super) fn hide_panel(&self) {
+        if !self.panel.is_shown.replace(false) {
+            return;
+        }
+        self.stop_searching();
+        self.drop_other_results();
+        self.arrange();
+        self.look_up();
+    }
+
+    pub(super) fn is_panel_shown(&self) -> bool {
+        self.panel.is_shown.get()
+    }
+
+    // ---- The button in the status bar
+
+    /// Where the button is that opens the panel and closes it, at the left of the status bar.
+    pub(super) fn opener(&self) -> Option<RECT> {
+        if !self.has_folder() || self.shows_guide() {
+            return None;
+        }
+        let (client, look) = (self.client(), self.menu_look());
+        let has_name = client.right >= look.scale(WIDE_WINDOW);
+        let name = if has_name { look.text_width(NAME) + look.scale(OPENER_PAD) } else { look.scale(EDGE) };
+        let right = look.scale(OPENER_PAD) + look.scale(OPENER_ICON) + name;
+        let top = client.bottom - look.scale(STATUS) + look.scale(1).max(1);
+        Some(RECT { left: 0, top, right, bottom: client.bottom })
+    }
+
+    pub(super) fn use_opener(&self) {
+        if self.panel_height() > 0 { self.hide_panel() } else { self.search_files() }
+    }
+
+    /// Shows or hides what the button is for.
+    pub(super) fn set_opener_hot(&self, is_hot: bool) {
+        match self.opener().filter(|_| is_hot) {
+            Some(area) => self.panel.opener_tip.show(0, area, "Search in all files (Ctrl+Shift+F)"),
+            None => self.panel.opener_tip.hide(),
+        }
+    }
+
+    pub(super) fn draw_opener(&self, dc: HDC, is_hot: bool) {
+        let Some(area) = self.opener() else { return };
+        let (look, is_open) = (self.menu_look(), self.panel_height() > 0);
+        let theme = look.theme();
+        let fill = |area: RECT, colour: u32| unsafe {
+            let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
+            FillRect(dc, &area, brush);
+            let _ = DeleteObject(brush.into());
+        };
+        if is_hot || is_open {
+            fill(area, theme.hover);
+        }
+        if is_open {
+            fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
+        }
+        let colour = if is_hot || is_open { theme.text } else { theme.muted };
+        let own = icons::colour(icons::SEARCH_FILES, theme.dark).filter(|_| look.coloured.get());
+        let left = look.scale(OPENER_PAD);
+        let icon = RECT { left, right: left + look.scale(OPENER_ICON), ..area };
+        let line = DT_SINGLELINE | DT_VCENTER;
+        unsafe {
+            write(dc, icons::SEARCH_FILES, look.small_icons, icon, own.unwrap_or(colour), line);
+            if area.right > icon.right + look.scale(EDGE) {
+                write(dc, NAME, look.text, RECT { left: icon.right, ..area }, colour, line);
+            }
+        }
+    }
+
+    // ---- Its place
+
+    /// Positions the panel below the text and what is in it.
+    pub(super) fn arrange_panel(&self) {
+        let (panel, height) = (&self.panel, self.panel_height());
+        let is_full = self.settings.borrow().panel_full_width;
+        let across = if is_full { 0..self.client().right } else { self.text_area() };
+        if height == 0 {
+            let had_focus = panel.has_focus();
+            unsafe {
+                let _ = ShowWindow(panel.hwnd, SW_HIDE);
+            }
+            if had_focus {
+                self.focus_document();
+            }
+            return;
+        }
+        let (top, width) = (self.text_bottom(), across.end - across.start);
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        unsafe {
+            let _ = SetWindowPos(panel.hwnd, None, across.start, top, width, height, flags);
+        }
+        let look = self.menu_look();
+        let frame = self.panel_places().field;
+        panel.search.place_field(frame, &look);
+        self.arrange_results();
+        panel.redraw();
+    }
+
+    /// Below the row at the top.
+    pub(super) fn panel_room(&self) -> RECT {
+        let (width, height) = self.panel.size();
+        RECT { left: 0, top: self.panel_top() + self.scale(EDGE), right: width, bottom: height }
+    }
+
+    /// How high the row at the top is, with the line above it.
+    fn panel_top(&self) -> i32 {
+        self.scale(1).max(1) + self.tab_row_height()
+    }
+
+    fn panel_places(&self) -> Places {
+        let (look, room, line) = (self.menu_look(), self.tab_room(), self.scale(1).max(1));
+        let name = look.text_width(NAME) + look.scale(2);
+        places(self.panel.size().0, name, room.start + line..room.end + line, |size| self.scale(size))
+    }
+
+    fn panel_part_at(&self, x: i32, y: i32) -> Option<Part> {
+        if y < self.scale(GRIP) {
+            return Some(Part::Edge);
+        }
+        let is_in = |area: RECT| (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
+        let places = self.panel_places();
+        let parts = [
+            (Part::Case, places.case),
+            (Part::Word, places.word),
+            (Part::More, places.more),
+            (Part::Close, places.close),
+        ];
+        parts.into_iter().find(|(_, area)| is_in(*area)).map(|(part, _)| part)
+    }
+
+    fn set_hot_in_panel(&self, part: Option<Part>) {
+        let panel = &self.panel;
+        if panel.hot.replace(part) == part {
+            return;
+        }
+        panel.redraw_top();
+        let places = self.panel_places();
+        match part {
+            Some(Part::Case) => panel.tip.show(0, places.case, "Match case (Alt+C)"),
+            Some(Part::Word) => panel.tip.show(1, places.word, "Whole word (Alt+W)"),
+            Some(Part::Close) => panel.tip.show(2, places.close, "Close (Esc)"),
+            Some(Part::More) => panel.tip.show(3, places.more, "More"),
+            _ => panel.tip.hide(),
+        }
+    }
+
+    /// What can be chosen for the panel.
+    fn show_panel_menu(&self) {
+        let Ok(mut menu) = Menu::new() else { return };
+        let is_full = self.settings.borrow().panel_full_width;
+        menu.item(cmd::PANEL_FULL_WIDTH, "Full width", true, is_full);
+        menu.item(cmd::PANEL_TEXT_WIDTH, "Same width as the text", true, !is_full);
+        menu.separator();
+        let leaves_out = !self.settings.borrow().search_ignored;
+        menu.item(cmd::SEARCH_IGNORED, "Leave out what .gitignore lists", true, leaves_out);
+        menu.separator();
+        menu.item(cmd::EXPLORER_SETTINGS, "Panel settings…", true, false);
+        self.panel.tip.hide();
+        let area = self.panel_places().more;
+        let mut at = POINT { x: area.left, y: area.bottom + self.scale(2) };
+        unsafe {
+            let _ = ClientToScreen(self.panel.hwnd, &mut at);
+        }
+        let chosen = menu.show(self.hwnd, at.x, at.y, &self.menu_look());
+        self.set_hot_in_panel(None);
+        if let Some(command) = chosen {
+            self.command(command);
+        }
+    }
+
+    pub(super) fn set_panel_width(&self, is_full: bool) {
+        if self.settings.borrow().panel_full_width != is_full {
+            self.settings.borrow_mut().panel_full_width = is_full;
+            self.arrange();
+        }
+    }
+
+    /// Follows the mouse with the upper edge. `y` is a place in the panel.
+    fn drag_panel_edge(&self, y: i32) {
+        let height = self.panel.size().1 - y + self.panel.grip.get();
+        let most = self.client().bottom - self.scale(STATUS) - self.top() - self.scale(TEXT);
+        let (least, dots) = (self.scale(LEAST), unsafe { GetDpiForWindow(self.hwnd) } as i32);
+        let wanted = (height.clamp(least, most.max(least)) * 96 + dots / 2) / dots;
+        if self.settings.borrow().panel_height != wanted {
+            self.settings.borrow_mut().panel_height = wanted;
+            self.arrange_for_drag();
+        }
+    }
+
+    fn panel_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let panel = &self.panel;
+        let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+        match message {
+            WM_ERASEBKGND => return Some(LRESULT(1)),
+            WM_PAINT => self.paint_panel(),
+            WM_DRAWITEM => self.draw_result(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) }),
+            WM_COMMAND if lparam.0 == panel.search.edit.0 as isize => {
+                if (wparam.0 >> 16) as u32 == EN_CHANGE {
+                    self.search_typed();
+                }
+            }
+            WM_TIMER => self.search_waited(wparam.0),
+            WM_CTLCOLOREDIT => unsafe {
+                let (dc, look) = (HDC(wparam.0 as _), self.menu_look());
+                let colour = COLORREF(bgr(look.theme().editor) as u32);
+                SetTextColor(dc, COLORREF(bgr(look.theme().text) as u32));
+                SetBkColor(dc, colour);
+                SetDCBrushColor(dc, colour);
+                return Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize));
+            },
+            WM_CTLCOLORLISTBOX => unsafe {
+                SetDCBrushColor(HDC(wparam.0 as _), COLORREF(bgr(self.theme.get().bar) as u32));
+                return Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize));
+            },
+            WM_BAR_MOVED => panel.search.list.scroll_to(wparam.0),
+            WM_MOUSEWHEEL => panel.search.list.turn_wheel(wparam),
+            WM_SETCURSOR => {
+                let mut at = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut at);
+                    let _ = ScreenToClient(panel.hwnd, &mut at);
+                    if wparam.0 != panel.hwnd.0 as usize || at.y >= self.scale(GRIP) {
+                        return None;
+                    }
+                    SetCursor(LoadCursorW(None, IDC_SIZENS).ok());
+                }
+                return Some(LRESULT(1));
+            }
+            WM_MOUSEMOVE if panel.pressed.get() == Some(Part::Edge) => self.drag_panel_edge(y),
+            WM_MOUSEMOVE => {
+                self.set_hot_in_panel(self.panel_part_at(x, y));
+                track_leaving(panel.hwnd);
+            }
+            WM_MOUSELEAVE => self.set_hot_in_panel(None),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.panel_part_at(x, y) == Some(Part::More) => {
+                self.show_panel_menu();
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                panel.pressed.set(self.panel_part_at(x, y));
+                panel.grip.set(y);
+                unsafe { SetCapture(panel.hwnd) };
+                panel.redraw_top();
+            }
+            WM_LBUTTONUP => {
+                let pressed = panel.pressed.take();
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                match pressed {
+                    Some(Part::Edge) => self.sync_viewer(),
+                    Some(Part::More) => {}
+                    _ if self.panel_part_at(x, y) != pressed => {}
+                    Some(Part::Case) => self.switch_search_option(true),
+                    Some(Part::Word) => self.switch_search_option(false),
+                    Some(Part::Close) => self.hide_panel(),
+                    // Beside the parts, such as in the frame around the box.
+                    None => panel.search.focus(false),
+                }
+            }
+            WM_CAPTURECHANGED => {
+                panel.pressed.set(None);
+                panel.redraw_top();
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+
+    fn paint_panel(&self) {
+        let (panel, look) = (&self.panel, self.menu_look());
+        let (theme, gloss, (width, height)) = (look.theme(), look.gloss(), panel.size());
+        let (pixel, skin, places) = (look.scale(1).max(1), Skin::of(&look), self.panel_places());
+        let whole = RECT { left: 0, top: 0, right: width, bottom: height };
+        let mut canvas = Canvas::new(width, height);
+        canvas.fill(whole, &[theme.bar]);
+        canvas.fill(RECT { bottom: pixel, ..whole }, &[skin.border]);
+        draw_row(&mut canvas, RECT { top: pixel, bottom: self.panel_top(), ..whole }, skin, |size| look.scale(size));
+        let (case, word) = panel.search.options();
+        let round = Round::all(look.scale(ROUND));
+        for (part, area, is_on) in [
+            (Part::Case, places.case, case),
+            (Part::Word, places.word, word),
+            (Part::More, places.more, false),
+            (Part::Close, places.close, false),
+        ] {
+            if is_on {
+                let behind = mix(skin.back[0], skin.back[1], 128);
+                canvas.shape(area, round, &[mix(behind, gloss.accent, 90)], 256);
+            } else if panel.hot.get() == Some(part) {
+                canvas.shape(area, round, &[skin.hover.0], skin.hover.1);
+            }
+        }
+        let has_focus = unsafe { GetFocus() } == panel.search.edit;
+        look.draw_box(&mut canvas, places.field, has_focus.then_some(gloss.accent));
+        let colour = |is_on: bool| if is_on { theme.text } else { theme.muted };
+        let half = look.text_width("ab") / 2 + look.scale(1);
+        let middle = (places.word.left + places.word.right) / 2;
+        let top = (places.word.top + places.word.bottom + look.text_height()) / 2 - look.scale(1);
+        let below = RECT { left: middle - half, top, right: middle + half, bottom: top + pixel };
+        canvas.fill(below, &[colour(word)]);
+        unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            let screen = BeginPaint(panel.hwnd, &mut paint);
+            // In one go, so that the background never shows without the text.
+            let dc = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, width.max(1), height.max(1));
+            let before = SelectObject(dc, bitmap.into());
+            canvas.show(dc);
+            let line = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+            if let Some(name) = places.name {
+                write(dc, NAME, look.text, name, theme.text, line);
+            }
+            let icon = RECT { right: places.field.left + look.scale(ICON), ..places.field };
+            write(dc, icons::FIND, look.small_icons, icon, theme.muted, DT_CENTER | line);
+            write(dc, "Aa", look.text, places.case, colour(case), DT_CENTER | line);
+            write(dc, "ab", look.text, places.word, colour(word), DT_CENTER | line);
+            write(dc, icons::MORE, look.icons, places.more, theme.muted, DT_CENTER | line);
+            write(dc, icons::CLOSE, look.small_icons, places.close, theme.muted, DT_CENTER | line);
+            write(dc, &self.search_summary(), look.text, places.count, theme.muted, line);
+            if let Some(hint) = self.search_hint() {
+                let room = self.panel_room();
+                let area = RECT { left: look.scale(PAD), top: room.top + look.scale(EDGE), ..room };
+                write(dc, &hint, look.text, area, theme.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+            let _ = BitBlt(screen, 0, 0, width, height, Some(dc), 0, 0, SRCCOPY);
+            SelectObject(dc, before);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+            let _ = EndPaint(panel.hwnd, &paint);
+        }
+    }
+}
+
+/// The room for the icon in the box.
+pub(super) const ICON: i32 = 28;
+
+/// Behind a row under the mouse.
+pub(super) fn hover_colour(look: &menu::Look) -> u32 {
+    hover(look)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_parts_fit_beside_each_other() {
+        for dpi in [96, 120, 144, 192] {
+            let scale = |size: i32| size * dpi / 96;
+            for width in [320, 400, 460, 580, 700, 2000] {
+                let places = places(scale(width), scale(42), 0..scale(30), scale);
+                let row = [places.field, places.case, places.word, places.count, places.more, places.close];
+                assert!(row.windows(2).all(|two| two[0].right <= two[1].left), "{width} at {dpi}: {places:?}");
+                assert!(places.name.is_none_or(|name| name.right < places.field.left));
+                assert_eq!(places.name.is_some(), width >= 460);
+                // "10,878 matches in 98 files" is seen where the box doesn't need the room.
+                let count = places.count.right - places.count.left;
+                assert!(count >= scale(170) || width < 580, "{width} at {dpi}: {count}");
+                assert!(places.close.right < scale(width) && places.field.right - places.field.left >= scale(110));
+            }
+        }
+    }
+}

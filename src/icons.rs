@@ -142,6 +142,7 @@ icons! {
     NEW_FILE = "\u{EAA0}";
     NEW_FOLDER = "\u{EAAB}";
     CLOSE_FOLDER = "\u{EAAC}";
+    SEARCH_FILES = "\u{EEA9}";
 }
 
 /// The icon of a command in a menu.
@@ -173,6 +174,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::COLUMN_LEFT => ARROW_LEFT,
         cmd::COLUMN_RIGHT => ARROW_RIGHT,
         cmd::FIND | cmd::FIND_FILE => FIND,
+        cmd::SEARCH_FILES => SEARCH_FILES,
         cmd::FIND_NEXT => DOWN,
         cmd::FIND_PREVIOUS => UP,
         cmd::REPLACE => REPLACE,
@@ -268,7 +270,7 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         FILE_CODE => [0x6A37C2, 0xC3A2FF],
         INDENT => [0x0B6E63, 0x5CCFB4],
         WINDOW | MOUSE => [0x6A37C2, 0xC3A2FF],
-        FIND | REPLACE | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
+        FIND | REPLACE | SEARCH_FILES | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
         ROW_ABOVE | ROW_BELOW | COLUMN_BEFORE | COLUMN_AFTER => [0x0B6E63, 0x5CCFB4],
         UPDATES | BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],
         HELP | QUOTE | CODE_BLOCK | FOOTNOTE | DARK | COLOURS | IMPORTANT => [0x6A37C2, 0xC3A2FF],

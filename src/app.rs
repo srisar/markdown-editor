@@ -42,8 +42,10 @@ mod code_editing;
 mod explorer;
 mod finding;
 mod minimap;
+mod panel;
 mod plain_text;
 mod preview_editing;
+mod searching;
 mod source;
 mod start_page;
 mod tab_bar;
@@ -58,12 +60,14 @@ use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown, WM_FIELD_PAINTED};
 use crate::folder;
+use crate::hunt;
 use crate::icons;
 use crate::instance::{self, Family};
 use crate::link_box::{self, Answer};
 use crate::menu::{self, Menu};
 use crate::menu_bar::MenuBar;
 use crate::sci::*;
+use crate::row_list::RowList;
 use crate::script_fonts::{self, ScriptFonts};
 use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED, WM_MARK_PRESSED};
 use crate::settings_window;
@@ -96,6 +100,8 @@ const WM_FOLDER_CHANGED: u32 = WM_APP + 6;
 /// `lparam` is a `Box<folder::Walked>`.
 const WM_FOLDER_WALKED: u32 = WM_APP + 7;
 // `WM_APP + 8` is `WM_FIELD_PAINTED`.
+/// `lparam` is a `Box<hunt::Catch>`.
+const WM_SEARCHED: u32 = WM_APP + 9;
 /// How long to wait for others that start at the same time, in milliseconds.
 const WAIT_FOR_OTHERS: u32 = 5000;
 
@@ -162,6 +168,7 @@ pub struct App {
     tab: Cell<usize>,
     tab_bar: tab_bar::TabBar,
     explorer: explorer::Explorer,
+    panel: panel::Panel,
     /// Whether the document is only there because there always has to be one, and nobody asked for it.
     no_file: Cell<bool>,
     start_page: start_page::StartPage,
@@ -173,6 +180,8 @@ pub struct App {
     /// Whether all line ends were changed, which can be undone.
     is_converted: Cell<bool>,
     stamp: Cell<Option<Stamp>>,
+    /// Whether the user kept the text when the file was deleted and another one took its place.
+    is_kept: Cell<bool>,
     theme: Cell<&'static Theme>,
     /// The default font for code in the preview.
     mono: &'static str,
@@ -344,11 +353,13 @@ pub fn run() -> Result<()> {
             tab: Cell::new(0),
             tab_bar: tab_bar::TabBar::new(hwnd, instance)?,
             explorer: explorer::Explorer::new(hwnd, instance)?,
+            panel: panel::Panel::new(hwnd, instance)?,
             no_file: Cell::new(true),
             start_page: Default::default(),
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
+            is_kept: Cell::default(),
             theme: Cell::new(&LIGHT),
             mono,
             fonts: RefCell::new(create_fonts(GetDpiForWindow(hwnd) as i32)),
@@ -401,7 +412,9 @@ pub fn run() -> Result<()> {
                 app.dropped(HDROP(message.wParam.0 as _));
                 continue;
             }
-            let is_elsewhere = app.find.is_field(message.hwnd) || app.explorer.is_part(message.hwnd);
+            let window = message.hwnd;
+            let is_elsewhere =
+                app.find.is_field(window) || app.explorer.is_part(window) || app.panel.is_part(window);
             let accelerators = if is_elsewhere { searching } else { accelerators };
             if app.find_key(&message)
                 || TranslateAcceleratorW(hwnd, accelerators, &message) != 0
@@ -431,8 +444,11 @@ impl App {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
             self.sci.send(SCI_SETDRAGDROPENABLED, 0, 0);
-            let panel = [self.tab_bar.hwnd, self.explorer.hwnd, self.explorer.list];
-            for window in [self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd].into_iter().chain(panel) {
+            let search = &self.panel.search;
+            for window in [
+                self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd, self.explorer.hwnd,
+                self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit,
+            ] {
                 DragAcceptFiles(window, true);
             }
         }
@@ -561,7 +577,10 @@ impl App {
         let (top, tabs) = (self.top(), self.tab_bar_height());
         let (area, before) = (self.text_area(), self.tab_bar.size().0);
         let (left, width) = (area.start, area.end - area.start);
-        self.arrange_explorer(top - tabs, client.bottom - self.scale(STATUS));
+        // The panel with the search can go below the explorer too.
+        let is_full = self.settings.borrow().panel_full_width;
+        let bottom = if is_full { self.text_bottom() } else { client.bottom - self.scale(STATUS) };
+        self.arrange_explorer(top - tabs, bottom);
         unsafe {
             let shown = if tabs > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let _ = SetWindowPos(
@@ -571,7 +590,8 @@ impl App {
         if tabs > 0 {
             self.place_row((before != width).then(|| self.tab.get()));
         }
-        let height = (client.bottom - top - self.scale(STATUS)).max(0);
+        self.arrange_panel();
+        let height = (self.text_bottom() - top).max(0);
         let (editor, preview) = match self.view() {
             _ if self.is_blank() => (None, None),
             View::Editor => (Some((left, width)), None),
@@ -676,6 +696,7 @@ impl App {
         self.toolbar.set_look(&self.menu_look());
         self.tab_bar.set_look(&self.menu_look());
         self.explorer.set_look(&self.menu_look());
+        self.set_panel_look();
         self.find.set_look(&self.menu_look());
         self.map_changed();
         self.redraw();
@@ -821,7 +842,8 @@ impl App {
         self.update_status();
         let places = |settings: &Settings| {
             let map = (settings.minimap, settings.minimap_width, settings.minimap_bar, settings.minimap_side);
-            (settings.toolbar, settings.toolbar_style, settings.wrap, map, settings.explorer_side)
+            let sides = (settings.explorer_side, settings.panel_full_width);
+            (settings.toolbar, settings.toolbar_style, settings.wrap, map, sides)
         };
         if places(&before) != places(settings) {
             self.arrange();
@@ -835,6 +857,7 @@ impl App {
         }
         if (before.accent(), before.coloured_icons) != (settings.accent(), settings.coloured_icons) {
             self.explorer.redraw();
+            self.panel.redraw();
         }
         let look = |settings: &Settings| (settings.minimap_side, settings.minimap_colour, settings.minimap_background);
         if look(&before) != look(settings) {
@@ -985,7 +1008,7 @@ impl App {
                 self.draw_start_page(dc, &look);
             } else if self.view() == View::Split {
                 let x = self.splitter_x();
-                fill(area(x, bar, x + self.scale(SPLITTER), status), theme.bar);
+                fill(area(x, bar, x + self.scale(SPLITTER), self.text_bottom()), theme.bar);
             }
 
             let fonts_text = self.fonts.borrow().text;
@@ -999,9 +1022,12 @@ impl App {
                 DrawTextW(dc, &mut units, &mut area, format | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             };
             let pad = self.scale(12);
-            let line = area(pad, status + pixel, client.right - pad, client.bottom);
+            self.draw_opener(dc, self.status_hot.get() == Some(cmd::SEARCH_FILES));
+            let start = self.opener().map_or(0, |opener| opener.right) + pad;
+            let end = self.status_places().last().map_or(client.right - pad, |(_, part)| part.left);
+            let line = area(start, status + pixel, end.max(start), client.bottom);
             self.draw_status(dc, |text, area, colour, align| write(text, area, colour, fonts_text, align));
-            write(&self.notice.borrow(), line, theme.text, fonts_text, DT_LEFT);
+            write(&self.notice.borrow(), line, theme.text, fonts_text, DT_LEFT | DT_END_ELLIPSIS);
 
             let _ = BitBlt(screen, 0, 0, client.right, client.bottom, Some(dc), 0, 0, SRCCOPY);
             SelectObject(dc, before);
@@ -1114,7 +1140,8 @@ impl App {
     // ---- Files
 
     fn modified(&self) -> bool {
-        self.encoding.get() != self.saved_encoding.get() || self.sci.send(SCI_GETMODIFY, 0, 0) != 0
+        let is_changed = || self.sci.send(SCI_GETMODIFY, 0, 0) != 0;
+        self.encoding.get() != self.saved_encoding.get() || self.is_kept.get() || is_changed()
     }
 
     /// Whether a dialog or a message is open that has to be closed before going on.
@@ -1131,12 +1158,15 @@ impl App {
         path.as_deref().and_then(Path::file_name).map_or("Untitled".into(), |n| n.to_string_lossy().into())
     }
 
-    /// Offers to save unsaved changes. Returns false if the user wants to stay.
-    fn may_discard(&self) -> bool {
-        if !self.modified() {
-            return true;
-        }
-        match self.ask(&format!("Save changes to {}?", self.name()), MB_YESNOCANCEL | MB_ICONWARNING) {
+    /// Offers to save the text, which has changes or whose file is lost. Returns false if the user wants to stay.
+    fn may_discard(&self, is_lost: bool) -> bool {
+        let name = self.name();
+        let question = if is_lost {
+            format!("The file {name} was deleted or renamed by another program.\n\nSave its text again before closing?")
+        } else {
+            format!("Save changes to {name}?")
+        };
+        match self.ask(&question, MB_YESNOCANCEL | MB_ICONWARNING) {
             IDYES => self.save(),
             IDNO => true,
             _ => false,
@@ -1169,13 +1199,14 @@ impl App {
         let is_other = path.filter(|path| self.path.borrow().as_deref() != Some(path));
         let kind = is_other.map_or(self.kind(), |path| kind_of(path, content));
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
-        self.sci.load(content);
+        self.keep_result(|| self.sci.load(content));
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
         self.set_kind(kind);
         self.map_changed();
         self.encoding.set(encoding);
         self.saved_encoding.set(encoding);
         self.is_converted.set(false);
+        self.is_kept.set(false);
         self.stamp.set(path.and_then(files::stamp));
         *self.path.borrow_mut() = path.map(Path::to_path_buf);
         self.viewer_leads.set(false);
@@ -1206,6 +1237,10 @@ impl App {
             if self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
                 return false;
             }
+        }
+        if now.is_none() && path.parent().is_some_and(files::is_gone) {
+            self.notify(&format!("The folder of {} isn't there any more", self.name()));
+            return self.save_as();
         }
         self.write(&path)
     }
@@ -1244,6 +1279,7 @@ impl App {
         self.encoding.set(encoding);
         self.saved_encoding.set(encoding);
         self.stamp.set(files::stamp(path));
+        self.is_kept.set(false);
         self.sci.send(SCI_SETSAVEPOINT, 0, 0);
         self.update_title();
         self.update_status();
@@ -1256,16 +1292,41 @@ impl App {
         let path = self.path.borrow().clone();
         let Some(path) = path else { return };
         let now = files::stamp(&path);
+        if now.is_none() && self.stamp.get().is_some() && self.sci.len() > 0 && files::is_gone(&path) {
+            // From now on, this is the only copy of the text.
+            self.stamp.set(Some(files::LOST));
+        }
         if now.is_none() || now == self.stamp.get() {
             return;
         }
         // Ask only once per change.
-        self.stamp.set(now);
-        let question = format!("{} was changed by another program.\n\nLoad the new version and lose your changes?", self.name());
-        if self.modified() && self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
-            return;
+        let was_lost = self.stamp.replace(now) == Some(files::LOST);
+        let is_no = |question: String| self.ask(&question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES;
+        let name = self.name();
+        if self.modified()
+            && is_no(format!("{name} was changed by another program.\n\nLoad the new version and lose your changes?"))
+        {
+            // It stays unsaved, even if all changes are undone.
+            self.is_kept.set(true);
+            return self.update_title();
         }
-        let Some((content, encoding)) = self.read(&path) else { return };
+        let Some((content, encoding)) = self.read(&path) else {
+            self.is_kept.set(was_lost);
+            return self.update_title();
+        };
+        if was_lost && !self.modified() {
+            if self.sci.with_text(|text| text == content) {
+                return;
+            }
+            let question = format!(
+                "{name} was deleted, and now there is another file with this name.\n\nLoad that one and lose the text \
+                 that is here?"
+            );
+            if is_no(question) {
+                self.is_kept.set(true);
+                return self.update_title();
+            }
+        }
         let (top, caret) = (self.top_line(), self.sci.selection().start);
         self.show_text(&content, encoding, Some(&path));
         let caret = caret.min(self.sci.len());
@@ -1296,6 +1357,7 @@ impl App {
         let mut buffer = [0u16; 32768];
         {
             let suggested = match &*self.path.borrow() {
+                Some(path) if path.parent().is_some_and(files::is_gone) => self.name(),
                 Some(path) => path.to_string_lossy().into_owned(),
                 None => match self.kind() {
                     Kind::Markdown => "Untitled.md".into(),
@@ -2200,6 +2262,7 @@ impl App {
                 menu.item(cmd::FIND_NEXT, "Find next\tF3", true, false);
                 menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
+                menu.item(cmd::SEARCH_FILES, "Find in files…\tCtrl+Shift+F", self.has_folder(), false);
                 menu.item(cmd::GO_TO, "Go to line…\tCtrl+G", self.view() != View::Preview, false);
                 menu.item(cmd::PARTNER, "Go to matching bracket\tCtrl+M", self.has_brackets(), false);
                 menu.separator();
@@ -2358,6 +2421,13 @@ impl App {
             cmd::EXPLORER_SETTINGS => self.show_settings(settings_window::EXPLORER_PAGE),
             cmd::EXPLORER_SIDE => self.switch_explorer_side(),
             cmd::FIND_FILE => self.start_finding(),
+            cmd::SEARCH_FILES => self.search_files(),
+            cmd::PANEL_FULL_WIDTH | cmd::PANEL_TEXT_WIDTH => {
+                self.set_panel_width(command == cmd::PANEL_FULL_WIDTH);
+            }
+            cmd::SEARCH_IGNORED => self.switch_search_ignored(),
+            cmd::RESULT_NEXT => self.next_result(true),
+            cmd::RESULT_PREVIOUS => self.next_result(false),
             cmd::EXIT => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
@@ -2504,6 +2574,7 @@ impl App {
                 self.text_changed();
                 self.map_typed();
                 self.matches_changed();
+                self.searched_text_changed(notification.position as usize, notification.lines_added);
                 if notification.lines_added != 0 {
                     self.size_margins();
                 }
@@ -2551,12 +2622,12 @@ impl App {
     }
 
     fn on_splitter(&self, x: i32, y: i32) -> bool {
-        let (left, client) = (self.splitter_x(), self.client());
+        let left = self.splitter_x();
         self.view() == View::Split
             && !self.is_blank()
             && (left..left + self.scale(SPLITTER)).contains(&x)
             && y >= self.top()
-            && y < client.bottom - self.scale(STATUS)
+            && y < self.text_bottom()
     }
 
     fn set_hot(&self, command: Option<u16>) {
@@ -2599,6 +2670,7 @@ impl App {
                 self.toolbar.set_look(&self.menu_look());
                 self.tab_bar.set_look(&self.menu_look());
                 self.explorer.set_look(&self.menu_look());
+                self.set_panel_look();
                 self.find.set_look(&self.menu_look());
                 unsafe {
                     let _ = DeleteObject(old.text.into());
@@ -2615,13 +2687,14 @@ impl App {
                 self.size_margins();
             }
             WM_SETFOCUS => {
-                if !self.find.restore_focus() && !self.explorer.restore_focus() {
+                if !self.find.restore_focus() && !self.explorer.restore_focus() && !self.panel.restore_focus() {
                     self.focus_document();
                 }
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF == 0 => {
                 self.find.remember_focus();
                 self.explorer.remember_focus();
+                self.panel.remember_focus();
                 return None;
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF != 0 => unsafe {
@@ -2688,7 +2761,10 @@ impl App {
                 EN_SETFOCUS | EN_KILLFOCUS => self.redraw(),
                 _ => {}
             },
-            WM_TIMER if wparam.0 == finding::LOOK_UP => self.look_up(),
+            WM_TIMER if wparam.0 == finding::LOOK_UP => {
+                self.look_up();
+            }
+            WM_TIMER if wparam.0 == searching::FOLLOW => self.follow_text(),
             WM_COMMAND if lparam.0 == 0 => self.command((wparam.0 & 0xFFFF) as u16),
             WM_MOUSEMOVE => {
                 let (x, y) = point();
@@ -2727,7 +2803,9 @@ impl App {
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
                     self.command(if closes { cmd::FIND_CLOSE } else { command });
-                } else if let Some(command) = self.status_at(x, y).or_else(|| self.start_hint_at(x, y)) {
+                } else if let Some(command) = self.status_at(x, y) {
+                    if command == cmd::SEARCH_FILES { self.use_opener() } else { self.command(command) }
+                } else if let Some(command) = self.start_hint_at(x, y) {
                     self.command(command);
                 }
             }
@@ -2764,6 +2842,7 @@ impl App {
             WM_FOLDER_CHANGED => self.folder_changed(*unsafe { Box::from_raw(lparam.0 as *mut folder::Changed) }),
             WM_FIELD_PAINTED => self.find.draw_hint(HWND(wparam.0 as _), &self.menu_look()),
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
+            WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_MARK_PRESSED => self.go_to_match(wparam.0),
@@ -2780,7 +2859,7 @@ impl App {
             WM_VIEWER_TYPED => self.typed_in_preview(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
             // What is being asked is about the document in use, and so that one has to stay.
-            WM_QUERYENDSESSION if self.is_asking() => return Some(LRESULT(!self.is_any_modified() as isize)),
+            WM_QUERYENDSESSION if self.is_asking() => return Some(LRESULT(!self.is_any_unsaved() as isize)),
             WM_CLOSE if self.is_asking() => {}
             WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard_all() as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question

@@ -28,7 +28,11 @@ struct Away {
     saved_encoding: Encoding,
     is_converted: bool,
     stamp: Option<Stamp>,
+    is_kept: bool,
     is_modified: bool,
+    is_empty: bool,
+    /// What isn't saved, for the search in all files. That can't ask the editor for the text of another tab.
+    unsaved: Option<Arc<str>>,
     kind: Kind,
     /// Which can differ from what is shown: code has no preview.
     view: View,
@@ -90,16 +94,18 @@ impl App {
 
     /// Opens the files that other programs handed over, but not while a dialog or a menu is about the document in use.
     pub(super) fn open_waiting(&self) {
-        let mut state = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        let is_busy = unsafe {
-            let _ = GetGUIThreadInfo(GetCurrentThreadId(), &mut state);
-            !IsWindowEnabled(self.hwnd).as_bool() || state.flags.contains(GUI_INMENUMODE)
-        };
-        if !is_busy {
+        if !self.is_busy() {
             for file in self.waiting.take() {
                 self.open_file(&file);
             }
         }
+    }
+
+    /// Whether there is a dialog or a menu.
+    pub(super) fn is_busy(&self) -> bool {
+        let mut state = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut state) };
+        self.is_asking() || state.flags.contains(GUI_INMENUMODE)
     }
 
     /// Whether all of these files and folders are open here.
@@ -232,6 +238,7 @@ impl App {
         self.tab_bar.end_drag();
         let in_preview = self.in_preview();
         self.leave_preview();
+        self.leave_searched_text();
         let is_parsed = !self.parsing.get() && !self.stale.get();
         let away = Away {
             path: self.path.take(),
@@ -239,7 +246,10 @@ impl App {
             saved_encoding: self.saved_encoding.get(),
             is_converted: self.is_converted.get(),
             stamp: self.stamp.get(),
+            is_kept: self.is_kept.get(),
             is_modified: self.modified(),
+            is_empty: self.sci.len() == 0,
+            unsaved: self.unsaved_text(),
             kind: self.kind(),
             view: self.settings.borrow().view,
             selected: self.sci.selected(),
@@ -273,6 +283,7 @@ impl App {
         self.saved_encoding.set(away.saved_encoding);
         self.is_converted.set(away.is_converted);
         self.stamp.set(away.stamp);
+        self.is_kept.set(away.is_kept);
         self.settings.borrow_mut().view = away.view;
         self.sci.look_like(away.kind, self.theme.get());
         // The settings may be others by now.
@@ -492,8 +503,32 @@ impl App {
         (0..count).filter(|&tab| self.is_tab_modified(tab)).filter_map(|tab| self.path_of(tab)).collect()
     }
 
-    pub(super) fn is_any_modified(&self) -> bool {
-        (0..self.tabs.borrow().len()).any(|tab| self.is_tab_modified(tab))
+    /// Which of these tabs have the only copy of their text, because another program deleted the file or gave it
+    /// another name.
+    fn lost_tabs(&self, tabs: &[usize]) -> Vec<bool> {
+        let path = |tab: &usize| match &self.tabs.borrow()[*tab].state {
+            State::InUse if self.sci.len() > 0 && self.stamp.get().is_some() => self.path.borrow().clone(),
+            State::Away(away) if !away.is_empty && away.stamp.is_some() => away.path.clone(),
+            _ => None,
+        };
+        files::ask_all(tabs.iter().map(path).collect(), files::is_gone)
+    }
+
+    /// Whether something would be lost if all tabs were closed.
+    pub(super) fn is_any_unsaved(&self) -> bool {
+        let all: Vec<_> = (0..self.tabs.borrow().len()).collect();
+        let is_unsaved = |tab: &usize| self.is_tab_modified(*tab) || self.was_lost(*tab);
+        all.iter().any(is_unsaved) || self.lost_tabs(&all).contains(&true)
+    }
+
+    /// Whether it was seen that the file isn't there any more. It can be back by now.
+    fn was_lost(&self, tab: usize) -> bool {
+        let stamp = match &self.tabs.borrow()[tab].state {
+            State::InUse => self.stamp.get(),
+            State::Away(away) => away.stamp,
+            State::Unread(_) => None,
+        };
+        stamp == Some(files::LOST)
     }
 
     /// Offers to save what isn't saved in any tab. Returns false if the user wants to stay.
@@ -504,19 +539,37 @@ impl App {
 
     /// The same for some of the tabs. Asks only once.
     fn may_discard_tabs(&self, tabs: &[usize]) -> bool {
-        let unsaved: Vec<_> = tabs.iter().copied().filter(|tab| self.is_tab_modified(*tab)).collect();
+        let (front, mut paths) = (self.tab.get(), self.paths());
+        let was_lost: Vec<_> = tabs.iter().copied().filter(|tab| self.was_lost(*tab)).collect();
+        let lost_paths = was_lost.iter().map(|tab| paths[*tab].take()).collect();
+        let are_back = files::ask_all(lost_paths, |path| files::stamp(path).is_some());
+        for (tab, _) in was_lost.iter().zip(are_back).filter(|(_, is_back)| *is_back) {
+            // Another file can have taken the place of the text, which it asks about.
+            self.go_to_tab(*tab);
+            self.check_file();
+        }
+        self.go_to_tab(front);
+        let states = tabs.iter().zip(self.lost_tabs(tabs));
+        // If the whole drive is away by now, the text here is still the only one.
+        let states = states.map(|(tab, is_lost)| (*tab, is_lost || self.was_lost(*tab)));
+        let unsaved = states.filter(|(tab, is_lost)| *is_lost || self.is_tab_modified(*tab));
+        let unsaved: Vec<_> = unsaved.collect();
         match unsaved[..] {
             [] => return true,
-            [tab] => {
+            [(tab, is_lost)] => {
                 self.go_to_tab(tab);
-                return self.may_discard();
+                return self.may_discard(is_lost);
             }
             _ => {}
         }
         let mut names = self.tab_names();
-        let names: Vec<_> = unsaved.iter().map(|tab| std::mem::take(&mut names[*tab])).collect();
+        let name = |(tab, is_lost): &(usize, bool)| {
+            let name = std::mem::take(&mut names[*tab]);
+            if *is_lost { format!("{name} (file deleted)") } else { name }
+        };
+        let names: Vec<_> = unsaved.iter().map(name).collect();
         match unsaved::ask(self.hwnd, self.menu_look(), &names) {
-            Ok(Answer::Save) => unsaved.iter().all(|tab| {
+            Ok(Answer::Save) => unsaved.iter().all(|(tab, _)| {
                 self.go_to_tab(*tab);
                 self.save()
             }),
@@ -564,6 +617,22 @@ impl App {
         }
     }
 
+    /// The files with changes that aren't saved, and their texts.
+    pub(super) fn unsaved_texts(&self) -> Vec<(PathBuf, Arc<str>)> {
+        let own = self.path.borrow().clone().zip(self.unsaved_text());
+        let tabs = self.tabs.borrow();
+        let others = tabs.iter().filter_map(|tab| match &tab.state {
+            State::Away(away) => away.path.clone().zip(away.unsaved.clone()),
+            _ => None,
+        });
+        own.into_iter().chain(others).collect()
+    }
+
+    fn unsaved_text(&self) -> Option<Arc<str>> {
+        let is_wanted = self.modified() && self.sci.len() as u64 <= hunt::LARGEST;
+        is_wanted.then(|| self.sci.with_text(|text| Arc::from(text)))
+    }
+
     // ---- When the program fails
 
     /// Writes the text of every document that isn't saved to its own file in `folder`, the one in use first. Returns
@@ -577,14 +646,20 @@ impl App {
                 files.push(file);
             }
         };
-        if self.modified() {
-            // It may have failed right where this is used.
-            write(self.path.try_borrow().ok().and_then(|path| path.clone()).as_deref());
+        // Another computer may not answer, and this has to be done soon.
+        let is_lost = |path: Option<&Path>, stamp: Option<Stamp>| {
+            let is_gone = |path: &Path| !files::is_far(path) && files::is_gone(path);
+            stamp == Some(files::LOST) || stamp.is_some() && path.is_some_and(is_gone)
+        };
+        // It may have failed right where this is used.
+        let path = self.path.try_borrow().ok().and_then(|path| path.clone());
+        if self.modified() || self.sci.len() > 0 && is_lost(path.as_deref(), self.stamp.get()) {
+            write(path.as_deref());
         }
         let Ok(tabs) = self.tabs.try_borrow() else { return files };
         for tab in tabs.iter() {
             if let State::Away(away) = &tab.state
-                && away.is_modified
+                && (away.is_modified || !away.is_empty && is_lost(away.path.as_deref(), away.stamp))
             {
                 self.sci.show(&tab.text);
                 write(away.path.as_deref());

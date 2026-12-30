@@ -1,7 +1,8 @@
 //! Loading and saving, written so that a failed save never destroys the old file.
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::time::SystemTime;
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime};
 
 use mdcore::insert::free_name;
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
@@ -12,6 +13,11 @@ const DRIVE_REMOTE: u32 = 4;
 
 /// Identifies a version of a file, to notice changes made by other programs.
 pub type Stamp = (SystemTime, u64);
+
+/// Instead of the version of a file: it was seen that the file isn't there any more.
+pub const LOST: Stamp = (SystemTime::UNIX_EPOCH, u64::MAX);
+/// How long to wait for other computers.
+const WAIT: Duration = Duration::from_secs(1);
 
 pub fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
@@ -37,7 +43,7 @@ pub fn position(paths: &[Option<PathBuf>], path: &Path, can_wait: bool) -> Optio
 }
 
 /// Whether a file is on another computer.
-fn is_far(path: &Path) -> bool {
+pub fn is_far(path: &Path) -> bool {
     let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
     match prefix.kind() {
         Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
@@ -52,6 +58,32 @@ fn is_far(path: &Path) -> bool {
 /// Whether a file was deleted or got another name. That isn't known while its drive isn't there.
 pub fn is_gone(path: &Path) -> bool {
     path.try_exists().is_ok_and(|exists| !exists) && path.ancestors().last().is_some_and(Path::is_dir)
+}
+
+/// For which of these files something is true, such as that they are gone. If another computer doesn't tell soon, it
+/// isn't.
+pub fn ask_all(paths: Vec<Option<PathBuf>>, is_so: fn(&Path) -> bool) -> Vec<bool> {
+    let mut answers = vec![false; paths.len()];
+    let (tell, told) = mpsc::channel();
+    let mut waiting = 0;
+    for (index, path) in paths.into_iter().enumerate() {
+        let Some(path) = path else { continue };
+        if !is_far(&path) {
+            answers[index] = is_so(&path);
+            continue;
+        }
+        let tell = tell.clone();
+        let look = move || {
+            let _ = tell.send((index, is_so(&path)));
+        };
+        waiting += std::thread::Builder::new().spawn(look).is_ok() as usize;
+    }
+    let end = Instant::now() + WAIT;
+    for _ in 0..waiting {
+        let Ok((index, answer)) = told.recv_timeout(end.saturating_duration_since(Instant::now())) else { break };
+        answers[index] = answer;
+    }
+    answers
 }
 
 /// Writes to a temporary file next to the target, then swaps it in.
@@ -123,6 +155,19 @@ fn replace(target: &Path, replacement: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_does_not_wait_for_other_computers() {
+        let dir = folder("gone");
+        std::fs::write(dir.join("here.txt"), "").unwrap();
+        // No computer can have this address.
+        let far = |name: &str| Some(PathBuf::from(format!(r"\\0.0.0.1\none\{name}")));
+        let paths = vec![Some(dir.join("here.txt")), far("a"), Some(dir.join("gone.txt")), None, far("b")];
+        let start = Instant::now();
+        assert_eq!(ask_all(paths, is_gone), [false, false, true, false, false]);
+        assert!(start.elapsed() < WAIT * 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mdeditor-test-{}-{name}", std::process::id()));

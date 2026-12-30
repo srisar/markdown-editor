@@ -57,9 +57,7 @@ enum Part {
 
 pub(super) struct Explorer {
     pub hwnd: HWND,
-    /// A list of Windows, whose rows are drawn here. Screen readers and the keyboard know what to do with it.
-    pub list: HWND,
-    bar: ScrollBar,
+    pub list: RowList,
     tip: Tip,
     /// Where the name of something new is typed, or another name.
     name: NameBox,
@@ -83,7 +81,6 @@ pub(super) struct Explorer {
     unsaved: RefCell<Vec<String>>,
     /// Whether a message about the tabs is on its way.
     is_late: Cell<bool>,
-    hot_row: Cell<Option<usize>>,
     hot: Cell<Option<Part>>,
     pressed: Cell<Option<Part>>,
     /// How far from the edge the mouse took it.
@@ -92,8 +89,6 @@ pub(super) struct Explorer {
     had_focus: Cell<bool>,
     /// Whether the keyboard goes to the list as soon as it has rows.
     wants_focus: Cell<bool>,
-    /// The part of a turn of the wheel that wasn't enough to scroll yet.
-    wheel: Cell<i32>,
 }
 
 impl Explorer {
@@ -114,20 +109,9 @@ impl Explorer {
                 none, w!("StrykExplorer"), w!(""), WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 0, 0,
                 Some(parent), None, Some(instance), None,
             )?;
-            // It only knows how many rows there are. Windows announces every name that a list is given to all programs,
-            // which takes long for thousands of them.
-            let style = LBS_OWNERDRAWFIXED | LBS_NODATA | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY;
-            let list = CreateWindowExW(
-                none, w!("LISTBOX"), w!(""), WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(style as u32), 0, 0, 0, 0,
-                Some(hwnd), None, Some(instance), None,
-            )?;
-            let _ = SetWindowSubclass(list, Some(list_procedure), 1, 0);
-            // `tree_message` gives the names to screen readers, but Windows only passes them on for a list with this.
-            SetWindowLongPtrW(list, GWL_STYLE, GetWindowLongPtrW(list, GWL_STYLE) | LBS_HASSTRINGS as isize);
             Ok(Explorer {
                 hwnd,
-                list,
-                bar: ScrollBar::new(hwnd, list, hwnd, false)?,
+                list: RowList::new(hwnd, instance, Some(list_procedure))?,
                 tip: Tip::new(hwnd),
                 name: NameBox::new(hwnd, instance)?,
                 finder: Finder::new(hwnd, instance)?,
@@ -142,25 +126,19 @@ impl Explorer {
                 current: RefCell::default(),
                 unsaved: RefCell::default(),
                 is_late: Cell::default(),
-                hot_row: Cell::default(),
                 hot: Cell::default(),
                 pressed: Cell::default(),
                 grip: Cell::default(),
                 had_focus: Cell::default(),
                 wants_focus: Cell::default(),
-                wheel: Cell::default(),
             })
         }
     }
 
-    fn ask(&self, message: u32, wparam: usize, lparam: isize) -> isize {
-        unsafe { SendMessageW(self.list, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))) }.0
-    }
-
     pub fn set_look(&self, look: &menu::Look) {
         self.tip.set_look(look);
-        self.bar.set_look(look.theme(), back(look));
-        self.ask(LB_SETITEMHEIGHT, 0, look.scale(ROW) as isize);
+        self.list.bar.set_look(look.theme(), back(look));
+        self.list.set_row_height(look.scale(ROW));
         for edit in [self.name.edit, self.finder.edit] {
             unsafe { SendMessageW(edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1))) };
         }
@@ -170,9 +148,8 @@ impl Explorer {
     pub fn redraw(&self) {
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
-            // The rows paint themselves, but what is below them is only painted when it is erased.
-            let _ = InvalidateRect(Some(self.list), None, true);
         }
+        self.list.redraw();
     }
 
     pub fn has_focus(&self) -> bool {
@@ -181,7 +158,7 @@ impl Explorer {
 
     /// Whether the keyboard works in the panel when it is in this window.
     pub fn is_part(&self, window: HWND) -> bool {
-        [self.list, self.name.edit, self.finder.edit].contains(&window)
+        [self.list.hwnd, self.name.edit, self.finder.edit].contains(&window)
     }
 
     /// Where the keyboard works in the panel at the moment.
@@ -191,7 +168,7 @@ impl Explorer {
         } else if self.finder.is_open() {
             self.finder.edit
         } else {
-            self.list
+            self.list.hwnd
         }
     }
 
@@ -219,75 +196,6 @@ impl Explorer {
         self.wants_focus.set(wants);
     }
 
-    fn selected(&self) -> Option<usize> {
-        usize::try_from(self.ask(LB_GETCURSEL, 0, 0)).ok().filter(|&row| row < self.rows.borrow().len())
-    }
-
-    fn row_at(&self, x: i32, y: i32) -> Option<usize> {
-        let mut area = RECT::default();
-        unsafe {
-            let _ = GetClientRect(self.list, &mut area);
-        }
-        // Asked for the row at a place, Windows would only count to 65535.
-        let Scroll { lines, first, .. } = self.scroll();
-        let height = self.ask(LB_GETITEMHEIGHT, 0, 0).max(1) as i32;
-        let is_in = (0..area.right).contains(&x) && (0..area.bottom).contains(&y);
-        is_in.then(|| first + (y / height) as usize).filter(|&row| row < lines)
-    }
-
-    fn scroll(&self) -> Scroll {
-        let mut client = RECT::default();
-        unsafe {
-            let _ = GetClientRect(self.list, &mut client);
-        }
-        let height = self.ask(LB_GETITEMHEIGHT, 0, 0).max(1) as i32;
-        Scroll {
-            lines: self.rows.borrow().len(),
-            first: self.ask(LB_GETTOPINDEX, 0, 0).max(0) as usize,
-            page: (client.bottom / height) as usize,
-            rows: 0,
-        }
-    }
-
-    fn scroll_to(&self, first: usize) {
-        self.at_once(|| self.ask(LB_SETTOPINDEX, first, 0));
-        self.bar.follow(self.scroll());
-    }
-
-    /// Does something that can scroll the list. By itself, Windows would let it glide there after each pause, and hold
-    /// up the program for a third of a second.
-    fn at_once<T>(&self, change: impl FnOnce() -> T) -> T {
-        self.ask(WM_SETREDRAW, 0, 0);
-        let done = change();
-        self.ask(WM_SETREDRAW, 1, 0);
-        unsafe {
-            let _ = InvalidateRect(Some(self.list), None, false);
-        }
-        done
-    }
-
-    fn turn_wheel(&self, wparam: WPARAM) {
-        self.scroll_to(scroll_bar::turned(self.scroll(), &self.wheel, wparam));
-    }
-
-    fn set_hot_row(&self, row: Option<usize>) {
-        let before = self.hot_row.replace(row);
-        if before != row {
-            for row in [before, row].into_iter().flatten() {
-                self.redraw_row(row);
-            }
-        }
-    }
-
-    fn redraw_row(&self, row: usize) {
-        let mut area = RECT::default();
-        if self.ask(LB_GETITEMRECT, row, &raw mut area as isize) != LB_ERR as isize {
-            unsafe {
-                let _ = InvalidateRect(Some(self.list), Some(&area), false);
-            }
-        }
-    }
-
     fn size(&self) -> (i32, i32) {
         let mut client = RECT::default();
         unsafe {
@@ -311,8 +219,12 @@ fn icon_of(row: &Row) -> &'static str {
     if row.is_folder {
         return if row.is_open { icons::FOLDER_OPEN } else { icons::OPEN };
     }
-    match kind_by_name(&row.path) {
-        _ if insert::is_picture(&row.path) => icons::PICTURE,
+    file_icon(&row.path)
+}
+
+pub(super) fn file_icon(path: &Path) -> &'static str {
+    match kind_by_name(path) {
+        _ if insert::is_picture(path) => icons::PICTURE,
         Some(Kind::Markdown) => icons::MARKDOWN,
         Some(Kind::Plain) => icons::PLAIN,
         Some(Kind::Code(language)) => match language.name {
@@ -358,7 +270,7 @@ extern "system" fn list_procedure(
     list: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
 ) -> LRESULT {
     app()
-        .filter(|app| app.explorer.list == list)
+        .filter(|app| app.explorer.list.hwnd == list)
         .and_then(|app| app.tree_message(message, wparam, lparam))
         .unwrap_or_else(|| unsafe { DefSubclassProc(list, message, wparam, lparam) })
 }
@@ -400,6 +312,10 @@ impl App {
         let tree = self.explorer.tree.borrow();
         let root = tree.as_ref()?.root();
         Some(root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned())
+    }
+
+    pub(super) fn folder_root(&self) -> Option<PathBuf> {
+        self.explorer.tree.borrow().as_ref().map(|tree| tree.root().to_path_buf())
     }
 
     pub(super) fn has_folder(&self) -> bool {
@@ -444,19 +360,19 @@ impl App {
         // The line along the text stays free. Between it and the scroll bar, the edge can be dragged.
         let is_right = self.is_explorer_right();
         let (left, right) = if is_right { (pixel, width) } else { (0, width - pixel) };
-        panel.bar.leave_free(if is_right { 0 } else { self.scale(GRIP) - pixel });
+        panel.list.bar.leave_free(if is_right { 0 } else { self.scale(GRIP) - pixel });
         let height = (height - top - gap).max(0);
         let shown = if is_empty { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
         let place = |right: i32| unsafe {
             let flags = SWP_NOZORDER | SWP_NOACTIVATE | shown;
-            let _ = SetWindowPos(panel.list, None, left, top, right - left, height, flags);
+            let _ = SetWindowPos(panel.list.hwnd, None, left, top, right - left, height, flags);
         };
         let is_long = panel.rows.borrow().len() as i32 * self.scale(ROW) > height && !is_empty;
         let bar = RECT { left: right - self.scale(scroll_bar::ROOM), top, right, bottom: top + height };
         place(if is_long { bar.left } else { right });
-        panel.bar.place(is_long.then_some(bar));
+        panel.list.bar.place(is_long.then_some(bar));
         // In a higher window, more of the first rows can be seen.
-        panel.scroll_to(panel.scroll().first);
+        panel.list.scroll_to(panel.list.scroll().first);
         self.place_name_box();
         panel.redraw();
     }
@@ -467,7 +383,7 @@ impl App {
         }
         if self.explorer.is_shown.replace(is_shown) != is_shown {
             if is_shown {
-                let _ = name_window(self.explorer.list, "Files");
+                let _ = name_window(self.explorer.list.hwnd, "Files");
             }
             self.follow_start_page();
             if self.no_file.get() {
@@ -579,7 +495,7 @@ impl App {
         if is_shown {
             // The start puts everything into its place later.
             self.explorer.is_shown.set(true);
-            let _ = name_window(self.explorer.list, "Files");
+            let _ = name_window(self.explorer.list.hwnd, "Files");
         }
     }
 
@@ -606,6 +522,9 @@ impl App {
         self.list_rows(None);
         self.read_new(unread);
         self.find_again();
+        if self.is_panel_shown() {
+            self.run_search();
+        }
     }
 
     fn set_tree(&self, mut tree: Option<Tree>) {
@@ -626,6 +545,7 @@ impl App {
         // The file in use is to be found in the new one, too.
         panel.current.take();
         self.list_rows(None);
+        self.search_other_folder();
         if self.is_blank() {
             // The hints depend on whether there is a folder.
             self.follow_start_page();
@@ -655,26 +575,19 @@ impl App {
         if !has_place {
             self.drop_name_box();
         }
-        let before = panel.selected().map(|row| panel.rows.borrow()[row].path.clone());
+        let before = panel.list.selected().map(|row| panel.rows.borrow()[row].path.clone());
         let first = self.first_row_in(&rows);
         let selected = chosen.or(before.as_deref()).and_then(|path| tree::position(&rows, path));
         // Enter opens the one that fits best.
         let selected = selected.or((panel.finder.has_letters() && !rows.is_empty()).then_some(0));
-        panel.hot_row.set(None);
-        panel.ask(WM_SETREDRAW, 0, 0);
         let count = rows.len();
         panel.rows.replace(rows);
-        panel.ask(LB_SETCOUNT, count, 0);
-        if let Some(selected) = selected {
-            panel.ask(LB_SETCURSEL, selected, 0);
-        }
-        panel.ask(LB_SETTOPINDEX, first, 0);
-        panel.ask(WM_SETREDRAW, 1, 0);
+        panel.list.fill(count, selected, first);
         if self.explorer_width() > 0 {
             self.arrange_rows();
         }
         if let Some(row) = selected.filter(|_| chosen.is_some()) {
-            self.show_row(row);
+            panel.list.show(row);
         }
         let is_empty = panel.rows.borrow().is_empty();
         if is_empty && panel.has_focus() && !panel.finder.is_open() {
@@ -684,17 +597,10 @@ impl App {
         }
     }
 
-    fn show_row(&self, row: usize) {
-        let Scroll { first, page, .. } = self.explorer.scroll();
-        if !(first..first + page).contains(&row) {
-            self.explorer.scroll_to(row.saturating_sub(page / 3));
-        }
-    }
-
     /// Gives the list the keyboard, and selects the row at a place. The rows can move when a name is no longer typed.
     fn press_row(&self, x: i32, y: i32) -> Option<usize> {
         let panel = &self.explorer;
-        let path = panel.row_at(x, y).map(|row| panel.rows.borrow()[row].path.clone());
+        let path = panel.list.row_at(x, y).map(|row| panel.rows.borrow()[row].path.clone());
         self.end_naming();
         panel.focus();
         let row = path.and_then(|path| tree::position(&panel.rows.borrow(), &path))?;
@@ -706,8 +612,7 @@ impl App {
         let panel = &self.explorer;
         // A late answer mustn't select something else, or a key would delete that.
         panel.wanted.take();
-        panel.at_once(|| panel.ask(LB_SETCURSEL, row, 0));
-        panel.bar.follow(panel.scroll());
+        panel.list.select(Some(row));
     }
 
     /// Opens or closes a folder, or shows a file.
@@ -838,17 +743,17 @@ impl App {
                 self.press_row(x, y);
             }
             WM_MOUSEMOVE => {
-                panel.set_hot_row(panel.row_at(x, y));
-                track_leaving(panel.list);
+                panel.list.set_hot(panel.list.row_at(x, y));
+                track_leaving(panel.list.hwnd);
             }
-            WM_MOUSELEAVE => panel.set_hot_row(None),
+            WM_MOUSELEAVE => panel.list.set_hot(None),
             WM_MOUSEWHEEL => {
-                panel.turn_wheel(wparam);
+                panel.list.turn_wheel(wparam);
                 let mut at = POINT { x, y };
                 unsafe {
-                    let _ = ScreenToClient(panel.list, &mut at);
+                    let _ = ScreenToClient(panel.list.hwnd, &mut at);
                 }
-                panel.set_hot_row(panel.row_at(at.x, at.y));
+                panel.list.set_hot(panel.list.row_at(at.x, at.y));
                 self.place_name_box();
             }
             // Held down for too long, it would delete one after another.
@@ -856,18 +761,19 @@ impl App {
             WM_KEYDOWN => {
                 self.notify("");
                 if !self.tree_key(VIRTUAL_KEY(wparam.0 as u16)) {
-                    let before = panel.selected();
-                    let done = panel.at_once(|| unsafe { DefSubclassProc(panel.list, message, wparam, lparam) });
-                    if panel.selected() != before {
+                    let before = panel.list.selected();
+                    let default = || unsafe { DefSubclassProc(panel.list.hwnd, message, wparam, lparam) };
+                    let done = panel.list.at_once(default);
+                    if panel.list.selected() != before {
                         panel.wanted.take();
                     }
-                    panel.bar.follow(panel.scroll());
+                    panel.list.bar.follow(panel.list.scroll());
                     return Some(done);
                 }
             }
             WM_CHAR => {
                 let letter = char::from_u32(wparam.0 as u32).filter(|letter| !letter.is_control());
-                let row = letter.and_then(|letter| tree::next_with(&panel.rows.borrow(), panel.selected(), letter));
+                let row = letter.and_then(|letter| tree::next_with(&panel.rows.borrow(), panel.list.selected(), letter));
                 if let Some(row) = row {
                     self.select_row(row);
                 }
@@ -877,32 +783,12 @@ impl App {
                 let Some(row) = rows.get(wparam.0) else { return Some(LRESULT(LB_ERR as isize)) };
                 let folder = if panel.finder.is_open() { self.folder_in_tree(&row.path) } else { None };
                 let text = folder.map_or_else(|| spoken(row), |folder| format!("{}, in {folder}", row.name()));
-                let units: Vec<u16> = text.encode_utf16().collect();
-                if message == LB_GETTEXT {
-                    // Whoever asks has made room for as many letters as the other message says, and a zero.
-                    let room = lparam.0 as *mut u16;
-                    unsafe {
-                        room.copy_from_nonoverlapping(units.as_ptr(), units.len());
-                        room.add(units.len()).write(0);
-                    }
-                }
-                return Some(LRESULT(units.len() as isize));
+                return Some(panel.list.give_text(message, wparam, lparam, &text));
             }
-            // Windows would wipe the whole list in each new size. The rows are drawn over what was there.
-            WM_ERASEBKGND => unsafe {
-                let mut below = RECT::default();
-                let _ = GetClientRect(panel.list, &mut below);
-                let Scroll { lines, first, .. } = panel.scroll();
-                let height = panel.ask(LB_GETITEMHEIGHT, 0, 0).max(1) as usize;
-                below.top = ((lines - first.min(lines)) * height).min(below.bottom as usize) as i32;
-                let brush = GetStockObject(DC_BRUSH);
-                SetDCBrushColor(HDC(wparam.0 as _), COLORREF(bgr(back(&self.menu_look())) as u32));
-                FillRect(HDC(wparam.0 as _), &below, HBRUSH(brush.0));
-                return Some(LRESULT(1));
-            },
+            WM_ERASEBKGND => return Some(panel.list.erase(wparam, back(&self.menu_look()))),
             WM_SETFOCUS | WM_KILLFOCUS => {
-                if let Some(row) = panel.selected() {
-                    panel.redraw_row(row);
+                if let Some(row) = panel.list.selected() {
+                    panel.list.redraw_row(row);
                 }
                 return None;
             }
@@ -924,7 +810,7 @@ impl App {
         if !matches!(key, VK_RETURN | VK_RIGHT | VK_LEFT | VK_F2 | VK_DELETE) {
             return false;
         }
-        let Some(row) = panel.selected() else { return true };
+        let Some(row) = panel.list.selected() else { return true };
         let (Row { path, is_folder, is_open, .. }, above, has_more) = {
             let rows = panel.rows.borrow();
             let has_more = rows.get(row + 1).is_some_and(|next| next.depth > rows[row].depth);
@@ -989,7 +875,7 @@ impl App {
                 return Some(LRESULT(brush.0 as isize));
             },
             WM_BAR_MOVED => {
-                panel.scroll_to(wparam.0);
+                panel.list.scroll_to(wparam.0);
                 self.place_name_box();
             }
             WM_SETCURSOR => {
@@ -1050,10 +936,10 @@ impl App {
                 panel.redraw();
             }
             WM_MOUSEWHEEL => {
-                panel.turn_wheel(wparam);
+                panel.list.turn_wheel(wparam);
                 self.place_name_box();
             }
-            WM_CONTEXTMENU if wparam.0 == panel.list.0 as usize => self.show_tree_menu(menu::clicked(lparam)),
+            WM_CONTEXTMENU if wparam.0 == panel.list.hwnd.0 as usize => self.show_tree_menu(menu::clicked(lparam)),
             // The name at the top, or the empty place in a folder without files.
             WM_CONTEXTMENU => self.show_tree_menu(menu::clicked(lparam)),
             _ => return None,
@@ -1134,6 +1020,7 @@ impl App {
             return;
         }
         let Ok(mut menu) = Menu::new() else { return };
+        menu.item(cmd::SEARCH_FILES, "Find in files…\tCtrl+Shift+F", true, false);
         menu.item(cmd::CLOSE_FOLDERS, "Close all folders", true, false);
         let side = if self.is_explorer_right() { "Move to the left side" } else { "Move to the right side" };
         menu.item(cmd::EXPLORER_SIDE, side, true, false);
@@ -1163,19 +1050,19 @@ impl App {
         self.end_naming();
         let mut at = clicked.unwrap_or_default();
         unsafe {
-            let _ = ScreenToClient(panel.list, &mut at);
+            let _ = ScreenToClient(panel.list.hwnd, &mut at);
         }
-        let row = if clicked.is_some() { panel.row_at(at.x, at.y) } else { panel.selected() };
+        let row = if clicked.is_some() { panel.list.row_at(at.x, at.y) } else { panel.list.selected() };
         if clicked.is_none() {
             let mut area = RECT::default();
             if let Some(row) = row {
-                self.show_row(row);
-                panel.ask(LB_GETITEMRECT, row, &raw mut area as isize);
+                panel.list.show(row);
+                panel.list.ask(LB_GETITEMRECT, row, &raw mut area as isize);
             }
             at = POINT { x: self.scale(40), y: area.bottom };
         }
         unsafe {
-            let _ = ClientToScreen(panel.list, &mut at);
+            let _ = ClientToScreen(panel.list.hwnd, &mut at);
         }
         let row = row.map(|row| panel.rows.borrow()[row].clone());
         // Among the files that were found, only what leaves them as they are.
@@ -1201,7 +1088,7 @@ impl App {
         menu.item(cmd::TAB_COPY_PATH, "Copy path", true, false);
         menu.item(cmd::TAB_FOLDER, "Show in folder", true, false);
         let chosen = menu.show(self.hwnd, at.x, at.y, &self.menu_look());
-        panel.set_hot_row(None);
+        panel.list.set_hot(None);
         let folder = row.as_ref().map_or(root.clone(), folder_of);
         let path = row.map_or(root, |row| row.path);
         match chosen {
@@ -1328,7 +1215,7 @@ impl App {
         let is_naming = panel.name.is_for(&row.path);
         let is_current = panel.current.borrow().as_ref() == Some(&path) && !is_naming;
         let is_selected = item.itemState.0 & ODS_SELECTED.0 != 0;
-        let is_hot = panel.hot_row.get() == Some(item.itemID as usize);
+        let is_hot = panel.list.hot() == Some(item.itemID as usize);
         let has_focus = panel.has_focus();
 
         let mut canvas = Canvas::new(width, height);
@@ -1405,11 +1292,11 @@ impl App {
 const OPEN_LABEL: &str = "Open folder…";
 
 /// Behind what the mouse is over.
-fn hover(look: &menu::Look) -> u32 {
+pub(super) fn hover(look: &menu::Look) -> u32 {
     mix(back(look), look.theme().text, 26)
 }
 
-fn track_leaving(window: HWND) {
+pub(super) fn track_leaving(window: HWND) {
     let mut track = TRACKMOUSEEVENT {
         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
         dwFlags: TME_LEAVE,
@@ -1421,7 +1308,7 @@ fn track_leaving(window: HWND) {
     }
 }
 
-unsafe fn write(dc: HDC, text: &str, font: HFONT, mut area: RECT, colour: u32, format: DRAW_TEXT_FORMAT) {
+pub(super) unsafe fn write(dc: HDC, text: &str, font: HFONT, mut area: RECT, colour: u32, format: DRAW_TEXT_FORMAT) {
     let mut units: Vec<u16> = text.encode_utf16().collect();
     if units.is_empty() || area.right <= area.left {
         return; // `DrawTextW` crashes on empty text.

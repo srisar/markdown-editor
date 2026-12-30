@@ -4,4 +4,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+memchr = "2.8"
 pulldown-cmark = { version = "0.13.6", default-features = false }

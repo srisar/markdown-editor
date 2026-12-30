@@ -1,4 +1,4 @@
-//! The question about several files with changes that aren't saved.
+//! The question about several files that aren't saved.
 use std::cell::Cell;
 
 use windows::Win32::Foundation::*;
@@ -35,7 +35,7 @@ pub fn ask(owner: HWND, look: Look, names: &[String]) -> Result<Answer> {
     let rows = rows(names);
     let height = FIRST + rows.len() as i32 * ROW + PAD + FIELD + PAD;
     let dialog = Dialog::new(owner, look, "Save changes?", WIDTH, height)?;
-    let question = format!("{} files have changes that aren't saved:", names.len());
+    let question = format!("{} files aren't saved:", names.len());
     dialog.label(&question, PAD, PAD - 6, WIDTH - 2 * PAD)?;
     let (top, right) = (height - PAD - FIELD, WIDTH - PAD);
     let save = dialog.button(IDOK.0, "Save all", right - 3 * BUTTON - 16, top, BUTTON)?;

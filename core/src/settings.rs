@@ -210,6 +210,12 @@ pub struct Settings {
     /// Whether the panel with the last folder was shown.
     pub explorer: bool,
     pub explorer_width: i32,
+    /// How high the panel below the text is.
+    pub panel_height: i32,
+    /// Whether it goes below the explorer too.
+    pub panel_full_width: bool,
+    /// Whether the search in all files also looks into what a `.gitignore` leaves out.
+    pub search_ignored: bool,
     pub explorer_side: Side,
     /// Open files with one click. Folders always need only one.
     pub explorer_one_click: bool,
@@ -275,6 +281,9 @@ impl Default for Settings {
             front: 0,
             explorer: true,
             explorer_width: 240,
+            panel_height: 220,
+            panel_full_width: true,
+            search_ignored: false,
             explorer_side: Side::Left,
             explorer_one_click: false,
             explorer_hidden: false,
@@ -387,8 +396,11 @@ impl Settings {
                 ("front", _) => s.front = value.parse().unwrap_or(0),
                 ("explorer", _) => read_bool(value, &mut s.explorer),
                 ("explorer_width", _) => read_number(value, 140, 2000, &mut s.explorer_width),
+                ("panel_height", _) => read_number(value, 90, 2000, &mut s.panel_height),
                 ("explorer_side", "left") => s.explorer_side = Side::Left,
                 ("explorer_side", "right") => s.explorer_side = Side::Right,
+                ("panel_full_width", _) => read_bool(value, &mut s.panel_full_width),
+                ("search_ignored", _) => read_bool(value, &mut s.search_ignored),
                 ("explorer_one_click", _) => read_bool(value, &mut s.explorer_one_click),
                 ("explorer_hidden", _) => read_bool(value, &mut s.explorer_hidden),
                 ("explorer_reopen", _) => read_bool(value, &mut s.explorer_reopen),
@@ -460,6 +472,8 @@ impl Settings {
             ("files_in_new_window", self.files_in_new_window),
             ("folders_in_new_window", self.folders_in_new_window),
             ("explorer", self.explorer),
+            ("panel_full_width", self.panel_full_width),
+            ("search_ignored", self.search_ignored),
             ("explorer_one_click", self.explorer_one_click),
             ("explorer_hidden", self.explorer_hidden),
             ("explorer_reopen", self.explorer_reopen),
@@ -483,6 +497,7 @@ impl Settings {
         );
         let side = side_name(self.explorer_side);
         out += &format!("explorer_width={}\nexplorer_side={side}\n", self.explorer_width);
+        out += &format!("panel_height={}\n", self.panel_height);
         out += &format!(
             "bullet={}\nnumber={}\ncode_indent={}\ncode_language={}\n",
             self.lists.bullet, self.lists.number, self.code_indent, self.code_language,

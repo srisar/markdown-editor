@@ -162,9 +162,11 @@ pub fn pick(owner: HWND, field: RECT, look: &Look, names: &List, chosen: Option<
             right: area.right - area.left - 1,
             bottom: area.bottom - area.top - 1 - edge(look),
         };
+        let edit = child(w!("EDIT"), ES_AUTOHSCROLL, EDIT, inside)?;
+        keep_steady(edit);
         let picker = Picker {
             window,
-            edit: child(w!("EDIT"), ES_AUTOHSCROLL, EDIT, inside)?,
+            edit,
             list: child(w!("LISTBOX"), list_style, LIST, below)?,
             look,
             names,
@@ -229,6 +231,12 @@ pub fn paint_cue(edit: HWND, cue: &str, look: &Look) {
         ReleaseDC(Some(edit), dc);
         let _ = ShowCaret(Some(edit));
     }
+}
+
+/// Keeps a text box from flickering. In the look of Windows, it would clear and write itself anew whenever the mouse
+/// comes or goes, to colour a frame that it doesn't have here.
+pub fn keep_steady(edit: HWND) {
+    let _ = unsafe { SetWindowTheme(edit, w!(""), w!("")) };
 }
 
 /// Tells screen readers what a control without a label is for.

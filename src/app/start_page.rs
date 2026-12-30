@@ -68,6 +68,7 @@ fn groups(has_folder: bool) -> Vec<Group> {
     ];
     if has_folder {
         start.insert(0, hint(cmd::FIND_FILE, "Find a file by its name", &["Ctrl", "Shift", "P"]));
+        start.insert(1, hint(cmd::SEARCH_FILES, "Search in all files", &["Ctrl", "Shift", "F"]));
         more.insert(0, known(icons::EDITOR, "Rename in the explorer", &["F2"]));
     }
     vec![Group { title: "Start", hints: start }, Group { title: "Good to know", hints: more }]
@@ -151,8 +152,8 @@ impl App {
 
     /// The part of the window with the start page.
     fn start_area(&self) -> RECT {
-        let (across, client) = (self.text_area(), self.client());
-        RECT { left: across.start, top: self.top(), right: across.end, bottom: client.bottom - self.scale(STATUS) }
+        let across = self.text_area();
+        RECT { left: across.start, top: self.top(), right: across.end, bottom: self.text_bottom() }
     }
 
     fn start_layout(&self) -> (Vec<Group>, Layout) {

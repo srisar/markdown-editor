@@ -7,7 +7,7 @@ use windows::Win32::UI::Controls::EM_SETSEL;
 use super::changing::is_silent;
 use super::*;
 use crate::folder::{MOST, Walk};
-use crate::picker::paint_cue;
+use crate::picker::{keep_steady, paint_cue};
 
 /// Sizes at 96 dots per inch: how high the frame of the box is, and the room for the icon in it.
 const BOX: i32 = 28;
@@ -39,6 +39,7 @@ impl Finder {
             CreateWindowExW(none, w!("EDIT"), None, style, 0, 0, 0, 0, Some(panel), None, Some(instance), None)?
         };
         let _ = unsafe { SetWindowSubclass(edit, Some(finder_procedure), 1, 0) };
+        keep_steady(edit);
         Ok(Finder {
             edit,
             is_open: Cell::default(),
@@ -115,7 +116,7 @@ impl App {
             return self.notify(&panel.trouble.borrow());
         }
         if !panel.finder.is_open.get() {
-            panel.finder.back.replace(panel.selected().map(|row| panel.rows.borrow()[row].path.clone()));
+            panel.finder.back.replace(panel.list.selected().map(|row| panel.rows.borrow()[row].path.clone()));
             panel.finder.is_open.set(true);
             panel.finder.start.set(Some(Instant::now()));
             unsafe {
@@ -203,8 +204,8 @@ impl App {
         }
         self.list_rows(None);
         let first = if panel.finder.has_letters() && !panel.rows.borrow().is_empty() { 0 } else { usize::MAX };
-        panel.at_once(|| panel.ask(LB_SETCURSEL, first, 0));
-        panel.scroll_to(0);
+        panel.list.at_once(|| panel.list.ask(LB_SETCURSEL, first, 0));
+        panel.list.scroll_to(0);
     }
 
     /// Where the frame of the box is in the panel.
@@ -230,7 +231,7 @@ impl App {
     }
 
     /// The folder of a file below that of the panel. `None` if it isn't in another one.
-    pub(super) fn folder_in_tree(&self, path: &Path) -> Option<String> {
+    pub(in crate::app) fn folder_in_tree(&self, path: &Path) -> Option<String> {
         let tree = self.explorer.tree.borrow();
         let folder = path.parent()?.strip_prefix(tree.as_ref()?.root()).ok()?;
         (!folder.as_os_str().is_empty()).then(|| folder.to_string_lossy().into_owned())
@@ -239,8 +240,8 @@ impl App {
     /// Keys for the files that were found. Returns false for those that write in the box.
     pub(super) fn finder_key(&self, key: VIRTUAL_KEY) -> bool {
         let panel = &self.explorer;
-        let (count, page) = (panel.rows.borrow().len(), panel.scroll().page.max(1));
-        let selected = panel.selected();
+        let (count, page) = (panel.rows.borrow().len(), panel.list.scroll().page.max(1));
+        let selected = panel.list.selected();
         let row = match key {
             VK_ESCAPE => return self.end_finding(),
             VK_RETURN => {
@@ -265,7 +266,9 @@ impl App {
         let edit = self.explorer.finder.edit;
         match message {
             WM_KEYDOWN => {
-                let has_control = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+                // Both together are AltGr, which is for letters on some keyboards.
+                let has_control = down(VK_CONTROL) && !down(VK_MENU);
                 self.notify("");
                 match VIRTUAL_KEY(wparam.0 as u16) {
                     VK_A if has_control => unsafe {

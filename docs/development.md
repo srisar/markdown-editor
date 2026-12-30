@@ -77,7 +77,12 @@ administrator rights. Its script is `installer/stryk.iss`.
   `src/app/explorer/changing.rs` new, renamed and deleted files, and `src/app/explorer/finder.rs` the search. The rules
   are in `core/src/explorer.rs` and `core/src/file_search.rs`. `src/folder.rs` reads, searches and watches folders on
   threads of their own, and `src/file_work.rs` changes files.
-  `src/app/start_page.rs`: the hints while no file is open.
+  `src/app/start_page.rs`: the hints while no file is open. `src/row_list.rs`: a list with drawn rows, for the explorer
+  and the panel below the text.
+- The panel below the text: `src/app/panel.rs` has the panel, which can get other pages later, and
+  `src/app/searching.rs` its page for the search in all files. `src/hunt.rs` reads the files on threads of its own, and
+  `core/src/folder_search.rs` finds the lines and has the list of them.
+  `core/src/ignore.rs` has the rules of `.gitignore` files.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the box for a line.

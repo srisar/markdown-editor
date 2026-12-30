@@ -372,6 +372,7 @@ impl Dialog {
         unsafe { SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
         unsafe {
             let _ = SetWindowSubclass(edit, Some(edit_procedure), 1, 0);
+            picker::keep_steady(edit);
         }
         self.fields.borrow_mut().push((edit, frame));
         Ok(edit)
@@ -391,7 +392,10 @@ impl Dialog {
     pub fn check_box(&self, id: i32, text: &str, on: bool, left: i32, top: i32, width: i32) -> Result<HWND> {
         let style = WS_TABSTOP.0 as i32 | BS_AUTOCHECKBOX;
         let check = self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, FIELD))?;
-        unsafe { SendMessageW(check, BM_SETCHECK, Some(WPARAM(on as usize)), None) };
+        unsafe {
+            SendMessageW(check, BM_SETCHECK, Some(WPARAM(on as usize)), None);
+            let _ = SetWindowSubclass(check, Some(check_procedure), 1, 0);
+        }
         Ok(check)
     }
 
@@ -668,7 +672,15 @@ impl Dialog {
             let dc = BeginPaint(list, &mut paint);
             let mut area = RECT::default();
             let _ = GetClientRect(list, &mut area);
-            self.draw_field(dc, area, list, GetFocus() == list);
+            // In one go, so that the field never shows without its text.
+            let buffer = CreateCompatibleDC(Some(dc));
+            let bitmap = CreateCompatibleBitmap(dc, area.right.max(1), area.bottom.max(1));
+            let before = SelectObject(buffer, bitmap.into());
+            self.draw_field(buffer, area, list, GetFocus() == list);
+            let _ = BitBlt(dc, 0, 0, area.right, area.bottom, Some(buffer), 0, 0, SRCCOPY);
+            SelectObject(buffer, before);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(buffer);
             let _ = EndPaint(list, &paint);
         }
     }
@@ -826,6 +838,19 @@ extern "system" fn edit_procedure(
     }
 }
 
+/// Keeps a check box from being drawn anew whenever the mouse comes or goes. It looks the same then.
+extern "system" fn check_procedure(
+    check: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    unsafe {
+        // While it is pressed, it follows whether the mouse is still on it.
+        if message == WM_MOUSEMOVE && GetCapture() != check {
+            return LRESULT(0);
+        }
+        DefSubclassProc(check, message, wparam, lparam)
+    }
+}
+
 /// Lets a table take rows out, and say that it has none.
 extern "system" fn table_procedure(
     table: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
@@ -926,6 +951,8 @@ extern "system" fn list_procedure(
                 return LRESULT(0);
             }
             (WM_ERASEBKGND, Some(_)) => return LRESULT(1),
+            // Windows would draw it anew whenever the mouse comes or goes, though it looks the same.
+            (WM_MOUSEMOVE | WM_MOUSELEAVE, _) => return LRESULT(0),
             // It would choose something else, which nobody expects of a closed list.
             (WM_MOUSEWHEEL, Some(dialog)) => {
                 dialog.turn_wheel(wparam);
