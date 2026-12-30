@@ -248,6 +248,12 @@ pub fn is_real(root: &Path, file: &Path) -> bool {
     true
 }
 
+/// Whether the folder has a file at a place where Git had one before. Behind a link, there is none that belongs to it.
+pub fn is_there(root: &Path, from: &str) -> bool {
+    let path = root.join(from);
+    path.parent().is_some_and(|folder| is_real(root, folder)) && path.symlink_metadata().is_ok()
+}
+
 /// Reads both texts of a file, and sends `message` with a `Box<Texts>` in `lparam`. `unsaved` is the text of the editor,
 /// if that is another one than in the file.
 pub fn compare(window: HWND, message: u32, number: usize, root: PathBuf, file: Listed, unsaved: Option<Arc<str>>) {
@@ -589,6 +595,7 @@ mod tests {
         let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(root.join("led")).arg(root.join("src")).output();
         assert!(made.unwrap().status.success());
         assert!(!is_real(&root, &root.join("led/a.txt")) && !is_real(&root, &root.join("led")));
+        assert!(is_there(&root, "src/a.txt") && !is_there(&root, "led/a.txt") && !is_there(&root, "src/no.txt"));
         let file = Listed { path: root.join("led/a.txt"), state: State::New, from: None };
         assert!(both_texts(&root, &file, None).is_err());
         std::fs::remove_dir(root.join("led")).unwrap();

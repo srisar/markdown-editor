@@ -702,7 +702,7 @@ impl App {
         let inside = |file: &Listed| Some(file.path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         let new = files.iter().filter(|file| file.state == State::New).filter_map(inside).collect();
         // A file with another name now is also gone from its place before. If there is a new one, that is in the list too.
-        let is_gone = |from: &String| root.join(from).symlink_metadata().is_err();
+        let is_gone = |from: &String| !git::is_there(&root, from);
         let from = files.iter().filter_map(|file| file.from.clone()).filter(is_gone);
         let files = files.iter().filter_map(inside).chain(from).collect();
         self.act(root.clone(), Action::Commit { files, new, message });
@@ -873,10 +873,13 @@ impl App {
         // All of it, as there can be several files with the same name.
         let name = own.to_string_lossy();
         let own = name.replace('\\', "/");
-        if !file.path.parent().is_some_and(|folder| git::is_real(&root, folder)) {
+        // Neither the file nor the one that comes back may be somewhere else.
+        let places = [Some(file.path.clone()), file.from.as_ref().map(|from| root.join(from))];
+        let is_inside = |path: &PathBuf| path.parent().is_some_and(|folder| git::is_real(&root, folder));
+        if !places.iter().flatten().all(is_inside) {
             return self.notify(&format!("{name} is behind a link to another place"));
         }
-        if let Some(from) = file.from.as_ref().filter(|from| root.join(from).symlink_metadata().is_ok()) {
+        if let Some(from) = file.from.as_ref().filter(|from| git::is_there(&root, from)) {
             return self.notify(&format!("{name} was {from} before, and there is another file with that name now"));
         }
         let question = match file.state {
