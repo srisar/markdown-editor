@@ -16,7 +16,7 @@ pub struct Scroll {
 
 impl Scroll {
     /// The highest that `first` can be.
-    fn most(&self) -> usize {
+    pub fn most(&self) -> usize {
         self.lines.saturating_sub(self.page)
     }
 

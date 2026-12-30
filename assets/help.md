@@ -92,6 +92,19 @@ in it is what you see now. Drag the box to scroll, or click where you want to go
 **File > Settings > Minimap** has its width, side, colour and background, and can hide the thin scroll bar beside it. The
 wider it is, the bigger is what it shows.
 
+## Suggested words
+
+While you type, a list suggests words that start like that: those in the file, the nearest first, and in code also those
+of the language. **Tab** takes the chosen one, the arrows choose another, and **Esc** closes the list.
+
+- In code, the list comes after two letters, but not in comments and quotes. **Enter** takes the word too, unless what you
+  wrote is a whole word already.
+- In markdown and plain text, it comes after three letters. **Enter** starts a new line there, unless you chose a word with
+  the arrows.
+- **Ctrl+Space** shows the list anywhere, at once.
+
+**File > Settings > Editor** can switch it off, except for **Ctrl+Space**.
+
 ## Plain text and source code
 
 Files that aren't markdown, such as `.txt` files, open as plain text: without a preview, without colours, and exactly as
@@ -105,11 +118,6 @@ What helps with writing code, and only there:
 - The bracket beside the caret and its partner get a box, or a red one if there is no partner. **Ctrl+M** goes to the
   partner.
 - **Ctrl+/** makes comments of the selected lines, or of the line with the caret, and turns them back.
-- After two letters, a list suggests words that start like that: those in the file, the nearest first, and those of the
-  language. **Tab** or **Enter** takes the chosen one, the arrows choose another, and **Esc** closes the list. If the word
-  is finished already, **Enter** starts a new line as usual. The list stays away from comments and quotes. **Ctrl+Space**
-  shows it anywhere, also in markdown and plain text. **File > Settings > Editor** can switch it off, except for
-  **Ctrl+Space**.
 - **Enter** starts a deeper line after an opening bracket, with the indentation that the file has.
 - The arrows beside the line numbers collapse and expand blocks. **Ctrl+Shift+[** and **Ctrl+Shift+]** do it for the
   block with the caret. The group Blocks of the toolbar and **View > Folding** can also do it for all of them at once.

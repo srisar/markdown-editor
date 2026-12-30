@@ -24,7 +24,13 @@ use crate::theme;
 use crate::viewer;
 
 const WIDTH: i32 = 640;
-const HEIGHT: i32 = 520;
+/// As high as the highest page needs. On a small screen, it is less, and the pages scroll.
+const HEIGHT: i32 = 560;
+/// The names of the pages need this much.
+const LEAST_HEIGHT: i32 = 410;
+/// Below the buttons at the bottom, and above them, where the page ends.
+const BELOW: i32 = 12;
+const ABOVE: i32 = 9;
 const SIDE: i32 = 156;
 const PAD: i32 = 20;
 const ROW: i32 = 40;
@@ -90,8 +96,6 @@ const FOUND: i32 = 86;
 const PANEL_WIDTH: i32 = 87;
 /// Closes the settings, and shows the tour for new users.
 const TOUR: i32 = 88;
-/// Where the buttons at the bottom are.
-const BOTTOM: i32 = HEIGHT - 12 - FIELD;
 const PLACES: [&str; 2] = ["The window I used last", "A new window"];
 /// Not next to the others, which are followed by `CHECKS`.
 const SCRIPT_TABLE: i32 = 29;
@@ -168,7 +172,7 @@ const CHECKS: [(&str, Get<bool>); 25] = [
     ("Mark a selected word everywhere", |settings| &mut settings.same_word),
     ("Keep text that isn't saved, and don't ask when closing", |settings| &mut settings.keep_unsaved),
     ("Show what changed since the last commit", |settings| &mut settings.git),
-    ("Suggest words while I write code", |settings| &mut settings.suggest_words),
+    ("Suggest words as I type", |settings| &mut settings.suggest_words),
 ];
 /// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap,
 /// files, the explorer and the editor again.
@@ -199,6 +203,7 @@ struct SettingsWindow<'a> {
     drawing: Option<Drawing>,
     /// Where the table of languages starts.
     table_top: i32,
+    height: i32,
     page: Cell<usize>,
     wants_tour: Cell<bool>,
     /// What is written for each choice of a language.
@@ -307,7 +312,9 @@ pub fn show(
     owner: HWND, look: Look, settings: &Settings, families: &[String], defaults: [&str; 3],
     script: Option<usize>, page: usize, apply: &dyn Fn(&Settings),
 ) -> Result<bool> {
-    let dialog = Dialog::new(owner, look, "Settings", WIDTH, HEIGHT)?;
+    let height = HEIGHT.min(Dialog::room(owner, &look)).max(LEAST_HEIGHT);
+    let bottom = height - BELOW - FIELD;
+    let dialog = Dialog::new(owner, look, "Settings", WIDTH, height)?;
     let mut settings = settings.clone();
     let mut first = HWND::default();
     for (index, (name, _)) in PAGES.iter().enumerate() {
@@ -316,7 +323,8 @@ pub fn show(
             first = button;
         }
     }
-    dialog.button(TOUR, "Welcome tour", 10, BOTTOM, SIDE - 20)?;
+    dialog.button(TOUR, "Welcome tour", 10, bottom, SIDE - 20)?;
+    dialog.start_body(SIDE, WIDTH - SIDE, bottom - ABOVE)?;
 
     let mut looks = Page::new();
     looks.section(&dialog, icons::LIGHT, "Look", "Light or dark, and the style of the buttons and menus.")?;
@@ -330,6 +338,7 @@ pub fn show(
         let area = [LEFT + index as i32 * SAMPLE_WIDTH, looks.top, SAMPLE_WIDTH, SAMPLE_HEIGHT];
         looks.controls.push(dialog.sample(SAMPLE + index as i32, name, area)?);
     }
+    looks.top += SAMPLE_HEIGHT;
 
     let mut toolbar = Page::new();
     toolbar.section(&dialog, icons::TOOLBAR, "Buttons", "The tools beside the menus and in the row below them.")?;
@@ -376,6 +385,7 @@ pub fn show(
     let area = [LEFT + 2, table_top + HEADER, INNER - 4, TABLE_ROWS * TABLE_ROW];
     let empty = "No fonts chosen: Windows finds one for each language.";
     fonts.controls.push(dialog.table(SCRIPT_TABLE, empty, area, TABLE_ROW)?);
+    fonts.top = table_top + HEADER + TABLE_ROWS * TABLE_ROW + APART;
 
     let mut editor = Page::new();
     let widths = INDENTS.map(|width| format!("{width} space{}", if width == 1 { "" } else { "s" }));
@@ -390,7 +400,7 @@ pub fn show(
     editor.two_lists(&dialog, [indent, ends])?;
     editor.section(&dialog, icons::KEYBOARD, "While writing", "What Stryk does for you as you type and copy.")?;
     editor.checks(&dialog, EDITOR, &mut settings)?;
-    // Side by side, as there is no room for another row.
+    // Side by side, so that the page isn't higher than the others.
     editor.check(&dialog, SUGGEST, LEFT, COLUMN, &mut settings)?;
     editor.top -= CHECK_ROW;
     editor.check(&dialog, PAST_END, LEFT + INNER - COLUMN, COLUMN, &mut settings)?;
@@ -488,10 +498,12 @@ pub fn show(
     system.section(&dialog, icons::MOUSE, "Right-click menu in Windows", help)?;
     let (name, on) = ("Open with Stryk", default_app::in_menu());
     system.controls.push(dialog.check_box(IN_MENU, name, on, LEFT - 6, system.top, INNER + 6)?);
+    system.top += CHECK_ROW;
     for id in [SCRIPT, LANGUAGE] {
         dialog.add_search(id, "languages");
     }
-    dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, BOTTOM, 96)?;
+    dialog.end_body();
+    dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, bottom, 96)?;
 
     let window = SettingsWindow {
         settings: RefCell::new(settings),
@@ -502,6 +514,7 @@ pub fn show(
         script: Cell::new(script),
         drawing: Drawing::new(&dialog.look).ok(),
         table_top,
+        height,
         page: Cell::new(0),
         wants_tour: Cell::new(false),
         languages,
@@ -519,6 +532,7 @@ pub fn show(
 impl SettingsWindow<'_> {
     fn show_page(&self, dialog: &Dialog, page: usize) {
         self.page.set(page);
+        dialog.show_body(self.pages[page].top);
         for (index, Page { controls, .. }) in self.pages.iter().enumerate() {
             for control in controls {
                 unsafe {
@@ -687,7 +701,7 @@ impl SettingsWindow<'_> {
 
 impl Content for SettingsWindow<'_> {
     fn paint(&self, dialog: &Dialog, dc: HDC) {
-        let (side, height) = (dialog.look.scale(SIDE), dialog.look.scale(HEIGHT));
+        let (side, height) = (dialog.look.scale(SIDE), dialog.look.scale(self.height));
         let line = dialog.look.scale(1).max(1);
         if dialog.look.glossy.get() {
             dialog.look.gloss().surface(side, height, 0, height).show(dc);
@@ -698,9 +712,17 @@ impl Content for SettingsWindow<'_> {
         dialog.fill(dc, edge, dialog.look.theme().border);
         let scale = |size| dialog.look.scale(size);
         // The tour is no page like those above it.
-        let top = scale(BOTTOM - 9);
+        let top = scale(self.height - BELOW - FIELD - ABOVE);
         let apart = RECT { left: scale(10), top, right: scale(SIDE - 10), bottom: top + line };
         dialog.fill(dc, apart, dialog.look.theme().border);
+        if dialog.is_body_cut() {
+            let cut = RECT { left: scale(LEFT), right: scale(LEFT + INNER), ..apart };
+            dialog.fill(dc, cut, dialog.look.theme().border);
+        }
+    }
+
+    fn paint_body(&self, dialog: &Dialog, dc: HDC) {
+        let (scale, line) = (|size| dialog.look.scale(size), dialog.look.scale(1).max(1));
         for (icon, top) in &self.pages[self.page.get()].sections {
             let left = scale(LEFT);
             let (top, bottom) = (scale(*top), scale(top + TITLE));

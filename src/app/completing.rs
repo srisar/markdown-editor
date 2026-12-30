@@ -1,12 +1,13 @@
-//! Suggests words while code is written, see `mdcore::completion`.
+//! Suggests words while something is written, see `mdcore::completion`.
 use mdcore::completion::{Letters, suggest};
 use mdcore::languages::Look;
 
 use super::*;
 use crate::suggestions::List;
 
-/// After this many letters, words are suggested without being asked for.
-const LEAST: usize = 2;
+/// After this many letters, words are suggested without being asked for: in code, and in other text, where most words
+/// are short.
+const LEAST: [usize; 2] = [2, 3];
 /// How far around the caret words are looked for, in bytes on each side. It is done with each letter.
 const AROUND: usize = 256 << 10;
 /// The colours can be this far behind. If it is more, whether the caret is in a comment isn't worth the time.
@@ -21,8 +22,8 @@ pub(super) struct Completing {
     place: Cell<(usize, usize)>,
     /// Whether the user asked for the list.
     is_asked: Cell<bool>,
-    /// Whether what is written is a word already.
-    is_word: Cell<bool>,
+    /// Whether Enter is for the text until the user goes through the list.
+    keeps_enter: Cell<bool>,
     /// Whether the user went through the list.
     has_moved: Cell<bool>,
 }
@@ -32,8 +33,7 @@ impl App {
     pub(super) fn suggest_while_writing(&self) {
         let own = &self.completing;
         let is_asked = own.list.is_open() && own.is_asked.get();
-        let is_on = self.settings.borrow().suggest_words && matches!(self.kind(), Kind::Code(_));
-        if is_on || is_asked {
+        if is_asked || self.settings.borrow().suggest_words {
             self.suggest_words(is_asked);
         }
     }
@@ -72,7 +72,8 @@ impl App {
         let letters = Letters { dash: language.is_some_and(Language::has_dashes) };
         let before = self.text_around(caret.saturating_sub(AROUND)..caret);
         let Some(typed) = letters.typed(&before) else { return false };
-        if !is_asked && (typed.chars().count() < LEAST || self.is_prose(caret)) {
+        let least = LEAST[language.is_none() as usize];
+        if !is_asked && (typed.chars().count() < least || self.is_quoted(caret)) {
             return false;
         }
         let after = self.text_around(caret..(caret + AROUND).min(sci.len()));
@@ -90,7 +91,8 @@ impl App {
         }
         own.place.set((caret - typed.len(), caret));
         own.is_asked.set(is_asked);
-        own.is_word.set(found.is_word);
+        // A finished word can end the line. In sentences, words that aren't in the list yet do that all the time.
+        own.keeps_enter.set(found.is_word || language.is_none() && !is_asked);
         own.has_moved.set(false);
         let Some(place) = self.place_of_word() else { return false };
         let (name, size) = {
@@ -110,16 +112,19 @@ impl App {
         self.sci.text_in(start..end)
     }
 
-    /// Whether the caret is where people write to people: in a comment, in quotes, or in the text of a page.
-    fn is_prose(&self, caret: usize) -> bool {
-        let Kind::Code(language) = self.kind() else { return true };
+    /// Whether the caret is where code has something else: in a comment, in quotes, or in the text of a page.
+    fn is_quoted(&self, caret: usize) -> bool {
+        let Kind::Code(language) = self.kind() else { return false };
         let coloured = self.sci.send(SCI_GETENDSTYLED, 0, 0) as usize;
         if caret == 0 || caret > coloured + BEHIND {
             return false;
         }
         let look = self.sci.look_at(caret - 1);
         let is_page = matches!(language.lexer, "hypertext" | "xml");
-        matches!(look, Look::Str | Look::Comment | Look::Bad)
+        // All words are in quotes there.
+        let is_data = language.lexer == "json";
+        look == Look::Comment
+            || !is_data && matches!(look, Look::Str | Look::Bad)
             || is_page && self.sci.send(SCI_GETSTYLEINDEXAT, caret - 1, 0) == 0
     }
 
@@ -186,8 +191,7 @@ impl App {
                 self.hide_words();
                 return true;
             }
-            // If the word is finished already, the line is too.
-            VK_RETURN if own.is_word.get() && !own.has_moved.get() => {
+            VK_RETURN if own.keeps_enter.get() && !own.has_moved.get() => {
                 self.hide_words();
                 return false;
             }

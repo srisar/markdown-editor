@@ -234,7 +234,7 @@ pub struct Settings {
     pub reopen: bool,
     /// Show what changed since the last commit, if there is Git.
     pub git: bool,
-    /// Whether words are suggested while code is written.
+    /// Whether words are suggested while something is written.
     pub suggest_words: bool,
     /// The folders with repositories that it may be used in, in small letters.
     pub git_folders: Vec<String>,
