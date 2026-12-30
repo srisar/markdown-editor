@@ -553,6 +553,30 @@ fn odd_text_does_no_harm() {
 }
 
 #[test]
+fn a_very_long_line_does_no_harm() {
+    let ends = [
+        "(a) {", " = (a) => {", ": (a) => {", ": T = (a) => {", " = function(a) {", "<T>(a) {", " {", "::b(a) {", "(",
+        " =",
+    ];
+    // Around the length that is looked through, also with letters of more than one byte.
+    for len in [1999, 2600] {
+        for letter in ["a", "é", "a ", "é, "] {
+            let long = letter.repeat(len / letter.len() + 1);
+            for language in mdcore::languages::LANGUAGES {
+                for start in ["", "class ", "struct ", "func (", "int ", "const ", "pub(", "- ("] {
+                    for end in ends {
+                        let _ = code(language, &format!("{start}{long}{end}\n}}\n"), |_| true);
+                    }
+                }
+            }
+        }
+    }
+    let name = "b".repeat(3000);
+    let places = code(named("C").unwrap(), &format!("int {name}(int a) {{\n}}\n"), |_| true);
+    assert_eq!(places.len(), 1);
+}
+
+#[test]
 fn a_long_file_does_not_take_long() {
     let start = std::time::Instant::now();
     let lines = [

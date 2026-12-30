@@ -18,7 +18,7 @@ pub struct Place {
 const LONGEST: usize = 120;
 /// Files with more places than this get only the first ones.
 pub const MOST: usize = 20_000;
-/// How far to look for the end of what a function takes, in bytes.
+/// How far below a line to look for the end of what a function takes, in bytes.
 const FAR: usize = 2_000;
 
 /// The headings of markdown.
@@ -179,8 +179,8 @@ pub fn code(language: &Language, text: &str, is_code: impl Fn(usize) -> bool) ->
         let indent = line[..line.len() - body.len()].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
         let part = if body.is_empty() { None } else { named_part(language, body, indent) };
         let by_rules = || {
-            // What a function takes can go on in the next lines.
-            let (rest, rules) = (&text[at..near(text, at)], rules.as_ref()?);
+            // What a function takes can go on in the next lines. All of this one has to be in it.
+            let (rest, rules) = (&text[at..near(text, at + body.len())], rules.as_ref()?);
             let by_shape = || {
                 // The last thing that a constructor of C++ begins with looks like one itself.
                 let goes_on = rules.calls == Calls::Typed && text[..at].trim_end().ends_with(',');
