@@ -49,6 +49,10 @@ pub enum Role {
     Field,
     /// Shows a colour, to choose it.
     Sample { accent: Accent, name: &'static str, shown: bool },
+    /// Opens a page.
+    Link,
+    /// `Content::draw_item` draws it. It opens a page too.
+    Own,
 }
 
 /// What a dialog does.
@@ -62,8 +66,8 @@ pub trait Content {
     fn default_button(&self) -> i32;
     /// The user came back to the dialog, from another program perhaps.
     fn activated(&self, _dialog: &Dialog) {}
-    /// Draws a row of a table.
-    fn draw_row(&self, _dialog: &Dialog, _item: &DRAWITEMSTRUCT) {}
+    /// Draws a row of a table, or a button of its own.
+    fn draw_item(&self, _dialog: &Dialog, _item: &DRAWITEMSTRUCT) {}
     /// The control `id` reports `code`. Buttons only report being pressed.
     fn command(&self, dialog: &Dialog, id: i32, code: u32);
 }
@@ -317,7 +321,12 @@ impl Dialog {
         self.child(w!("STATIC"), text, 0x200 | 0x80, HELP, self.area(left, top, width, height))
     }
 
-    /// Rows that `Content::draw_row` draws, each `row` high. While there are none, `empty` is shown.
+    /// The same, up to the right edge.
+    pub fn help_at_right(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
+        self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x2, HELP, self.area(left, top, width, height))
+    }
+
+    /// Rows that `Content::draw_item` draws, each `row` high. While there are none, `empty` is shown.
     /// The last `REMOVE_WIDTH` of a row, and the Delete key, report `REMOVE`.
     pub fn table(&self, id: i32, empty: &str, [left, top, width, height]: [i32; 4], row: i32) -> Result<HWND> {
         let look = LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT;
@@ -381,6 +390,14 @@ impl Dialog {
     pub fn button(&self, id: i32, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
         let style = WS_TABSTOP.0 as i32 | BS_OWNERDRAW;
         self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, FIELD))
+    }
+
+    /// Words that open a page, as wide as they are. Returns the width.
+    pub fn link(&self, id: i32, text: &str, left: i32, top: i32, height: i32) -> Result<i32> {
+        let width = self.look.text_width(text) * 96 / self.look.dpi + 3;
+        let style = WS_TABSTOP.0 as i32 | BS_OWNERDRAW;
+        self.child(w!("BUTTON"), text, style, id, self.area(left, top, width, height))?;
+        Ok(width)
     }
 
     /// A button that shows a colour, with its name below.
@@ -562,6 +579,9 @@ impl Dialog {
         if let Role::Sample { accent, name, shown } = role {
             return self.draw_sample(item, accent, name, shown);
         }
+        if let Role::Link = role {
+            return self.draw_link(item, has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT));
+        }
         let area = item.rcItem;
         let (pressed, focus) = (has(ODS_SELECTED), has(ODS_FOCUS) && !has(ODS_NOFOCUSRECT));
         let gloss = self.look.gloss();
@@ -597,6 +617,19 @@ impl Dialog {
         let colour = if is_glass { gloss.on_glass } else { theme.text };
         let align = if is_page { DT_LEFT } else { DT_CENTER };
         self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.text, colour, align);
+    }
+
+    fn draw_link(&self, item: &DRAWITEMSTRUCT, has_line: bool) {
+        let (theme, area) = (self.look.theme(), item.rcItem);
+        let mut canvas = Canvas::new(area.right, area.bottom);
+        canvas.fill(area, &[theme.editor]);
+        if has_line {
+            let top = (area.bottom + self.look.text_height()) / 2;
+            let below = RECT { top, bottom: top + self.look.scale(1).max(1), ..area };
+            canvas.fill(below, &[theme.accent]);
+        }
+        canvas.show(item.hDC);
+        self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.text, theme.accent, DT_LEFT);
     }
 
     fn draw_sample(&self, item: &DRAWITEMSTRUCT, accent: Accent, name: &str, shown: bool) {
@@ -764,10 +797,22 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                     ODT_COMBOBOX => {
                         let _ = InvalidateRect(Some(item.hwndItem), None, false);
                     }
-                    ODT_LISTBOX if item.itemID != u32::MAX => content.draw_row(dialog, item),
+                    ODT_LISTBOX if item.itemID != u32::MAX => content.draw_item(dialog, item),
                     ODT_LISTBOX => {}
-                    _ => dialog.draw_button(item, content.role(item.CtlID as i32)),
+                    _ => match content.role(item.CtlID as i32) {
+                        Role::Own => content.draw_item(dialog, item),
+                        role => dialog.draw_button(item, role),
+                    },
                 }
+                return LRESULT(1);
+            }
+            WM_SETCURSOR => {
+                // The control with the mouse on it asks here first.
+                let id = GetDlgCtrlID(HWND(wparam.0 as _));
+                if id <= 0 || !matches!(content.role(id), Role::Link | Role::Own) {
+                    return DefWindowProcW(window, message, wparam, lparam);
+                }
+                SetCursor(LoadCursorW(None, IDC_HAND).ok());
                 return LRESULT(1);
             }
             WM_MEASUREITEM => {

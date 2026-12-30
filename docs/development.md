@@ -106,7 +106,8 @@ administrator rights. Its script is `installer/stryk.iss`.
   `src/viewer/editing.rs` has the caret and `src/viewer/bar.rs` the bar. The keys and commands are in
   `src/app/preview_editing.rs`, `src/app/table_editing.rs` and `src/app/code_editing.rs`.
 - `assets/`: the guide, and the program's icon. `app.ico` has every size, and `build.rs` puts it into the program.
-  `logo.png` is the largest one, for the README.
+  `logo.png` is the largest one, for the README. `gravitide.png` is the logo in the window about Stryk, which also
+  names the libraries and their versions: a test says when those there are old.
 - `vendor/`: the source code of Scintilla and Lexilla, and the font with the icons.
 
 Settings are kept in `%APPDATA%\Stryk\settings.txt`; set `STRYK_CONFIG` to use another folder.

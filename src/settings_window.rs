@@ -685,7 +685,7 @@ impl Content for SettingsWindow<'_> {
         }
     }
 
-    fn draw_row(&self, dialog: &Dialog, item: &DRAWITEMSTRUCT) {
+    fn draw_item(&self, dialog: &Dialog, item: &DRAWITEMSTRUCT) {
         let settings = self.settings.borrow();
         let Some((key, font)) = settings.script_fonts.get(item.itemID as usize) else { return };
         let Some(script) = scripts::find(key).map(|script| &SCRIPTS[script]) else { return };
