@@ -13,6 +13,7 @@ of text that is measured or drawn. `src/script_fonts.rs` uses it for the fonts o
 
 The third: `Scintilla_SetFoldEndHook` and `EndOfFold` in `src/EditView.cxx`. A folded block has a small mark with
 three dots, and after it the brackets that close the block, which `src/code_colours.rs` gives through the hook.
+`dots_at` in `src/app/source.rs` finds clicks on the mark, so it has the same sizes.
 
 Make the same changes after updating Scintilla.
 

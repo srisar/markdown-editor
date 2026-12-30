@@ -143,6 +143,8 @@ pub struct State {
     pub coloured: bool,
     /// Whether the window stays in front of those of other programs.
     pub on_top: bool,
+    /// Whether the small window for a line is open.
+    pub asks_line: bool,
     /// The bar for Find and Replace: its options, and whether anything was found.
     pub find: Shown,
     pub case: bool,
@@ -299,7 +301,7 @@ fn editor_groups(state: &State) -> [Group; 2] {
         ..button(command, Face::Icon(icon), name, keys, true)
     };
     [
-        ("Go to", vec![button(cmd::GO_TO, Face::Icon(icons::GO_TO), "Go to line…", "Ctrl+G", true)]),
+        ("Go to", vec![switch(cmd::GO_TO, icons::GO_TO, "Go to line…", "Ctrl+G", state.asks_line)]),
         ("Show", vec![
             switch(cmd::WRAP, icons::WRAP, "Wrap long lines", "Alt+Z", state.wrap),
             switch(cmd::LINE_NUMBERS, icons::LINE_NUMBERS, "Line numbers", "", state.numbers),
@@ -858,6 +860,7 @@ mod tests {
             style: ToolbarStyle::Glossy,
             coloured: true,
             on_top: false,
+            asks_line: false,
             find: Shown::Replace,
             case: false,
             word: false,
@@ -975,6 +978,15 @@ mod tests {
             assert_eq!(lit(state), []);
             assert_eq!(lit(State { wrap: true, spaces: true, ..state }), [cmd::WRAP, cmd::SPACES]);
             assert_eq!(lit(State { numbers: true, map: true, ..state }), [cmd::LINE_NUMBERS, cmd::MINIMAP]);
+        }
+    }
+
+    #[test]
+    fn go_to_is_lit_while_it_asks_for_a_line() {
+        for asks_line in [false, true] {
+            let toolbar = Toolbar::new(HWND::default(), State { kind: Kind::Plain, asks_line, ..state() });
+            toolbar.arrange(1200, &look(&crate::theme::DARK));
+            assert_eq!(toolbar.is_active(cmd::GO_TO), asks_line);
         }
     }
 

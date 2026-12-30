@@ -198,6 +198,10 @@ pub struct App {
     status: RefCell<Vec<plain_text::Part>>,
     /// The part of the status bar under the mouse, by its command.
     status_hot: Cell<Option<u16>>,
+    /// Whether the small window for a line is open.
+    asks_line: Cell<bool>,
+    /// Whether the mouse is on the three dots of a folded block.
+    on_dots: Cell<bool>,
     dragging_splitter: Cell<bool>,
     /// The toolbar button whose menu is open.
     open_menu: Cell<Option<u16>>,
@@ -339,6 +343,7 @@ pub fn run() -> Result<()> {
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
             on_top: false,
+            asks_line: false,
             find: Shown::Closed,
             case: false,
             word: false,
@@ -375,6 +380,8 @@ pub fn run() -> Result<()> {
             notice: RefCell::default(),
             status: RefCell::default(),
             status_hot: Cell::new(None),
+            asks_line: Cell::new(false),
+            on_dots: Cell::new(false),
             saved_encoding: Cell::new(Encoding::Utf8),
             is_converted: Cell::new(false),
             dragging_splitter: Cell::new(false),
@@ -430,6 +437,7 @@ pub fn run() -> Result<()> {
             if app.find_key(&message)
                 || TranslateAcceleratorW(hwnd, accelerators, &message) != 0
                 || app.key_pressed(&message)
+                || app.dots_pressed(&message)
                 || app.preview_key(&message)
                 || app.typed(&message)
             {
@@ -1006,6 +1014,7 @@ impl App {
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
             on_top: self.is_on_top(),
+            asks_line: self.asks_line.get(),
             find: self.find.shown.get(),
             case: self.find.case.get(),
             word: self.find.word.get(),

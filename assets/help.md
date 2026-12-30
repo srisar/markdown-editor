@@ -106,7 +106,7 @@ What helps with writing code, and only there:
 - **Enter** starts a deeper line after an opening bracket, with the indentation that the file has.
 - The arrows beside the line numbers collapse and expand blocks. **Ctrl+Shift+[** and **Ctrl+Shift+]** do it for the
   block with the caret. The group Blocks of the toolbar and **View > Folding** can also do it for all of them at once.
-  Of a collapsed block, the first line and the closing bracket stay.
+  Of a collapsed block, the first line and the closing bracket stay. A click on the three dots between them expands it.
 
 The status bar says what the document is. Click there to choose something else from the list, and type a few letters to
 find it. **View > Language** opens the same list.
@@ -232,7 +232,7 @@ window. **View > Always on top** does the same.
 | Undo, redo | Ctrl+Z, Ctrl+Y |
 | Copy a line below itself | Ctrl+D |
 | Move a line up or down | Alt+Up, Alt+Down |
-| Go to a line | Ctrl+G, or click the line in the status bar |
+| Go to a line, or to a line and column such as 12:5 | Ctrl+G, or click the line in the status bar |
 | Make comments of lines of code, or turn them back | Ctrl+/ |
 | Go to the matching bracket in code | Ctrl+M |
 | Collapse or expand a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |

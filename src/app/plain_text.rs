@@ -166,13 +166,24 @@ impl App {
     }
 
     fn go_to_line(&self) {
-        let line = self.sci.line_at(self.sci.selection().end) + 1;
         let lines = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize;
-        let answer = go_to::ask(self.hwnd, self.menu_look(), line, lines);
-        self.leave_preview();
-        self.focus_document();
+        // At what was clicked. The keys open it at the button if there is one.
+        let from_status = self.status_hot.get() == Some(cmd::GO_TO) || self.toolbar.place_of(cmd::GO_TO).is_none();
+        let place = self.status_place(cmd::GO_TO).filter(|_| from_status);
+        if place.is_some() {
+            self.set_status_hot(Some(cmd::GO_TO));
+        }
+        let place = place.unwrap_or_else(|| self.toolbar_place(cmd::GO_TO));
+        self.asks_line.set(!from_status);
+        self.update_status();
+        let answer = go_to::ask(self.hwnd, place, &self.menu_look(), lines);
+        self.asks_line.set(false);
+        self.set_status_hot(None);
+        self.update_status();
         match answer {
             Ok(Some((line, column))) => {
+                self.leave_preview();
+                self.focus_document();
                 let line = line.min(lines) - 1;
                 let place = self.sci.send(SCI_FINDCOLUMN, line, column as isize - 1) as usize;
                 self.sci.select(place..place);

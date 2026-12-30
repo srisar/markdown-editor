@@ -270,3 +270,8 @@ pub const SCI_SCROLLVERTICAL: u32 = 2817;
 pub const SCI_SETDOCPOINTER: u32 = 2358;
 pub const SCI_SETSELECTIONSERIALIZED: u32 = 2784;
 pub const SCI_SETXOFFSET: u32 = 2397;
+pub const SCI_POSITIONFROMPOINT: u32 = 2022;
+pub const SCI_SETCURSOR: u32 = 2386;
+pub const SC_CURSORNORMAL: i32 = -1;
+/// One of the cursors that Scintilla has inside, `Window::Cursor::hand`.
+pub const CURSOR_HAND: i32 = 8;

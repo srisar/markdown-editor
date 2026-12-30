@@ -243,13 +243,61 @@ impl App {
     pub(super) fn margin_clicked(&self, margin: i32, position: usize) {
         let line = self.sci.line_at(position);
         if margin as usize == FOLD_MARGIN && self.is_fold(line) {
-            if self.sci.send(SCI_GETFOLDEXPANDED, line, 0) == 0 {
+            if self.is_folded(line) {
                 self.sci.send(SCI_FOLDLINE, line, SC_FOLDACTION_EXPAND as isize);
             } else {
                 self.sci.fold(line);
                 self.leave_folded();
             }
         }
+    }
+
+    fn is_folded(&self, line: usize) -> bool {
+        self.sci.send(SCI_GETFOLDEXPANDED, line, 0) == 0
+    }
+
+    /// The folded block whose three dots are at a place in the editor.
+    fn dots_at(&self, x: i32, y: i32) -> Option<usize> {
+        if !self.code().is_some_and(Language::folds) {
+            return None;
+        }
+        let line = self.sci.line_at(self.sci.send(SCI_POSITIONFROMPOINT, x as usize, y as isize) as usize);
+        if !self.is_fold(line) || !self.is_folded(line) {
+            return None;
+        }
+        let end = self.sci.line_range(line).end as isize;
+        let (left, top) =
+            (self.sci.send(SCI_POINTXFROMPOSITION, 0, end), self.sci.send(SCI_POINTYFROMPOSITION, 0, end));
+        let bottom = top + self.sci.send(SCI_TEXTHEIGHT, line, 0);
+        // `DrawFoldDisplayText` in Scintilla draws them, with these sizes. A bit beside them is fine too.
+        let letters: String = ('a'..='z').chain('A'..='Z').collect();
+        let width = self.sci.send_str(SCI_TEXTWIDTH, STYLE_DEFAULT as usize, &letters) as f32 / letters.len() as f32;
+        let dot = (width * 0.2).round().max(2.0);
+        let dots = 5.0 * dot + 2.0 * (width * 0.4).round();
+        let across = left as f32 + width * 0.6..left as f32 + width * 1.4 + dots;
+        (across.contains(&(x as f32)) && (top..bottom).contains(&(y as isize))).then_some(line)
+    }
+
+    /// A click on the three dots of a folded block unfolds it, and the mouse shows that. Returns true if it did.
+    pub(super) fn dots_pressed(&self, message: &MSG) -> bool {
+        let is_press = matches!(message.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
+        if message.hwnd != self.sci.hwnd || !(is_press || message.message == WM_MOUSEMOVE) {
+            return false;
+        }
+        // With a button down, text is being selected. With a key, a click selects too.
+        let keys = message.wParam.0 & !(is_press as usize);
+        let (x, y) = (message.lParam.0 as i16 as i32, (message.lParam.0 >> 16) as i16 as i32);
+        let line = if keys == 0 { self.dots_at(x, y) } else { None };
+        let is_hand = line.is_some() && !is_press;
+        if self.on_dots.replace(is_hand) != is_hand {
+            let cursor = if is_hand { CURSOR_HAND } else { SC_CURSORNORMAL };
+            self.sci.send(SCI_SETCURSOR, cursor as usize, 0);
+        }
+        let Some(line) = line.filter(|_| is_press) else { return false };
+        self.leave_preview();
+        self.focus_document();
+        self.sci.send(SCI_FOLDLINE, line, SC_FOLDACTION_EXPAND as isize);
+        true
     }
 
     /// Takes the caret out of what has just been folded, to the line that still shows.
