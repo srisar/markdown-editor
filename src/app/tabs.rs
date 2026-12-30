@@ -94,16 +94,18 @@ impl App {
 
     /// Opens the files that other programs handed over, but not while a dialog or a menu is about the document in use.
     pub(super) fn open_waiting(&self) {
-        let mut state = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        let is_busy = unsafe {
-            let _ = GetGUIThreadInfo(GetCurrentThreadId(), &mut state);
-            !IsWindowEnabled(self.hwnd).as_bool() || state.flags.contains(GUI_INMENUMODE)
-        };
-        if !is_busy {
+        if !self.is_busy() {
             for file in self.waiting.take() {
                 self.open_file(&file);
             }
         }
+    }
+
+    /// Whether there is a dialog or a menu.
+    pub(super) fn is_busy(&self) -> bool {
+        let mut state = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut state) };
+        self.is_asking() || state.flags.contains(GUI_INMENUMODE)
     }
 
     /// Whether all of these files and folders are open here.
@@ -236,7 +238,7 @@ impl App {
         self.tab_bar.end_drag();
         let in_preview = self.in_preview();
         self.leave_preview();
-        self.follow_text();
+        self.leave_searched_text();
         let is_parsed = !self.parsing.get() && !self.stale.get();
         let away = Away {
             path: self.path.take(),
@@ -509,7 +511,7 @@ impl App {
             State::Away(away) if !away.is_empty && away.stamp.is_some() => away.path.clone(),
             _ => None,
         };
-        files::gone(tabs.iter().map(path).collect())
+        files::ask_all(tabs.iter().map(path).collect(), files::is_gone)
     }
 
     /// Whether something would be lost if all tabs were closed.
@@ -537,14 +539,19 @@ impl App {
 
     /// The same for some of the tabs. Asks only once.
     fn may_discard_tabs(&self, tabs: &[usize]) -> bool {
-        let front = self.tab.get();
-        for tab in tabs.iter().filter(|tab| self.was_lost(**tab)) {
-            // The text of another file can have taken its place, which it asks about.
+        let (front, mut paths) = (self.tab.get(), self.paths());
+        let was_lost: Vec<_> = tabs.iter().copied().filter(|tab| self.was_lost(*tab)).collect();
+        let lost_paths = was_lost.iter().map(|tab| paths[*tab].take()).collect();
+        let are_back = files::ask_all(lost_paths, |path| files::stamp(path).is_some());
+        for (tab, _) in was_lost.iter().zip(are_back).filter(|(_, is_back)| *is_back) {
+            // Another file can have taken the place of the text, which it asks about.
             self.go_to_tab(*tab);
             self.check_file();
         }
         self.go_to_tab(front);
-        let states = tabs.iter().copied().zip(self.lost_tabs(tabs));
+        let states = tabs.iter().zip(self.lost_tabs(tabs));
+        // If the whole drive is away by now, the text here is still the only one.
+        let states = states.map(|(tab, is_lost)| (*tab, is_lost || self.was_lost(*tab)));
         let unsaved = states.filter(|(tab, is_lost)| *is_lost || self.is_tab_modified(*tab));
         let unsaved: Vec<_> = unsaved.collect();
         match unsaved[..] {
@@ -641,7 +648,8 @@ impl App {
         };
         // Another computer may not answer, and this has to be done soon.
         let is_lost = |path: Option<&Path>, stamp: Option<Stamp>| {
-            stamp.is_some() && path.is_some_and(|path| !files::is_far(path) && files::is_gone(path))
+            let is_gone = |path: &Path| !files::is_far(path) && files::is_gone(path);
+            stamp == Some(files::LOST) || stamp.is_some() && path.is_some_and(is_gone)
         };
         // It may have failed right where this is used.
         let path = self.path.try_borrow().ok().and_then(|path| path.clone());

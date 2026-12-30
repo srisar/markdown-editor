@@ -1199,7 +1199,7 @@ impl App {
         let is_other = path.filter(|path| self.path.borrow().as_deref() != Some(path));
         let kind = is_other.map_or(self.kind(), |path| kind_of(path, content));
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
-        self.sci.load(content);
+        self.keep_result(|| self.sci.load(content));
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
         self.set_kind(kind);
         self.map_changed();
@@ -1306,7 +1306,9 @@ impl App {
         if self.modified()
             && is_no(format!("{name} was changed by another program.\n\nLoad the new version and lose your changes?"))
         {
-            return;
+            // It stays unsaved, even if all changes are undone.
+            self.is_kept.set(true);
+            return self.update_title();
         }
         let Some((content, encoding)) = self.read(&path) else {
             self.is_kept.set(was_lost);

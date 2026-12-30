@@ -1,4 +1,6 @@
 //! The page of the panel that looks for a text in all files of the folder.
+use std::ops::Range;
+
 use mdcore::explorer::is_skipped;
 use mdcore::folder_search::{File, Line, Near, Query, Results, Row};
 use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
@@ -42,6 +44,18 @@ struct Back {
     closed: Vec<PathBuf>,
 }
 
+/// What the user was at.
+#[derive(PartialEq)]
+struct Place {
+    focus: HWND,
+    tab: usize,
+    selection: Range<usize>,
+}
+
+fn is_same_path(one: &Path, other: &Path) -> bool {
+    one == other || one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
+}
+
 pub(super) struct Search {
     pub edit: HWND,
     pub list: RowList,
@@ -63,12 +77,17 @@ pub(super) struct Search {
     is_old: Cell<bool>,
     /// Whether they are even those of something else.
     are_others: Cell<bool>,
-    /// Whether to go to the first match when it is there.
-    is_awaited: Cell<bool>,
+    /// Set to go to the first match when it is there, if the user is still at the same place.
+    awaited: RefCell<Option<Place>>,
     /// Whether the text in use has changed since its lines were listed.
     is_text_new: Cell<bool>,
+    /// Whether that was so for a text that isn't in use any more, while a search was running.
+    is_behind: Cell<bool>,
     /// The match that was gone to last: its file, its line and where it is in that. The line changes with the text.
     went_to: RefCell<Option<(PathBuf, usize, usize)>>,
+    /// Set after lines with that match were taken out: where, and how many of them were before it. New ones that come
+    /// to the same place are most likely instead of them.
+    cut: Cell<Option<(usize, usize)>>,
     /// The row after the match that was gone to, if that isn't a match any more.
     between: Cell<Option<usize>>,
     back: RefCell<Option<Back>>,
@@ -105,9 +124,11 @@ impl Search {
             number: Cell::default(),
             is_old: Cell::default(),
             are_others: Cell::default(),
-            is_awaited: Cell::default(),
+            awaited: RefCell::default(),
             is_text_new: Cell::default(),
+            is_behind: Cell::default(),
             went_to: RefCell::default(),
+            cut: Cell::default(),
             between: Cell::default(),
             back: RefCell::default(),
             is_filling: Cell::default(),
@@ -258,6 +279,7 @@ impl App {
         if search.is_filling.get() {
             return;
         }
+        search.awaited.take();
         // Nothing has to be read for this.
         if search.text().is_empty() {
             return self.run_search();
@@ -299,7 +321,8 @@ impl App {
         search.walk.take();
         search.number.set(search.number.get() + 1);
         search.is_old.set(false);
-        search.is_awaited.set(false);
+        search.awaited.take();
+        search.is_behind.set(false);
         for timer in [TYPED, WAITED] {
             let _ = unsafe { KillTimer(Some(self.panel.hwnd), timer) };
         }
@@ -320,6 +343,7 @@ impl App {
         self.stop_searching();
         self.panel.search.are_others.set(false);
         self.panel.search.query.take();
+        self.panel.search.went_to.take();
         self.panel.search.results.take();
         self.list_results(None, 0);
         if !self.has_folder() {
@@ -334,6 +358,9 @@ impl App {
         self.stop_searching();
         let asked = search.asked();
         let is_same = search.query.replace(asked.clone()) == asked;
+        if !is_same {
+            search.went_to.take();
+        }
         let query = asked.and_then(|(needle, has_case, is_word)| Query::new(&needle, has_case, is_word));
         // The texts are read as they are now.
         search.is_text_new.set(false);
@@ -410,24 +437,34 @@ impl App {
         if catch.is_done && search.is_text_new.get() {
             self.follow_text();
         }
-        if search.is_awaited.get()
-            && let Some(row) = search.next_row(true)
-            && !self.is_asking()
-        {
-            search.is_awaited.set(false);
-            self.select_result(row);
-            self.use_result(row);
+        let is_behind = catch.is_done && search.is_behind.take();
+        let row = search.next_row(true);
+        if row.is_some() || catch.is_done {
+            let awaited = search.awaited.take();
+            if let Some(row) = row.filter(|_| awaited == Some(self.place()) && !self.is_busy()) {
+                self.select_result(row);
+                self.use_result(row);
+            }
         }
-        if catch.is_done {
-            search.is_awaited.set(false);
+        if is_behind {
+            self.run_search();
         }
     }
 
-    /// Whether the results are still those of something else. Then it goes to the first match when there is one.
+    fn place(&self) -> Place {
+        Place { focus: unsafe { GetFocus() }, tab: self.tab.get(), selection: self.sci.selection() }
+    }
+
+    /// Whether what was typed isn't found yet. Then it goes to the first match when there is one.
     fn waits_for_results(&self) -> bool {
         let search = &self.panel.search;
-        let has_to_wait = search.are_others.get() && search.walk.borrow().is_some();
-        search.is_awaited.set(has_to_wait);
+        if self.is_panel_shown() && search.asked() != *search.query.borrow() {
+            // It was typed just now.
+            self.run_search();
+        }
+        let has_none = search.are_others.get() || search.results.borrow().rows().is_empty();
+        let has_to_wait = has_none && search.walk.borrow().is_some();
+        search.awaited.replace(has_to_wait.then(|| self.place()));
         has_to_wait
     }
 
@@ -441,18 +478,41 @@ impl App {
         unsafe {
             SetTimer(Some(self.hwnd), FOLLOW, FOLLOW_PAUSE, None);
         }
+        let cut = search.cut.take();
         if lines_added == 0 {
             return;
         }
         if let Some((path, number, at)) = search.went_to.borrow_mut().as_mut()
-            && self.path.borrow().as_ref() == Some(path)
+            && self.path.borrow().as_deref().is_some_and(|own| is_same_path(own, path))
         {
             let line = self.sci.line_at(position);
-            let is_before = line < *number || line == *number && position - self.sci.line_range(line).start <= *at;
-            if is_before {
-                *number = number.saturating_add_signed(lines_added).max(line);
+            if let Some((_, before)) = cut.filter(|(place, _)| *place == position && lines_added > 0) {
+                *number = line + before.min(lines_added as usize);
+            } else if line < *number || line == *number && position - self.sci.line_range(line).start <= *at {
+                let after = number.saturating_add_signed(lines_added);
+                if after < line {
+                    search.cut.set(Some((position, *number - line)));
+                }
+                *number = after.max(line);
             }
         }
+    }
+
+    /// Does something that reads the text again. The match that was gone to is most likely still in the same line.
+    pub(super) fn keep_result(&self, load: impl FnOnce()) {
+        let went_to = self.panel.search.went_to.take();
+        load();
+        self.panel.search.went_to.replace(went_to);
+    }
+
+    /// Another document comes into use.
+    pub(super) fn leave_searched_text(&self) {
+        let search = &self.panel.search;
+        if search.walk.borrow().is_some() && search.is_text_new.take() {
+            // Its text can't be searched by itself later.
+            search.is_behind.set(true);
+        }
+        self.follow_text();
     }
 
     /// Lists the lines of the document in use as they are now, if it was changed.
@@ -489,7 +549,8 @@ impl App {
             return;
         }
         let selected = search.list.selected().and_then(|row| search.place_of(row));
-        let went_to = search.went_to.borrow().clone().filter(|(file, ..)| *file == path).map(|(_, number, _)| number);
+        let went_to = search.went_to.borrow().clone().filter(|(file, ..)| is_same_path(file, &path));
+        let went_to = went_to.map(|(_, number, _)| number);
         let (row, between) = {
             let mut results = search.results.borrow_mut();
             let own = results.file_at(&path);
@@ -509,8 +570,10 @@ impl App {
                 },
                 (None, Some((file, line))) => (results.position(&file, line), None),
                 (None, None) => {
-                    let is_below = |row: usize| head.is_some_and(|head| head < row);
-                    let moved = |row: usize| if is_below(row) { row + results.rows().len() - count } else { row };
+                    let moved = |row: usize| match head {
+                        Some(head) if head < row => (row + results.rows().len()).saturating_sub(count).max(head),
+                        _ => row,
+                    };
                     (None, before.map(moved))
                 }
             }
@@ -691,10 +754,6 @@ impl App {
                 return true;
             }
             VK_RETURN => {
-                if is_in_box && search.asked() != *search.query.borrow() {
-                    // It was typed just now.
-                    self.run_search();
-                }
                 if self.waits_for_results() {
                     return true;
                 }
@@ -775,9 +834,6 @@ impl App {
                 let done = unsafe { DefSubclassProc(edit, message, wparam, lparam) };
                 // The frame and the rows show where the keyboard is.
                 self.panel.redraw();
-                if message == WM_KILLFOCUS {
-                    self.panel.search.is_awaited.set(false);
-                }
                 return Some(done);
             }
             _ => return None,

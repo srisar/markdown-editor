@@ -60,29 +60,30 @@ pub fn is_gone(path: &Path) -> bool {
     path.try_exists().is_ok_and(|exists| !exists) && path.ancestors().last().is_some_and(Path::is_dir)
 }
 
-/// Which of these files are gone. What another computer doesn't tell soon counts as there.
-pub fn gone(paths: Vec<Option<PathBuf>>) -> Vec<bool> {
-    let mut gone = vec![false; paths.len()];
+/// For which of these files something is true, such as that they are gone. If another computer doesn't tell soon, it
+/// isn't.
+pub fn ask_all(paths: Vec<Option<PathBuf>>, is_so: fn(&Path) -> bool) -> Vec<bool> {
+    let mut answers = vec![false; paths.len()];
     let (tell, told) = mpsc::channel();
     let mut waiting = 0;
     for (index, path) in paths.into_iter().enumerate() {
         let Some(path) = path else { continue };
         if !is_far(&path) {
-            gone[index] = is_gone(&path);
+            answers[index] = is_so(&path);
             continue;
         }
         let tell = tell.clone();
         let look = move || {
-            let _ = tell.send((index, is_gone(&path)));
+            let _ = tell.send((index, is_so(&path)));
         };
         waiting += std::thread::Builder::new().spawn(look).is_ok() as usize;
     }
     let end = Instant::now() + WAIT;
     for _ in 0..waiting {
-        let Ok((index, is_gone)) = told.recv_timeout(end.saturating_duration_since(Instant::now())) else { break };
-        gone[index] = is_gone;
+        let Ok((index, answer)) = told.recv_timeout(end.saturating_duration_since(Instant::now())) else { break };
+        answers[index] = answer;
     }
-    gone
+    answers
 }
 
 /// Writes to a temporary file next to the target, then swaps it in.
@@ -163,7 +164,7 @@ mod tests {
         let far = |name: &str| Some(PathBuf::from(format!(r"\\0.0.0.1\none\{name}")));
         let paths = vec![Some(dir.join("here.txt")), far("a"), Some(dir.join("gone.txt")), None, far("b")];
         let start = Instant::now();
-        assert_eq!(gone(paths), [false, false, true, false, false]);
+        assert_eq!(ask_all(paths, is_gone), [false, false, true, false, false]);
         assert!(start.elapsed() < WAIT * 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
