@@ -212,7 +212,10 @@ impl App {
         if rows.is_empty() && self.map.marks.borrow().rows.is_empty() {
             return;
         }
-        self.map.marks.replace(Rc::new(Marks { rows, colours: [theme.found[0], theme.current], ..Default::default() }));
+        // Those of a word that is only selected are quieter.
+        let is_same = self.find.same.borrow().is_some();
+        let colours = [if is_same { theme.muted } else { theme.found[0] }, theme.current];
+        self.map.marks.replace(Rc::new(Marks { rows, colours, ..Default::default() }));
         self.show_marks();
     }
 

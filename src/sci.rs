@@ -57,6 +57,8 @@ const FOUND: usize = INDICATOR_CONTAINER as usize;
 const FOUND_MORE: usize = FOUND + 3;
 const CURRENT: usize = FOUND + 4;
 const CURRENT_TEXT: usize = FOUND + 5;
+/// For the other places with a word that is selected.
+const SAME: usize = FOUND + 6;
 
 pub struct Sci {
     pub hwnd: HWND,
@@ -151,6 +153,7 @@ impl Sci {
         }
         set(CURRENT, INDIC_STRAIGHTBOX, theme.current, 255, 255);
         set(CURRENT_TEXT, INDIC_TEXTFORE, theme.on_found, 0, 0);
+        set(SAME, INDIC_STRAIGHTBOX, theme.text, 30, 80);
     }
 
     /// What Scintilla forgets when it shows another document.
@@ -336,6 +339,11 @@ impl Sci {
         self.put_marks(&[FOUND, FOUND_MORE], SCI_INDICATORFILLRANGE, range);
     }
 
+    /// Marks a place that has the word which is selected.
+    pub fn mark_same(&self, range: Range<usize>) {
+        self.put_marks(&[SAME], SCI_INDICATORFILLRANGE, range);
+    }
+
     /// Marks the one of them that is selected.
     pub fn mark_current(&self, range: Range<usize>) {
         self.unmark(range.clone());
@@ -343,7 +351,7 @@ impl Sci {
     }
 
     pub fn unmark(&self, range: Range<usize>) {
-        self.put_marks(&[FOUND, FOUND_MORE, CURRENT, CURRENT_TEXT], SCI_INDICATORCLEARRANGE, range);
+        self.put_marks(&[FOUND, FOUND_MORE, CURRENT, CURRENT_TEXT, SAME], SCI_INDICATORCLEARRANGE, range);
     }
 
     fn put_marks(&self, marks: &[usize], message: u32, range: Range<usize>) {

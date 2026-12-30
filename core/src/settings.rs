@@ -185,6 +185,8 @@ pub struct Settings {
     pub typewriter: bool,
     /// Let the text be scrolled until its last line is at the top.
     pub scroll_past_end: bool,
+    /// Mark the other places with a word that is selected.
+    pub same_word: bool,
     pub syntax: Syntax,
     pub lists: ListStyle,
     /// Number the lines of code in the preview.
@@ -269,6 +271,7 @@ impl Default for Settings {
             copy_line: false,
             typewriter: false,
             scroll_past_end: true,
+            same_word: true,
             syntax: Syntax::default(),
             lists: ListStyle::default(),
             code_numbers: false,
@@ -365,6 +368,7 @@ impl Settings {
                 ("copy_line", _) => read_bool(value, &mut s.copy_line),
                 ("typewriter", _) => read_bool(value, &mut s.typewriter),
                 ("scroll_past_end", _) => read_bool(value, &mut s.scroll_past_end),
+                ("same_word", _) => read_bool(value, &mut s.same_word),
                 ("links", _) => read_bool(value, &mut s.syntax.links),
                 ("subscript", _) => read_bool(value, &mut s.syntax.subscript),
                 ("superscript", _) => read_bool(value, &mut s.syntax.superscript),
@@ -469,6 +473,7 @@ impl Settings {
             ("code_numbers", self.code_numbers),
             ("code_wrap", self.code_wrap),
             ("scroll_past_end", self.scroll_past_end),
+            ("same_word", self.same_word),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
             ("minimap", self.minimap),

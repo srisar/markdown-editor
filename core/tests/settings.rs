@@ -25,6 +25,7 @@ fn settings_round_trip() {
         copy_line: true,
         typewriter: true,
         scroll_past_end: false,
+        same_word: false,
         syntax: Syntax { links: false, subscript: true, superscript: true, highlight: true, alerts: false, smart: true },
         lists: ListStyle { bullet: '+', number: ')' },
         code_numbers: true,

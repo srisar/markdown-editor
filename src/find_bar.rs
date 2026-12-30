@@ -131,6 +131,8 @@ pub struct FindBar {
     pub matches: RefCell<Vec<Range<usize>>>,
     /// The one that is selected, which has a mark of its own.
     pub current: Cell<Option<usize>>,
+    /// The word in the text that is selected, if its other places have marks, in place of what was searched for.
+    pub same: RefCell<Option<String>>,
     /// Whether the text has changed since the matches were looked up.
     pub stale: Cell<bool>,
     /// Whether the search began in the preview, so that what is found is selected there too.
@@ -166,6 +168,7 @@ impl FindBar {
             word: Cell::default(),
             matches: RefCell::default(),
             current: Cell::default(),
+            same: RefCell::default(),
             stale: Cell::default(),
             from_preview: Cell::default(),
             filling: Cell::default(),

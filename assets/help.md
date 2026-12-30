@@ -249,6 +249,9 @@ window. **View > Always on top** does the same.
 press Enter, or choose one with the arrow keys or the mouse. A number goes to that line, and 12:5 also to the column. If
 only the preview is shown, it scrolls to the heading.
 
+**Double-click a word** to mark all its places in the file, also beside the text. F3 goes to the next one, if nothing was
+searched for. **File > Settings > Editor** switches the marks off.
+
 **Edit > Change text** also sorts lines, and removes duplicate lines, empty lines and spaces at the ends of lines. It
 changes the selected lines, or all of them if nothing is selected.
 

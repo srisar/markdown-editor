@@ -876,6 +876,9 @@ impl App {
         } else if code_look(&before) != code_look(settings) {
             self.apply_zoom();
         }
+        if before.same_word != settings.same_word {
+            self.look_up();
+        }
         if before.found_style != settings.found_style {
             self.sci.set_found_look(self.theme.get(), settings.found_style);
         }
@@ -2705,6 +2708,7 @@ impl App {
                 self.show_current();
                 if notification.updated as u32 & (SC_UPDATE_CONTENT | SC_UPDATE_SELECTION) != 0 {
                     self.show_brackets();
+                    self.selection_changed();
                 }
                 if notification.updated as u32 & SC_UPDATE_V_SCROLL != 0 {
                     let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
