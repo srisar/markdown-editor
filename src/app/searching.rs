@@ -47,6 +47,8 @@ pub(super) struct Search {
     results: RefCell<Results>,
     /// How many files were too large.
     large: Cell<usize>,
+    /// Whether something was left out because of a `.gitignore`.
+    has_skipped: Cell<bool>,
     /// What the results are for.
     query: RefCell<Option<(String, bool, bool)>>,
     walk: RefCell<Option<Walk>>,
@@ -81,6 +83,7 @@ impl Search {
             is_word: Cell::default(),
             results: RefCell::default(),
             large: Cell::default(),
+            has_skipped: Cell::default(),
             query: RefCell::default(),
             walk: RefCell::default(),
             number: Cell::default(),
@@ -246,6 +249,14 @@ impl App {
         self.panel.redraw_top();
     }
 
+    pub(super) fn switch_search_ignored(&self) {
+        {
+            let mut settings = self.settings.borrow_mut();
+            settings.search_ignored = !settings.search_ignored;
+        }
+        self.run_search();
+    }
+
     pub(super) fn stop_searching(&self) {
         let search = &self.panel.search;
         search.walk.take();
@@ -291,9 +302,10 @@ impl App {
         search.is_old.set(true);
         let number = search.number.get();
         let shows_hidden = self.settings.borrow().explorer_hidden;
+        let shows_ignored = self.settings.borrow().search_ignored;
         let small = |path: PathBuf| path.to_string_lossy().to_lowercase();
         let unsaved = self.unsaved_texts().into_iter().map(|(path, text)| (small(path), text)).collect();
-        let job = Job { number, root, shows_hidden, query, unsaved };
+        let job = Job { number, root, shows_hidden, shows_ignored, query, unsaved };
         search.walk.replace(Some(hunt::start(self.hwnd, WM_SEARCHED, job)));
         unsafe {
             SetTimer(Some(self.panel.hwnd), WAITED, PATIENCE, None);
@@ -313,6 +325,7 @@ impl App {
             if was_old {
                 *results = Results::default();
                 search.large.set(0);
+                search.has_skipped.set(false);
             }
             for (path, found) in catch.files {
                 results.add(path, found);
@@ -320,6 +333,7 @@ impl App {
             results.is_cut |= catch.is_cut;
         }
         search.large.set(search.large.get() + catch.large);
+        search.has_skipped.set(search.has_skipped.get() | catch.has_skipped);
         let mut selected = if was_old { None } else { search.list.selected() };
         let first_before = search.back.borrow().as_ref().map_or(0, |back| back.first);
         let mut first = if was_old { first_before } else { search.list.scroll().first };
@@ -356,6 +370,10 @@ impl App {
             return;
         }
         let found = self.sci.with_text(|text| query.lines(text, LIMIT));
+        let is_new = !has_it && found.count > 0;
+        if is_new && !self.settings.borrow().search_ignored && hunt::is_ignored(&root, &path) {
+            return;
+        }
         let selected = search.list.selected().and_then(|row| search.place_of(row));
         search.results.borrow_mut().update(&path, found);
         let selected = selected.and_then(|(path, line)| search.results.borrow().position(&path, line));
@@ -421,7 +439,9 @@ impl App {
             1 => ". 1 file is too large to search".into(),
             large => format!(". {large} files are too large to search"),
         };
-        results.summary() + &large
+        let is_empty = results.files().is_empty() && !is_searching;
+        let skipped = if is_empty && search.has_skipped.get() { ". What .gitignore lists was left out" } else { "" };
+        results.summary() + skipped + &large
     }
 
     /// What the empty panel says.

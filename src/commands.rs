@@ -100,6 +100,8 @@ pub const RESULT_PREVIOUS: u16 = 128;
 /// How wide the panel at the bottom is.
 pub const PANEL_FULL_WIDTH: u16 = 129;
 pub const PANEL_TEXT_WIDTH: u16 = 109;
+/// Whether the search in all files leaves out what a `.gitignore` does.
+pub const SEARCH_IGNORED: u16 = 138;
 pub const BOLD: u16 = 130;
 pub const ITALIC: u16 = 131;
 pub const STRIKE: u16 = 132;

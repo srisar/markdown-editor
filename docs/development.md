@@ -82,6 +82,7 @@ administrator rights. Its script is `installer/stryk.iss`.
 - The panel below the text: `src/app/panel.rs` has the panel, which can get other pages later, and
   `src/app/searching.rs` its page for the search in all files. `src/hunt.rs` reads the files on threads of its own, and
   `core/src/folder_search.rs` finds the lines and has the list of them.
+  `core/src/ignore.rs` has the rules of `.gitignore` files.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the box for a line.

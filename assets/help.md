@@ -204,6 +204,9 @@ files that have it, also of text that isn't saved yet. If a word is selected, it
 A click on a line goes there, and a click on a file hides or shows its lines. Drag the upper edge of the panel to change
 its height. The button with the three dots has a menu to give it the full width, or only that of the text.
 
+What a `.gitignore` file lists, such as folders with generated files, is left out too. **Leave out what .gitignore
+lists** in the menu with the three dots changes that.
+
 Files that the explorer doesn't show, files that aren't text, and those over 20 MB are left out. So are links to other
 places, and files of OneDrive that aren't on this computer yet. It stops after about 10,000 matches.
 

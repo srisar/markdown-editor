@@ -9,6 +9,7 @@ pub mod explorer;
 pub mod file_search;
 pub mod flow;
 pub mod folder_search;
+pub mod ignore;
 pub mod indent;
 pub mod insert;
 pub mod languages;

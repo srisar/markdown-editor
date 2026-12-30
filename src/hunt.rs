@@ -2,16 +2,18 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use mdcore::folder_search::{Found, Query};
+use mdcore::ignore::Ignored;
 use mdcore::text;
 use windows::Win32::Foundation::HWND;
 
-use crate::folder::{MOST, Walk, list, order, send};
+use crate::folder::{MOST, Walk, is_online, list, order, send};
 
 /// After this many matches it ends. More of them wouldn't help anyone.
 pub const LIMIT: usize = 10_000;
@@ -21,6 +23,9 @@ pub const LARGEST: u64 = 20 << 20;
 const TOGETHER: usize = 256;
 /// What was found is told no more often than this.
 const GATHER: Duration = Duration::from_millis(80);
+const RULES: &str = ".gitignore";
+/// A larger file has no rules that anybody wrote.
+const MOST_RULES: u64 = 1 << 20;
 
 /// What to look for, and where.
 pub struct Job {
@@ -28,6 +33,8 @@ pub struct Job {
     pub number: usize,
     pub root: PathBuf,
     pub shows_hidden: bool,
+    /// Whether to look into what a `.gitignore` leaves out.
+    pub shows_ignored: bool,
     pub query: Query,
     /// The texts of files with changes that aren't saved, by their paths in small letters.
     pub unsaved: HashMap<String, Arc<str>>,
@@ -44,6 +51,8 @@ pub struct Catch {
     pub is_cut: bool,
     /// How many files were too large to look at.
     pub large: usize,
+    /// Whether something was left out because of a `.gitignore`. Only known when it is done.
+    pub has_skipped: bool,
 }
 
 /// Does the job until the result is dropped, and sends `message` to the window, each time with a `Box<Catch>` in
@@ -88,13 +97,14 @@ fn work(job: &Job, stop: &AtomicBool, limit: usize, mut tell: impl FnMut(Catch))
         }
         matches < limit
     };
-    let is_whole = each_file(&job.root, job.shows_hidden, stop, |path| {
+    let mut has_skipped = false;
+    let is_whole = each_file(job, stop, &mut has_skipped, |path| {
         paths.push(path);
         paths.len() < TOGETHER || look(&mut paths)
     });
     let is_whole = is_whole && look(&mut paths);
     if !stop.load(Ordering::Relaxed) {
-        tell(Catch { is_done: true, is_cut: !is_whole, ..catch });
+        tell(Catch { is_done: true, is_cut: !is_whole, has_skipped, ..catch });
     }
 }
 
@@ -161,40 +171,92 @@ fn look_in(path: &Path, job: &Job, most: usize, bytes: &mut Vec<u8>) -> io::Resu
 
 /// Goes through the files that the tree would show if all folders were open, from the top, as long as `use_file`
 /// returns true. Returns whether these were all.
-fn each_file(root: &Path, shows_hidden: bool, stop: &AtomicBool, mut use_file: impl FnMut(PathBuf) -> bool) -> bool {
+fn each_file(
+    job: &Job, stop: &AtomicBool, has_skipped: &mut bool, mut use_file: impl FnMut(PathBuf) -> bool,
+) -> bool {
     enum Next {
-        Folder(PathBuf),
+        Folder(PathBuf, Ignored),
         File(PathBuf),
     }
-    let mut waiting = vec![Next::Folder(root.into())];
+    let above = if job.shows_ignored { Ignored::default() } else { rules_above(&job.root) };
+    let mut waiting = vec![Next::Folder(job.root.clone(), above)];
     let mut left = MOST;
     while let Some(next) = waiting.pop() {
         if stop.load(Ordering::Relaxed) || left == 0 {
             return false;
         }
         left -= 1;
-        let folder = match next {
+        let (folder, mut ignored) = match next {
             Next::File(path) if use_file(path.clone()) => continue,
             Next::File(_) => return false,
-            Next::Folder(path) => path,
+            Next::Folder(path, ignored) => (path, ignored),
         };
         let mut entries = list(&folder).unwrap_or_default();
         // Links to folders can lead in circles. One to a file can lead to another computer, which would get the name
         // of the user and a proof of the password, only because a folder from somebody else has it.
         // To read a file that is only online would download it.
         entries.retain(|listed| {
-            (shows_hidden || !listed.entry.is_hidden)
+            (job.shows_hidden || !listed.entry.is_hidden)
                 && !listed.is_link
                 && (listed.entry.is_folder || !listed.is_online)
         });
+        if !job.shows_ignored {
+            if entries.iter().any(|listed| listed.entry.name.eq_ignore_ascii_case(RULES)) {
+                ignored = with_rules_in(&folder, ignored);
+            }
+            let count = entries.len();
+            entries.retain(|listed| !ignored.has(&folder.join(&listed.entry.name), listed.entry.is_folder));
+            *has_skipped |= entries.len() < count;
+        }
         entries.sort_by_cached_key(|listed| (!listed.entry.is_folder, order(&listed.entry.name)));
         // The first one is taken from the end.
         waiting.extend(entries.into_iter().rev().map(|listed| {
             let path = folder.join(listed.entry.name);
-            if listed.entry.is_folder { Next::Folder(path) } else { Next::File(path) }
+            if listed.entry.is_folder { Next::Folder(path, ignored.clone()) } else { Next::File(path) }
         }));
     }
     true
+}
+
+/// These rules, and those of a folder itself.
+fn with_rules_in(folder: &Path, ignored: Ignored) -> Ignored {
+    let path = folder.join(RULES);
+    // Not that of a link, as with all other files.
+    let is_fine = |about: std::fs::Metadata| {
+        about.is_file() && about.len() <= MOST_RULES && !is_online(about.file_attributes())
+    };
+    if !std::fs::symlink_metadata(&path).is_ok_and(is_fine) {
+        return ignored;
+    }
+    std::fs::read(&path).map_or(ignored.clone(), |bytes| ignored.with(folder, &String::from_utf8_lossy(&bytes)))
+}
+
+/// The rules of the folders above one, if it is in a repository.
+fn rules_above(root: &Path) -> Ignored {
+    let is_top = |folder: &Path| std::fs::symlink_metadata(folder.join(".git")).is_ok();
+    let Some(count) = root.ancestors().position(is_top) else { return Ignored::default() };
+    let mut folders: Vec<_> = root.ancestors().take(count + 1).collect();
+    folders.reverse();
+    let mut ignored = Ignored::default();
+    for pair in folders.windows(2) {
+        ignored = with_rules_in(pair[0], ignored);
+        // Who opens a folder that is left out wants what is in it.
+        if ignored.has(pair[1], true) {
+            return Ignored::default();
+        }
+    }
+    ignored
+}
+
+/// Whether a file is left out of the search in a folder because of a `.gitignore`.
+pub fn is_ignored(root: &Path, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(root) else { return false };
+    let (mut ignored, mut folder) = (rules_above(root), root.to_path_buf());
+    below.iter().any(|name| {
+        ignored = with_rules_in(&folder, std::mem::take(&mut ignored));
+        folder.push(name);
+        ignored.has(&folder, folder != path)
+    })
 }
 
 #[cfg(test)]
@@ -213,7 +275,7 @@ mod tests {
 
     fn job(root: &Path, needle: &str) -> Job {
         let query = Query::new(needle, false, false).unwrap();
-        Job { number: 7, root: root.into(), shows_hidden: false, query, unsaved: HashMap::new() }
+        Job { number: 7, root: root.into(), shows_hidden: false, shows_ignored: false, query, unsaved: HashMap::new() }
     }
 
     /// The names of the files with how many matches each has, and whether it was cut.
@@ -270,6 +332,42 @@ mod tests {
         let unsaved = |name: &str, text: &str| (dir.join(name).to_string_lossy().to_lowercase(), text.into());
         let unsaved = HashMap::from([unsaved("a.txt", "town"), unsaved("b.txt", "city city")]);
         assert_eq!(found(&Job { unsaved, ..job(&dir, "city") }, LIMIT).0, named(&[("b.txt", 2)]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_git_leaves_out_is_left_out() {
+        let dir = folder("hunt-ignored", &[
+            (".gitignore", b"/out/\n*.log\n"), ("a.log", b"city"), ("a.txt", b"city"), ("out/b.txt", b"city"),
+            ("out/.gitignore", b"!b.txt"), ("src/.gitignore", b"!keep.log\n/gone.txt"), ("src/gone.txt", b"city"),
+            ("src/keep.log", b"city"), ("src/out/c.txt", b"city"), ("src/x.log", b"city"),
+        ]);
+        let usual = job(&dir, "city");
+        assert_eq!(found(&usual, LIMIT).0, named(&[("src/out/c.txt", 1), ("src/keep.log", 1), ("a.txt", 1)]));
+        assert_eq!(found(&Job { shows_ignored: true, ..job(&dir, "city") }, LIMIT).0.len(), 7);
+        let skipped = |job: &Job| {
+            let mut has_skipped = false;
+            work(job, &AtomicBool::new(false), LIMIT, |catch| has_skipped |= catch.has_skipped);
+            has_skipped
+        };
+        assert!(skipped(&usual));
+        assert!(!skipped(&Job { shows_ignored: true, ..job(&dir, "city") }));
+        assert!(!skipped(&job(&dir.join("src/out"), "city")));
+        for (name, is_out) in [("a.txt", false), ("src/x.log", true), ("src/keep.log", false), ("out/b.txt", true)] {
+            assert_eq!(is_ignored(&dir, &dir.join(name)), is_out, "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rules_above_the_folder_count_up_to_the_repository() {
+        let dir = folder("hunt-above", &[
+            (".gitignore", b"*.txt"), ("in/.git/x", b""), ("in/.gitignore", b"*.log\n/dist"),
+            ("in/src/a.log", b"city"), ("in/src/a.txt", b"city"), ("in/dist/b.log", b"city"),
+        ]);
+        assert_eq!(found(&job(&dir.join("in/src"), "city"), LIMIT).0, named(&[("a.txt", 1)]));
+        // If somebody opens a folder that is left out, it is because of what is in it.
+        assert_eq!(found(&job(&dir.join("in/dist"), "city"), LIMIT).0, named(&[("b.log", 1)]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

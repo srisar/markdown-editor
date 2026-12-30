@@ -372,6 +372,9 @@ impl App {
         menu.item(cmd::PANEL_FULL_WIDTH, "Full width", true, is_full);
         menu.item(cmd::PANEL_TEXT_WIDTH, "Same width as the text", true, !is_full);
         menu.separator();
+        let leaves_out = !self.settings.borrow().search_ignored;
+        menu.item(cmd::SEARCH_IGNORED, "Leave out what .gitignore lists", true, leaves_out);
+        menu.separator();
         menu.item(cmd::EXPLORER_SETTINGS, "Panel settings…", true, false);
         self.panel.tip.hide();
         let area = self.panel_places().more;

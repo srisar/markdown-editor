@@ -39,4 +39,8 @@ letter ends the search before it. The old lines stay until there are new ones, o
 It leaves out what the explorer hides, files with a zero in their first 8 KB, those over 20 MB, links to other
 places, and those that would have to be downloaded first. It ends after 10,000 matches and says so.
 
+It also leaves out what the `.gitignore` files list, those of the folder and those above it up to the one with `.git`.
+The menu of the panel can switch that off. If nothing was found, the panel says that something was left out. Rules that
+git has elsewhere, in `.git/info/exclude` or for the whole computer, aren't read, nor whether git has a file anyway.
+
 In a folder with 6000 files and 108 MB, the whole list was there about 0.1 seconds after the pause in typing.

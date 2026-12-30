@@ -2389,6 +2389,7 @@ impl App {
             cmd::PANEL_FULL_WIDTH | cmd::PANEL_TEXT_WIDTH => {
                 self.set_panel_width(command == cmd::PANEL_FULL_WIDTH);
             }
+            cmd::SEARCH_IGNORED => self.switch_search_ignored(),
             cmd::RESULT_NEXT => self.next_result(true),
             cmd::RESULT_PREVIOUS => self.next_result(false),
             cmd::EXIT => unsafe {

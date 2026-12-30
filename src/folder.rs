@@ -307,10 +307,15 @@ pub fn list(folder: &Path) -> io::Result<Vec<Listed>> {
             is_hidden: attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM).0 != 0 || is_skipped(&name),
             name,
         };
-        let online = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
-        entries.push(Listed { entry, is_link: kind.is_symlink(), is_online: attributes & online.0 != 0 });
+        entries.push(Listed { entry, is_link: kind.is_symlink(), is_online: is_online(attributes) });
     }
     Ok(entries)
+}
+
+/// Whether Windows would have to download a file with these attributes first.
+pub fn is_online(attributes: u32) -> bool {
+    let online = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    attributes & online.0 != 0
 }
 
 /// Folders first, and each in the order of their names.
