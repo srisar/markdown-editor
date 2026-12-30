@@ -2330,7 +2330,7 @@ impl App {
                 menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.item(cmd::SEARCH_FILES, "Find in files…\tCtrl+Shift+F", self.has_folder(), false);
-                menu.item(cmd::GO_TO, "Go to line…\tCtrl+G", self.view() != View::Preview, false);
+                menu.item(cmd::GO_TO, "Go to…\tCtrl+G", !self.is_blank(), false);
                 menu.item(cmd::PARTNER, "Go to matching bracket\tCtrl+M", self.has_brackets(), false);
                 menu.separator();
                 menu.item(cmd::DATE, "Date and time\tF5", editing, false);

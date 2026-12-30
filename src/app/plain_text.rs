@@ -1,9 +1,11 @@
 //! Being a text editor: documents that are plain text or code, tools for any text, and the status bar.
 use mdcore::languages::{Kind, LANGUAGES, kind_by_name, kind_of, search_words};
 use mdcore::lines;
+use mdcore::outline::{self, Place};
 use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
 
 use super::*;
+use crate::go_to::{Answer, Question};
 use crate::picker::{self, List, Picked};
 use crate::{go_to, printing};
 use mdcore::model::parse_with;
@@ -18,6 +20,12 @@ const ENCODINGS: [(Encoding, &str); 5] = [
 
 /// Between the text of a part of the status bar and its edges.
 const PART_PAD: i32 = 8;
+
+/// How much code is coloured and searched for the names in it, in bytes.
+const COLOURED: usize = 1 << 20;
+const SEARCHED: usize = 32 << 20;
+/// How many lines are above what was gone to.
+const ABOVE: isize = 2;
 
 /// Something the status bar says.
 #[derive(PartialEq)]
@@ -165,8 +173,45 @@ impl App {
         self.sci.select(place..place);
     }
 
-    fn go_to_line(&self) {
+    /// The headings, or the functions and classes of code.
+    fn places(&self) -> Vec<Place> {
+        match self.kind() {
+            Kind::Plain => Vec::new(),
+            Kind::Markdown => {
+                // Quotes are easier to type as they are.
+                let syntax = Syntax { smart: false, ..self.settings.borrow().syntax };
+                self.sci.with_text(|text| outline::headings(text, syntax))
+            }
+            Kind::Code(language) => {
+                // What is in a comment is left out, but nobody waits for the colours of a very long file.
+                let known = self.sci.send(SCI_GETENDSTYLED, 0, 0) as usize;
+                let coloured = self.sci.len().min(COLOURED.max(known));
+                self.sci.colour_to(coloured);
+                let text = self.sci.text_in(0..self.sci.len().min(SEARCHED));
+                outline::code(language, &text, |at| at >= coloured || !self.sci.is_quoted(at))
+            }
+        }
+    }
+
+    fn ask_where(&self) {
+        let shows_lines = self.view() != View::Preview;
+        let places = self.places();
+        if !shows_lines && places.is_empty() {
+            return self.notify("There are no headings to go to");
+        }
         let lines = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize;
+        // The last one that starts in the line of the caret, or above it.
+        let shown = if shows_lines { self.sci_caret().1 } else { self.viewer.first_shown() };
+        let line = self.sci.line_at(shown.min(self.sci.len()));
+        let current = places.partition_point(|place| place.at <= self.sci.line_range(line).end).saturating_sub(1);
+        let cue = match self.kind() {
+            _ if places.is_empty() => "Line, or line:column",
+            Kind::Markdown if shows_lines => "Heading, or line",
+            Kind::Markdown => "Heading",
+            _ => "Name, or line",
+        };
+        let numbers = places.iter().map(|place| self.sci.line_at(place.at) + 1).collect();
+        let question = Question { lines: shows_lines.then_some(lines), places, numbers, current, cue };
         // At what was clicked. The keys open it at the button if there is one.
         let from_status = self.status_hot.get() == Some(cmd::GO_TO) || self.toolbar.place_of(cmd::GO_TO).is_none();
         let place = self.status_place(cmd::GO_TO).filter(|_| from_status);
@@ -176,12 +221,12 @@ impl App {
         let place = place.unwrap_or_else(|| self.toolbar_place(cmd::GO_TO));
         self.asks_line.set(!from_status);
         self.update_status();
-        let answer = go_to::ask(self.hwnd, place, &self.menu_look(), lines);
+        let answer = go_to::ask(self.hwnd, place, &self.menu_look(), &question);
         self.asks_line.set(false);
         self.set_status_hot(None);
         self.update_status();
         match answer {
-            Ok(Some((line, column))) => {
+            Ok(Some(Answer::Line(line, column))) => {
                 self.leave_preview();
                 self.focus_document();
                 let line = line.min(lines) - 1;
@@ -189,8 +234,21 @@ impl App {
                 self.sci.select(place..place);
                 self.sci.send(SCI_SCROLLCARET, 0, 0);
             }
+            Ok(Some(Answer::Place(index))) => {
+                // Another program can have changed the file meanwhile.
+                let at = question.places[index].at.min(self.sci.len());
+                self.leave_preview();
+                self.sci.select(at..at);
+                if shows_lines {
+                    self.scroll_below(at, ABOVE);
+                } else {
+                    self.wait_for_preview();
+                    self.viewer.show_source(at, 0.0);
+                }
+                self.focus_document();
+            }
             Ok(None) => {}
-            Err(error) => self.notify(&format!("Can't ask for the line: {error}")),
+            Err(error) => self.notify(&format!("Can't ask where to go: {error}")),
         }
     }
 
@@ -277,7 +335,6 @@ impl App {
     /// Does what is about any text. Returns false for other commands.
     pub(super) fn text_command(&self, command: u16) -> bool {
         // The tools change the source, which must not happen without seeing it.
-        let is_hidden = self.view() == View::Preview;
         let can_change = self.can_type() && !self.in_preview();
         match command {
             cmd::MARKDOWN if !self.shows_guide() => self.set_kind(Kind::Markdown),
@@ -293,7 +350,7 @@ impl App {
                 }
             }
             cmd::COMMENT..=cmd::UNFOLD_ALL => self.source_command(command),
-            cmd::GO_TO if !is_hidden => self.go_to_line(),
+            cmd::GO_TO if !self.is_blank() => self.ask_where(),
             cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
             cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),
             cmd::SORT if can_change => self.change_lines(|text, _| lines::sort(text, false)),

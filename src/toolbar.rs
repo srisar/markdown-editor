@@ -302,6 +302,12 @@ fn second_row(state: &State) -> Vec<Button> {
     }
 }
 
+fn go_to_group(state: &State) -> Group {
+    let name = if state.kind == Kind::Plain { "Go to line…" } else { "Go to…" };
+    let button = button(cmd::GO_TO, Face::Icon(icons::GO_TO), name, "Ctrl+G", true);
+    ("Go to", vec![Button { active: state.asks_line, ..button }])
+}
+
 /// What code and plain text have at the end of the row.
 fn editor_groups(state: &State) -> [Group; 2] {
     let switch = |command, icon, name, keys, active| Button {
@@ -309,7 +315,7 @@ fn editor_groups(state: &State) -> [Group; 2] {
         ..button(command, Face::Icon(icon), name, keys, true)
     };
     [
-        ("Go to", vec![switch(cmd::GO_TO, icons::GO_TO, "Go to line…", "Ctrl+G", state.asks_line)]),
+        go_to_group(state),
         ("Show", vec![
             switch(cmd::WRAP, icons::WRAP, "Wrap long lines", "Alt+Z", state.wrap),
             switch(cmd::LINE_NUMBERS, icons::LINE_NUMBERS, "Line numbers", "", state.numbers),
@@ -403,6 +409,7 @@ fn text_buttons(state: &State) -> Vec<Button> {
             button(cmd::FOOTNOTE, Icon(icons::FOOTNOTE), "Footnote", "", paragraphs),
             button(cmd::RULE, Icon(icons::RULE), "Horizontal line", "", any && !state.in_table),
         ]),
+        go_to_group(state),
     ])
 }
 
@@ -915,12 +922,15 @@ mod tests {
 
     #[test]
     fn what_does_nothing_is_grey() {
-        assert_eq!(enabled(state()).len(), 16);
-        assert_eq!(enabled(State { typing: false, ..state() }), []);
-        assert_eq!(enabled(State { in_code: true, ..state() }), [cmd::CODE_BLOCK, cmd::TABLE_SIZE, cmd::RULE]);
+        assert_eq!(enabled(state()).len(), 17);
+        assert_eq!(enabled(State { typing: false, ..state() }), [cmd::GO_TO]);
+        assert_eq!(
+            enabled(State { in_code: true, ..state() }),
+            [cmd::CODE_BLOCK, cmd::TABLE_SIZE, cmd::RULE, cmd::GO_TO],
+        );
         assert_eq!(
             enabled(State { in_table: true, ..state() }),
-            [cmd::BOLD, cmd::ITALIC, cmd::STRIKE, cmd::CODE, cmd::LINK, cmd::IMAGE, cmd::TABLE_SIZE],
+            [cmd::BOLD, cmd::ITALIC, cmd::STRIKE, cmd::CODE, cmd::LINK, cmd::IMAGE, cmd::TABLE_SIZE, cmd::GO_TO],
         );
     }
 
@@ -958,7 +968,7 @@ mod tests {
             names.dedup();
             names
         };
-        assert_eq!(groups(state()), ["Style", "Text", "Lists", "Blocks", "Insert"]);
+        assert_eq!(groups(state()), ["Style", "Text", "Lists", "Blocks", "Insert", "Go to"]);
         assert_eq!(groups(code("Rust")), ["Lines", "Blocks", "Go to", "Show"]);
         assert_eq!(groups(plain()), ["Lines", "Text", "Go to", "Show"]);
         assert!(second_row(&State { second: false, ..plain() }).is_empty());
@@ -1024,7 +1034,7 @@ mod tests {
     }
 
     #[test]
-    fn go_to_is_lit_while_it_asks_for_a_line() {
+    fn go_to_is_lit_while_it_asks_where() {
         for asks_line in [false, true] {
             let toolbar = Toolbar::new(HWND::default(), State { kind: Kind::Plain, asks_line, ..state() });
             toolbar.arrange(1200, &look(&crate::theme::DARK));

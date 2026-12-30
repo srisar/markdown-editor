@@ -220,7 +220,9 @@ places, and files of OneDrive that aren't on this computer yet. It stops after a
 The second row of the toolbar has the tools for the file you are in: formatting for markdown, sorting and tidying lines
 for plain text, and comments and collapsing blocks for code.
 
-The arrow at the right end of the first row hides or shows it. **View > Row with tools** does the same.
+The first row has the buttons to cut, copy and paste. In a narrow window, they are behind the three dots.
+
+The arrow at the right end of the first row hides or shows the second one. **View > Row with tools** does the same.
 
 The pin beside the arrow keeps the window in front of those of other programs, until you click it again or close the
 window. **View > Always on top** does the same.
@@ -232,7 +234,7 @@ window. **View > Always on top** does the same.
 | Undo, redo | Ctrl+Z, Ctrl+Y |
 | Copy a line below itself | Ctrl+D |
 | Move a line up or down | Alt+Up, Alt+Down |
-| Go to a line, or to a line and column such as 12:5 | Ctrl+G, or click the line in the status bar |
+| Go to a heading, a function or a line | Ctrl+G, or click the line in the status bar |
 | Make comments of lines of code, or turn them back | Ctrl+/ |
 | Go to the matching bracket in code | Ctrl+M |
 | Collapse or expand a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
@@ -241,6 +243,10 @@ window. **View > Always on top** does the same.
 | Wrap long lines or not | Alt+Z |
 | Make everything larger or smaller | Ctrl++, Ctrl+- |
 | Go back to the normal size | Ctrl+0 |
+
+**Go to** lists the headings of markdown, or the functions, classes and other named parts of code. Type a few letters and
+press Enter, or choose one with the arrow keys or the mouse. A number goes to that line, and 12:5 also to the column. If
+only the preview is shown, it scrolls to the heading.
 
 **Edit > Change text** also sorts lines, and removes duplicate lines, empty lines and spaces at the ends of lines. It
 changes the selected lines, or all of them if nothing is selected.

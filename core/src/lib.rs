@@ -19,6 +19,7 @@ pub mod links;
 pub mod listing;
 pub mod minimap;
 pub mod model;
+pub mod outline;
 pub mod pages;
 pub mod pairs;
 pub mod scripts;

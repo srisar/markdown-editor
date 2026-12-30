@@ -1743,6 +1743,12 @@ impl Viewer {
         });
     }
 
+    /// Where the block at the upper edge starts in the source.
+    pub fn first_shown(&self) -> usize {
+        let state = self.state.borrow();
+        state.doc.blocks.get(state.anchor).map_or(0, |block| block.src.start)
+    }
+
     /// The source byte shown `fraction` of the way down, where `fraction` is how far
     /// the preview is scrolled. The inverse of `show_source`.
     pub fn source_position(&self) -> Option<(usize, f32)> {
