@@ -97,6 +97,9 @@ pub const EOL_LF: u16 = 125;
 pub const SEARCH_FILES: u16 = 126;
 pub const RESULT_NEXT: u16 = 127;
 pub const RESULT_PREVIOUS: u16 = 128;
+/// How wide the panel at the bottom is.
+pub const PANEL_FULL_WIDTH: u16 = 129;
+pub const PANEL_TEXT_WIDTH: u16 = 109;
 pub const BOLD: u16 = 130;
 pub const ITALIC: u16 = 131;
 pub const STRIKE: u16 = 132;

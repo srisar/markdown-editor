@@ -2386,6 +2386,9 @@ impl App {
             cmd::EXPLORER_SIDE => self.switch_explorer_side(),
             cmd::FIND_FILE => self.start_finding(),
             cmd::SEARCH_FILES => self.search_files(),
+            cmd::PANEL_FULL_WIDTH | cmd::PANEL_TEXT_WIDTH => {
+                self.set_panel_width(command == cmd::PANEL_FULL_WIDTH);
+            }
             cmd::RESULT_NEXT => self.next_result(true),
             cmd::RESULT_PREVIOUS => self.next_result(false),
             cmd::EXIT => unsafe {

@@ -41,6 +41,7 @@ const NAME: &str = "Search";
 enum Part {
     Case,
     Word,
+    More,
     Close,
     /// The edge towards the text, for the height.
     Edge,
@@ -151,6 +152,7 @@ struct Places {
     word: RECT,
     /// For how many matches there are.
     count: RECT,
+    more: RECT,
     close: RECT,
 }
 
@@ -162,19 +164,20 @@ fn places(width: i32, name: i32, room: std::ops::Range<i32>, scale: impl Fn(i32)
     };
     let (gap, button, high) = (scale(GAP), scale(BUTTON), scale(BUTTON_HEIGHT));
     let close = at(width - scale(EDGE) - button, button, high);
+    let more = at(close.left - button, button, high);
     let has_name = width >= scale(WIDE);
     let start = scale(PAD) + if has_name { name + gap } else { 0 };
     let buttons = scale(EDGE) + 2 * button;
-    let most = close.left - start - buttons - gap;
+    let most = more.left - start - buttons - gap;
     let beside_count = (most - gap - scale(COUNT)).max(scale(SHORT_FIELD));
     let wide = most.min(beside_count).min(scale(FIELD)).max(scale(LEAST_FIELD));
     let field = at(start, wide, scale(FIELD_HEIGHT));
     let case = at(field.right + scale(EDGE), button, high);
     let word = at(case.right, button, high);
     let left = word.right + gap;
-    let count = RECT { left, right: (close.left - gap).max(left), top: room.start, bottom: room.end };
+    let count = RECT { left, right: (more.left - gap).max(left), top: room.start, bottom: room.end };
     let name = has_name.then(|| RECT { left: scale(PAD), right: scale(PAD) + name, top: room.start, bottom: room.end });
-    Places { name, field, case, word, count, close }
+    Places { name, field, case, word, count, more, close }
 }
 
 extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -337,7 +340,12 @@ impl App {
         }
         let is_in = |area: RECT| (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
         let places = self.panel_places();
-        let parts = [(Part::Case, places.case), (Part::Word, places.word), (Part::Close, places.close)];
+        let parts = [
+            (Part::Case, places.case),
+            (Part::Word, places.word),
+            (Part::More, places.more),
+            (Part::Close, places.close),
+        ];
         parts.into_iter().find(|(_, area)| is_in(*area)).map(|(part, _)| part)
     }
 
@@ -352,7 +360,36 @@ impl App {
             Some(Part::Case) => panel.tip.show(0, places.case, "Match case (Alt+C)"),
             Some(Part::Word) => panel.tip.show(1, places.word, "Whole word (Alt+W)"),
             Some(Part::Close) => panel.tip.show(2, places.close, "Close (Esc)"),
+            Some(Part::More) => panel.tip.show(3, places.more, "More"),
             _ => panel.tip.hide(),
+        }
+    }
+
+    /// What can be chosen for the panel.
+    fn show_panel_menu(&self) {
+        let Ok(mut menu) = Menu::new() else { return };
+        let is_full = self.settings.borrow().panel_full_width;
+        menu.item(cmd::PANEL_FULL_WIDTH, "Full width", true, is_full);
+        menu.item(cmd::PANEL_TEXT_WIDTH, "Same width as the text", true, !is_full);
+        menu.separator();
+        menu.item(cmd::EXPLORER_SETTINGS, "Panel settings…", true, false);
+        self.panel.tip.hide();
+        let area = self.panel_places().more;
+        let mut at = POINT { x: area.left, y: area.bottom + self.scale(2) };
+        unsafe {
+            let _ = ClientToScreen(self.panel.hwnd, &mut at);
+        }
+        let chosen = menu.show(self.hwnd, at.x, at.y, &self.menu_look());
+        self.set_hot_in_panel(None);
+        if let Some(command) = chosen {
+            self.command(command);
+        }
+    }
+
+    pub(super) fn set_panel_width(&self, is_full: bool) {
+        if self.settings.borrow().panel_full_width != is_full {
+            self.settings.borrow_mut().panel_full_width = is_full;
+            self.arrange();
         }
     }
 
@@ -413,6 +450,9 @@ impl App {
                 track_leaving(panel.hwnd);
             }
             WM_MOUSELEAVE => self.set_hot_in_panel(None),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.panel_part_at(x, y) == Some(Part::More) => {
+                self.show_panel_menu();
+            }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 panel.pressed.set(self.panel_part_at(x, y));
                 panel.grip.set(y);
@@ -426,6 +466,7 @@ impl App {
                 }
                 match pressed {
                     Some(Part::Edge) => self.sync_viewer(),
+                    Some(Part::More) => {}
                     _ if self.panel_part_at(x, y) != pressed => {}
                     Some(Part::Case) => self.switch_search_option(true),
                     Some(Part::Word) => self.switch_search_option(false),
@@ -454,9 +495,12 @@ impl App {
         draw_row(&mut canvas, RECT { top: pixel, bottom: self.panel_top(), ..whole }, skin, |size| look.scale(size));
         let (case, word) = panel.search.options();
         let round = Round::all(look.scale(ROUND));
-        for (part, area, is_on) in
-            [(Part::Case, places.case, case), (Part::Word, places.word, word), (Part::Close, places.close, false)]
-        {
+        for (part, area, is_on) in [
+            (Part::Case, places.case, case),
+            (Part::Word, places.word, word),
+            (Part::More, places.more, false),
+            (Part::Close, places.close, false),
+        ] {
             if is_on {
                 let behind = mix(skin.back[0], skin.back[1], 128);
                 canvas.shape(area, round, &[mix(behind, gloss.accent, 90)], 256);
@@ -488,6 +532,7 @@ impl App {
             write(dc, icons::FIND, look.small_icons, icon, theme.muted, DT_CENTER | line);
             write(dc, "Aa", look.text, places.case, colour(case), DT_CENTER | line);
             write(dc, "ab", look.text, places.word, colour(word), DT_CENTER | line);
+            write(dc, icons::MORE, look.icons, places.more, theme.muted, DT_CENTER | line);
             write(dc, icons::CLOSE, look.small_icons, places.close, theme.muted, DT_CENTER | line);
             write(dc, &self.search_summary(), look.text, places.count, theme.muted, line);
             if let Some(hint) = self.search_hint() {
@@ -520,15 +565,15 @@ mod tests {
     fn the_parts_fit_beside_each_other() {
         for dpi in [96, 120, 144, 192] {
             let scale = |size: i32| size * dpi / 96;
-            for width in [320, 400, 460, 550, 700, 2000] {
+            for width in [320, 400, 460, 580, 700, 2000] {
                 let places = places(scale(width), scale(42), 0..scale(30), scale);
-                let row = [places.field, places.case, places.word, places.count, places.close];
+                let row = [places.field, places.case, places.word, places.count, places.more, places.close];
                 assert!(row.windows(2).all(|two| two[0].right <= two[1].left), "{width} at {dpi}: {places:?}");
                 assert!(places.name.is_none_or(|name| name.right < places.field.left));
                 assert_eq!(places.name.is_some(), width >= 460);
                 // "10,878 matches in 98 files" is seen where the box doesn't need the room.
                 let count = places.count.right - places.count.left;
-                assert!(count >= scale(170) || width < 550, "{width} at {dpi}: {count}");
+                assert!(count >= scale(170) || width < 580, "{width} at {dpi}: {count}");
                 assert!(places.close.right < scale(width) && places.field.right - places.field.left >= scale(110));
             }
         }
