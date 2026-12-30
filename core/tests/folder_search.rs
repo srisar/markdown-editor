@@ -78,21 +78,46 @@ fn results(files: &[(&str, &str)]) -> Results {
     results
 }
 
-const HEAD: Option<usize> = None;
-
 #[test]
 fn files_are_rows_with_their_lines_below() {
     let mut results = results(&[("src/one.rs", "a\nb\na a"), ("none.md", "b"), ("two.md", "a")]);
-    let row = |file, line| Row { file, line };
-    assert_eq!(results.rows(), [row(0, HEAD), row(0, Some(0)), row(0, Some(1)), row(1, HEAD), row(1, Some(0))]);
+    let below = |file, line| Row::Line { file, line };
+    let [one, two] = [0, 1].map(Row::File);
+    assert_eq!(results.rows(), [one, below(0, 0), below(0, 1), Row::Gap, two, below(1, 0)]);
     assert_eq!((results.matches(), results.files().len()), (4, 2));
     results.set_open(0, false);
-    assert_eq!(results.rows(), [row(0, HEAD), row(1, HEAD), row(1, Some(0))]);
+    assert_eq!(results.rows(), [one, two, below(1, 0)]);
     assert_eq!(results.position(Path::new("src/one.rs"), Some(2)), Some(0));
     results.set_open(0, true);
     assert_eq!(results.position(Path::new("src/one.rs"), Some(2)), Some(2));
-    assert_eq!(results.position(Path::new("two.md"), None), Some(3));
+    assert_eq!(results.position(Path::new("two.md"), None), Some(4));
     assert_eq!(results.position(Path::new("gone.md"), None), None);
+}
+
+#[test]
+fn the_gap_below_an_open_file_cannot_be_selected() {
+    let mut results = results(&[("one", "a"), ("two", "a"), ("three", "a")]);
+    results.set_open(1, false);
+    let (one, two, three) = (Row::File(0), Row::File(1), Row::File(2));
+    let below = |file| Row::Line { file, line: 0 };
+    assert_eq!(results.rows(), [one, below(0), Row::Gap, two, three, below(2)]);
+    assert_eq!((results.beside_gap(1, true), results.beside_gap(2, true), results.beside_gap(2, false)), (1, 3, 1));
+    // There is none after the last file, so this is always a row.
+    assert_eq!((results.beside_gap(99, true), results.beside_gap(99, false)), (5, 5));
+}
+
+#[test]
+fn all_line_numbers_have_the_same_room() {
+    let far = "\n".repeat(12_000) + "a";
+    let mut results = results(&[("one", "a")]);
+    assert_eq!(results.digits(), 1);
+    results.add("two".into(), lines(&far, "a"));
+    assert_eq!(results.digits(), 5);
+    // They don't move while files are closed and opened.
+    results.set_open(1, false);
+    assert_eq!(results.digits(), 5);
+    results.update(Path::new("two"), lines("\n\n\n\n\n\n\n\n\na", "a"));
+    assert_eq!(results.digits(), 2);
 }
 
 #[test]
@@ -100,11 +125,11 @@ fn the_next_match_can_be_in_the_next_file() {
     let results = results(&[("one", "a\na"), ("two", "a")]);
     assert_eq!(results.neighbour(None, true), Some(1));
     assert_eq!(results.neighbour(Some(1), true), Some(2));
-    assert_eq!(results.neighbour(Some(2), true), Some(4));
-    assert_eq!(results.neighbour(Some(4), true), Some(1));
-    assert_eq!(results.neighbour(Some(4), false), Some(2));
-    assert_eq!(results.neighbour(Some(1), false), Some(4));
-    assert_eq!(results.neighbour(None, false), Some(4));
+    assert_eq!(results.neighbour(Some(2), true), Some(5));
+    assert_eq!(results.neighbour(Some(5), true), Some(1));
+    assert_eq!(results.neighbour(Some(5), false), Some(2));
+    assert_eq!(results.neighbour(Some(1), false), Some(5));
+    assert_eq!(results.neighbour(None, false), Some(5));
     assert_eq!(Results::default().neighbour(None, true), None);
 }
 

@@ -1,6 +1,6 @@
 //! The page of the panel that looks for a text in all files of the folder.
 use mdcore::explorer::is_skipped;
-use mdcore::folder_search::{Query, Results, Row};
+use mdcore::folder_search::{File, Line, Query, Results, Row};
 use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
 
 use super::explorer::{file_icon, track_leaving, write};
@@ -13,11 +13,13 @@ use crate::hunt::{self, Catch, Job, LIMIT};
 use crate::picker::{keep_steady, name_window, paint_cue};
 
 /// Sizes at 96 dots per inch: a row, the room for the arrow and for the icon of a file, and the letters of a line.
-const ROW: i32 = 22;
+const ROW: i32 = 24;
 const ARROW: i32 = 18;
 const PICTURE: i32 = 21;
 const LETTERS: i32 = 13;
 const GAP: i32 = 8;
+/// From the line that leads down from a file to the numbers.
+const INDENT: i32 = 14;
 
 const CUE: &str = "Text in all files";
 
@@ -149,9 +151,18 @@ impl Search {
     /// The place of a row in the files, to find it again.
     fn place_of(&self, row: usize) -> Option<(PathBuf, Option<usize>)> {
         let results = self.results.borrow();
-        let Row { file, line } = *results.rows().get(row)?;
+        let (file, line) = match *results.rows().get(row)? {
+            Row::File(file) => (file, None),
+            Row::Line { file, line } => (file, Some(line)),
+            Row::Gap => return None,
+        };
         let file = &results.files()[file];
         Some((file.path.clone(), line.map(|line| file.lines[line].number)))
+    }
+
+    /// The row at a place in the list. Between two files there is none.
+    fn row_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.list.row_at(x, y).filter(|row| !matches!(self.results.borrow().rows().get(*row), Some(Row::Gap)))
     }
 }
 
@@ -422,16 +433,19 @@ impl App {
     /// Opens or closes a file in the list, or goes to a match.
     fn use_result(&self, row: usize) {
         let search = &self.panel.search;
-        let Some(Row { file, line }) = search.results.borrow().rows().get(row).copied() else { return };
-        if line.is_none() {
-            let is_open = search.results.borrow().files()[file].is_open;
-            search.results.borrow_mut().set_open(file, !is_open);
-            return self.list_results(Some(row), search.list.scroll().first);
-        }
-        let (path, line) = {
-            let results = search.results.borrow();
-            let file = &results.files()[file];
-            (file.path.clone(), file.lines[line.unwrap_or(0)].clone())
+        let kind = search.results.borrow().rows().get(row).copied();
+        let (path, line) = match kind {
+            Some(Row::File(file)) => {
+                let is_open = search.results.borrow().files()[file].is_open;
+                search.results.borrow_mut().set_open(file, !is_open);
+                return self.list_results(Some(row), search.list.scroll().first);
+            }
+            Some(Row::Line { file, line }) => {
+                let results = search.results.borrow();
+                let file = &results.files()[file];
+                (file.path.clone(), file.lines[line].clone())
+            }
+            Some(Row::Gap) | None => return,
         };
         if self.tab_of(&path).is_none() && !path.is_file() {
             return self.notify(&format!("{} isn't there any more", path.display()));
@@ -531,17 +545,17 @@ impl App {
             VK_PRIOR => selected.unwrap_or(0).saturating_sub(page),
             VK_LEFT | VK_RIGHT if !is_in_box => {
                 let Some(row) = selected else { return true };
-                let Some(Row { file, line }) = search.results.borrow().rows().get(row).copied() else { return true };
-                let is_open = search.results.borrow().files()[file].is_open;
-                match (key == VK_RIGHT, line.is_some(), is_open) {
-                    (true, false, false) | (false, false, true) => self.use_result(row),
-                    (true, false, true) => self.select_result(row + 1),
-                    (false, true, _) => {
-                        let rows = search.results.borrow().rows()[..row].to_vec();
-                        if let Some(head) = rows.iter().rposition(|row| row.line.is_none()) {
-                            self.select_result(head);
+                let kind = search.results.borrow().rows().get(row).copied();
+                match kind {
+                    Some(Row::File(file)) => {
+                        let is_open = search.results.borrow().files()[file].is_open;
+                        if is_open != (key == VK_RIGHT) {
+                            self.use_result(row);
+                        } else if is_open {
+                            self.select_result(row + 1);
                         }
                     }
+                    Some(Row::Line { line, .. }) if key == VK_LEFT => self.select_result(row - line - 1),
                     _ => {}
                 }
                 return true;
@@ -549,7 +563,8 @@ impl App {
             _ => return false,
         };
         if count > 0 {
-            self.select_result(row.min(count - 1));
+            let row = search.results.borrow().beside_gap(row, matches!(key, VK_DOWN | VK_NEXT));
+            self.select_result(row);
         }
         true
     }
@@ -599,15 +614,15 @@ impl App {
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 self.notify("");
                 let _ = unsafe { SetFocus(Some(search.list.hwnd)) };
-                // Windows would take the last row for a click below it.
-                let Some(row) = search.list.row_at(x, y) else { return Some(LRESULT(0)) };
+                // Windows would take the last row for a click below it, and select the space between two files.
+                let Some(row) = search.row_at(x, y) else { return Some(LRESULT(0)) };
                 search.list.select(Some(row));
                 self.use_result(row);
             }
             // The list would follow the mouse while the button is down.
             WM_LBUTTONUP => {}
             WM_MOUSEMOVE => {
-                search.list.set_hot(search.list.row_at(x, y));
+                search.list.set_hot(search.row_at(x, y));
                 track_leaving(search.list.hwnd);
             }
             WM_MOUSELEAVE => search.list.set_hot(None),
@@ -617,7 +632,7 @@ impl App {
                 unsafe {
                     let _ = ScreenToClient(search.list.hwnd, &mut at);
                 }
-                search.list.set_hot(search.list.row_at(at.x, at.y));
+                search.list.set_hot(search.row_at(at.x, at.y));
             }
             WM_KEYDOWN => {
                 self.notify("");
@@ -634,13 +649,15 @@ impl App {
             WM_CHAR | WM_SYSCHAR => {}
             LB_GETTEXT | LB_GETTEXTLEN => {
                 let results = search.results.borrow();
-                let Some(Row { file, line }) = results.rows().get(wparam.0).copied() else {
-                    return Some(LRESULT(LB_ERR as isize));
-                };
-                let file = &results.files()[file];
-                let text = match line {
-                    Some(line) => format!("Line {}: {}", file.lines[line].number + 1, file.lines[line].shown),
-                    None => {
+                let text = match results.rows().get(wparam.0) {
+                    None => return Some(LRESULT(LB_ERR as isize)),
+                    Some(Row::Gap) => String::new(),
+                    Some(&Row::Line { file, line }) => {
+                        let line = &results.files()[file].lines[line];
+                        format!("Line {}: {}", line.number + 1, line.shown)
+                    }
+                    Some(&Row::File(file)) => {
+                        let file = &results.files()[file];
                         let state = if file.is_open { "open" } else { "closed" };
                         let matches = if file.count == 1 { "match" } else { "matches" };
                         format!("{}, {} {matches}, {state}", self.shown_name(&file.path).0, file.count)
@@ -666,77 +683,23 @@ impl App {
     pub(super) fn draw_result(&self, item: &DRAWITEMSTRUCT) {
         let search = &self.panel.search;
         let results = search.results.borrow();
-        let Some(Row { file, line }) = results.rows().get(item.itemID as usize).copied() else { return };
-        let file = &results.files()[file];
+        let Some(&row) = results.rows().get(item.itemID as usize) else { return };
         let look = self.menu_look();
-        let (theme, gloss, area) = (look.theme(), look.gloss(), item.rcItem);
+        let (theme, area) = (look.theme(), item.rcItem);
         let (width, height) = (area.right - area.left, area.bottom - area.top);
-        let whole = RECT { left: 0, top: 0, right: width, bottom: height };
-        let is_selected = item.itemState.0 & ODS_SELECTED.0 != 0;
-        let is_hot = search.list.hot() == Some(item.itemID as usize);
         let mut canvas = Canvas::new(width, height);
-        canvas.fill(whole, &[theme.bar]);
-        let mut behind = theme.bar;
-        if is_selected || is_hot {
-            behind = if is_hot { hover_colour(&look) } else { theme.bar };
-            let (strong, faint) = if theme.dark { (60, 36) } else { (30, 18) };
-            let strength = if !is_selected { 0 } else if self.panel.has_focus() { strong } else { faint };
-            behind = mix(behind, gloss.accent, strength);
-            let inner = RECT { left: look.scale(EDGE), right: width - look.scale(EDGE), ..whole };
-            canvas.shape(inner, Round::all(look.scale(ROUND)), &[behind], 256);
-        }
-        let single = DT_VCENTER | DT_SINGLELINE;
-        let arrow = RECT { left: look.scale(EDGE), right: look.scale(EDGE + ARROW), ..whole };
-        let picture = RECT { left: arrow.right, right: arrow.right + look.scale(PICTURE), ..whole };
-        let right = width - look.scale(EDGE + 6);
+        canvas.fill(RECT { left: 0, top: 0, right: width, bottom: height }, &[theme.bar]);
         unsafe {
             // In one go, so that a row never shows without its text.
             let dc = CreateCompatibleDC(Some(item.hDC));
             let bitmap = CreateCompatibleBitmap(item.hDC, width.max(1), height.max(1));
             let before = SelectObject(dc, bitmap.into());
-            if let Some(line) = line {
-                let line = &file.lines[line];
-                // As wide as the last number needs.
-                let digits = file.lines.last().map_or(1, |line| (line.number + 1).ilog10() as usize + 1).max(3);
-                let (extent, letters) = (|text: &str| width_of(dc, search.font.get(), text), &line.shown);
-                let number = RECT { left: picture.left, right: picture.left + extent(&"9".repeat(digits)), ..whole };
-                let text = RECT { left: number.right + look.scale(GAP + 4), right, ..whole };
-                let (pixel, space) = (look.scale(1).max(1), look.scale(2));
-                for mark in &line.marks {
-                    let from = text.left + extent(&letters[..mark.start]);
-                    let to = text.left + extent(&letters[..mark.end]);
-                    if from < right {
-                        let (left, right) = (from - pixel, (to + pixel).min(right));
-                        let area = RECT { left, top: space, right, bottom: height - space };
-                        let fill = mix(behind, theme.found[0], 50);
-                        canvas.framed(area, Round::all(look.scale(3)), pixel, theme.found[0], &[fill]);
-                    }
+            match row {
+                Row::File(file) => self.draw_file(dc, canvas, item, &results.files()[file]),
+                Row::Line { file, line } => {
+                    self.draw_line(dc, canvas, item, &results.files()[file].lines[line], results.digits());
                 }
-                canvas.show(dc);
-                let numbers = (line.number + 1).to_string();
-                write(dc, &numbers, search.font.get(), number, theme.muted, DT_RIGHT | single);
-                write(dc, letters, search.font.get(), text, theme.text, single);
-            } else {
-                canvas.show(dc);
-                let state = if file.is_open { icons::DOWN } else { icons::RIGHT };
-                write(dc, state, look.small_icons, arrow, theme.muted, DT_CENTER | single);
-                let icon = file_icon(&file.path);
-                // In the toolbar, this one has no colour.
-                let kind = if icon == icons::CODE { icons::FILE_CODE } else { icon };
-                let colour = icons::colour(kind, theme.dark).filter(|_| look.coloured.get()).unwrap_or(theme.muted);
-                write(dc, icon, look.small_icons, picture, colour, DT_CENTER | single);
-                let (name, folder) = self.shown_name(&file.path);
-                let count = file.count.to_string();
-                let end = RECT { left: right - look.text_width(&count) - look.scale(2), right, ..whole };
-                write(dc, &count, look.text, end, theme.muted, DT_RIGHT | single);
-                let left = picture.right + look.scale(3);
-                let area = RECT { left, right: end.left - look.scale(GAP), ..whole };
-                write(dc, &name, look.text, area, theme.text, single | DT_END_ELLIPSIS);
-                let area = RECT { left: left + look.text_width(&name) + look.scale(GAP), ..area };
-                // Less than this only has dots in it.
-                if area.right - area.left > look.scale(24) {
-                    write(dc, &folder, look.text, area, theme.muted, single | DT_PATH_ELLIPSIS);
-                }
+                Row::Gap => canvas.show(dc),
             }
             let _ = BitBlt(item.hDC, area.left, area.top, width, height, Some(dc), 0, 0, SRCCOPY);
             SelectObject(dc, before);
@@ -745,6 +708,106 @@ impl App {
         }
     }
 
+    /// The colour of a row that is selected or under the mouse, or else `None`.
+    fn row_colour(&self, item: &DRAWITEMSTRUCT, hot: u32, usual: u32) -> Option<u32> {
+        let look = self.menu_look();
+        let is_selected = item.itemState.0 & ODS_SELECTED.0 != 0;
+        let is_hot = self.panel.search.list.hot() == Some(item.itemID as usize);
+        let (strong, faint) = if look.theme().dark { (60, 36) } else { (30, 18) };
+        let strength = if !is_selected { 0 } else if self.panel.has_focus() { strong } else { faint };
+        let behind = if is_hot { hot } else { usual };
+        (is_selected || is_hot).then(|| mix(behind, look.gloss().accent, strength))
+    }
+
+    /// A file: a band with its name, its folder and how many matches it has.
+    fn draw_file(&self, dc: HDC, mut canvas: Canvas, item: &DRAWITEMSTRUCT, file: &File) {
+        let look = self.menu_look();
+        let theme = look.theme();
+        let (width, height) = (item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
+        // The bands of closed files don't touch.
+        let whole = RECT { left: 0, top: 0, right: width, bottom: height - look.scale(1).max(1) };
+        let shade = |strength| mix(theme.bar, theme.text, strength);
+        let behind = self.row_colour(item, shade(38), shade(20)).unwrap_or(shade(20));
+        let band = RECT { left: look.scale(EDGE), right: width - look.scale(EDGE), ..whole };
+        canvas.shape(band, Round::all(look.scale(ROUND)), &[behind], 256);
+
+        let arrow = RECT { left: look.scale(EDGE), right: look.scale(EDGE + ARROW), ..whole };
+        let picture = RECT { left: arrow.right, right: arrow.right + look.scale(PICTURE), ..whole };
+        let ((name, folder), count) = (self.shown_name(&file.path), file.count.to_string());
+        let (left, gap) = (picture.right + look.scale(3), look.scale(GAP));
+        let badge = look.text_width(&count) + look.scale(12);
+        let room = (width - look.scale(EDGE + 6) - badge - gap - left).max(0);
+        let name_width = look.text_width(&name).min(room);
+        let rest = room - name_width - gap;
+        // Less than this only has dots in it.
+        let shows_folder = !folder.is_empty() && rest > look.scale(24);
+        let folder_width = if shows_folder { look.text_width(&folder).min(rest) } else { 0 };
+        let name_area = RECT { left, right: left + name_width, ..whole };
+        let folder_area = RECT { left: name_area.right + gap, right: name_area.right + gap + folder_width, ..whole };
+        let left = if shows_folder { folder_area.right } else { name_area.right } + gap;
+        let inset = look.scale(4);
+        let badge = RECT { left, right: left + badge, top: inset, bottom: whole.bottom - inset };
+        canvas.shape(badge, Round::all((badge.bottom - badge.top) / 2), &[mix(behind, theme.text, 30)], 256);
+        canvas.show(dc);
+
+        let single = DT_VCENTER | DT_SINGLELINE;
+        let state = if file.is_open { icons::DOWN } else { icons::RIGHT };
+        let icon = file_icon(&file.path);
+        // In the toolbar, this one has no colour.
+        let kind = if icon == icons::CODE { icons::FILE_CODE } else { icon };
+        let colour = icons::colour(kind, theme.dark).filter(|_| look.coloured.get()).unwrap_or(theme.muted);
+        unsafe {
+            write(dc, state, look.small_icons, arrow, theme.muted, DT_CENTER | single);
+            write(dc, icon, look.small_icons, picture, colour, DT_CENTER | single);
+            write(dc, &name, look.text, name_area, theme.text, single | DT_END_ELLIPSIS);
+            if shows_folder {
+                write(dc, &folder, look.text, folder_area, theme.muted, single | DT_PATH_ELLIPSIS);
+            }
+            write(dc, &count, look.text, badge, theme.muted, DT_CENTER | single);
+        }
+    }
+
+    /// A line with matches. A dotted line at its left leads up to the file.
+    fn draw_line(&self, dc: HDC, mut canvas: Canvas, item: &DRAWITEMSTRUCT, line: &Line, digits: usize) {
+        let (look, font) = (self.menu_look(), self.panel.search.font.get());
+        let theme = look.theme();
+        let (width, height) = (item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
+        let whole = RECT { left: 0, top: 0, right: width, bottom: height };
+        let (pixel, space) = (look.scale(1).max(1), look.scale(3));
+        let guide = look.scale(EDGE + ARROW / 2);
+        // As if it was one line through all rows.
+        let from = item.itemID as i64 * height as i64;
+        for y in (0..height).filter(|y| (from + *y as i64) % (3 * pixel as i64) < pixel as i64) {
+            canvas.tint(guide, y, pixel, 1, theme.muted, 230);
+        }
+        let chosen = self.row_colour(item, hover_colour(&look), theme.bar);
+        let behind = chosen.unwrap_or(theme.bar);
+        if chosen.is_some() {
+            let area = RECT { left: guide + look.scale(5), right: width - look.scale(EDGE), ..whole };
+            canvas.shape(area, Round::all(look.scale(ROUND)), &[behind], 256);
+        }
+        let (extent, letters) = (|text: &str| width_of(dc, font, text), &line.shown);
+        let left = guide + look.scale(INDENT);
+        let number = RECT { left, right: left + extent(&"9".repeat(digits.max(3))), ..whole };
+        let right = width - look.scale(EDGE + 6);
+        let text = RECT { left: number.right + look.scale(GAP + 6), right, ..whole };
+        for mark in &line.marks {
+            let from = text.left + extent(&letters[..mark.start]);
+            let to = text.left + extent(&letters[..mark.end]);
+            if from < right {
+                let (left, right) = (from - pixel, (to + pixel).min(right));
+                let area = RECT { left, top: space, right, bottom: height - space };
+                let fill = mix(behind, theme.found[0], 50);
+                canvas.framed(area, Round::all(look.scale(3)), pixel, theme.found[0], &[fill]);
+            }
+        }
+        canvas.show(dc);
+        let single = DT_VCENTER | DT_SINGLELINE;
+        unsafe {
+            write(dc, &(line.number + 1).to_string(), font, number, theme.muted, DT_RIGHT | single);
+            write(dc, letters, font, text, theme.text, single);
+        }
+    }
 }
 
 fn width_of(dc: HDC, font: HFONT, text: &str) -> i32 {

@@ -17,6 +17,8 @@ In a folder with a project, one often knows a word but not the file. Opening fil
 - It has its own options for large and small letters and for whole words.
 - While the panel is open, the matches are also marked in the text, the minimap and the scroll bar, as with Find. If the
   bar for Find is open too, that one decides.
+- A file is a band with its name, folder and count. A dotted line leads from it along its lines, which are further in,
+  and there is a space below them. Closed files have none, so they are a short list. All line numbers have the same room.
 - The text of an open file counts, not what was saved of it. After a pause in typing, its lines in the list follow.
 
 Not in this step: replacing in all files. That needs a look at what will change, and a way back.

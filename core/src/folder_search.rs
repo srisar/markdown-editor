@@ -212,11 +212,17 @@ pub struct File {
     pub is_open: bool,
 }
 
-/// A row of the list: a file, or one of its lines.
+/// A row of the list.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Row {
-    pub file: usize,
-    pub line: Option<usize>,
+pub enum Row {
+    File(usize),
+    Line { file: usize, line: usize },
+    /// Nothing, between the lines of a file and the next file.
+    Gap,
+}
+
+fn digits(number: usize) -> usize {
+    number.checked_ilog10().unwrap_or(0) as usize + 1
 }
 
 /// What was found in all files.
@@ -224,6 +230,8 @@ pub struct Row {
 pub struct Results {
     files: Vec<File>,
     rows: Vec<Row>,
+    /// How many digits the longest line number has.
+    digits: usize,
     /// Whether there are more than were looked for.
     pub is_cut: bool,
 }
@@ -235,6 +243,10 @@ impl Results {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    pub fn digits(&self) -> usize {
+        self.digits
     }
 
     pub fn matches(&self) -> usize {
@@ -253,14 +265,20 @@ impl Results {
 
     /// Adds the rows of a file to the list.
     fn list(&mut self, file: usize) {
-        self.rows.push(Row { file, line: None });
-        if self.files[file].is_open {
-            self.rows.extend((0..self.files[file].lines.len()).map(|line| Row { file, line: Some(line) }));
+        if file > 0 && self.files[file - 1].is_open {
+            self.rows.push(Row::Gap);
+        }
+        self.rows.push(Row::File(file));
+        let File { lines, is_open, .. } = &self.files[file];
+        self.digits = self.digits.max(lines.last().map_or(0, |line| digits(line.number + 1)));
+        if *is_open {
+            self.rows.extend((0..lines.len()).map(|line| Row::Line { file, line }));
         }
     }
 
     fn list_all(&mut self) {
         self.rows.clear();
+        self.digits = 0;
         (0..self.files.len()).for_each(|file| self.list(file));
     }
 
@@ -291,10 +309,10 @@ impl Results {
     /// The row with a line of a file, or the one of the file if that isn't listed.
     pub fn position(&self, path: &Path, number: Option<usize>) -> Option<usize> {
         let file = self.file_at(path)?;
-        let head = self.rows.iter().position(|row| row.file == file)?;
-        let is_it = |row: &Row| row.line.is_some_and(|line| Some(self.files[file].lines[line].number) == number);
-        let line = self.rows[head..].iter().take_while(|row| row.file == file).position(is_it);
-        Some(head + line.unwrap_or(0))
+        let head = self.rows.iter().position(|row| *row == Row::File(file))?;
+        let File { lines, is_open, .. } = &self.files[file];
+        let line = lines.iter().position(|line| Some(line.number) == number).filter(|_| *is_open);
+        Some(head + line.map_or(0, |line| line + 1))
     }
 
     /// The row with the next or previous line from a row. After the last one comes the first.
@@ -302,7 +320,18 @@ impl Results {
         let count = self.rows.len();
         let from = row.unwrap_or(if down { count.saturating_sub(1) } else { 0 });
         let step = |step: usize| if down { (from + step) % count } else { (from + count - step) % count };
-        (1..=count).map(step).find(|row| self.rows[*row].line.is_some())
+        (1..=count).map(step).find(|row| matches!(self.rows[*row], Row::Line { .. }))
+    }
+
+    /// This row, or the last one if there are less. Instead of a gap, it is the row after or before that.
+    pub fn beside_gap(&self, row: usize, down: bool) -> usize {
+        let row = row.min(self.rows.len().saturating_sub(1));
+        // Neither the first row nor the last one is a gap.
+        match self.rows.get(row) {
+            Some(Row::Gap) if down => row + 1,
+            Some(Row::Gap) => row - 1,
+            _ => row,
+        }
     }
 
     pub fn summary(&self) -> String {
