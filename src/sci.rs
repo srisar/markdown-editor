@@ -60,6 +60,23 @@ const CURRENT_TEXT: usize = FOUND + 5;
 /// For the other places with a word that is selected.
 const SAME: usize = FOUND + 6;
 
+/// The parts of markdown: their colour, and whether they are bold or slanted. All others look like the text.
+pub fn markdown_looks(theme: &Theme) -> [(Tok, u32, bool, bool); 11] {
+    [
+        (Tok::Mark, theme.faint, false, false),
+        (Tok::Heading, theme.heading, true, false),
+        (Tok::Bold, theme.text, true, false),
+        (Tok::Italic, theme.text, false, true),
+        (Tok::BoldItalic, theme.text, true, true),
+        (Tok::Strike, theme.muted, false, false),
+        (Tok::Code, theme.string, false, false),
+        (Tok::Link, theme.accent, false, false),
+        (Tok::Url, theme.muted, false, false),
+        (Tok::Bullet, theme.keyword, true, false),
+        (Tok::Html, theme.muted, false, false),
+    ]
+}
+
 pub struct Sci {
     pub hwnd: HWND,
     function: DirectFunction,
@@ -212,19 +229,7 @@ impl Sci {
         if self.kind.get() != Kind::Markdown {
             return;
         }
-        for (tok, colour, bold, italic) in [
-            (Tok::Mark, theme.faint, false, false),
-            (Tok::Heading, theme.heading, true, false),
-            (Tok::Bold, theme.text, true, false),
-            (Tok::Italic, theme.text, false, true),
-            (Tok::BoldItalic, theme.text, true, true),
-            (Tok::Strike, theme.muted, false, false),
-            (Tok::Code, theme.string, false, false),
-            (Tok::Link, theme.accent, false, false),
-            (Tok::Url, theme.muted, false, false),
-            (Tok::Bullet, theme.keyword, true, false),
-            (Tok::Html, theme.muted, false, false),
-        ] {
+        for (tok, colour, bold, italic) in markdown_looks(theme) {
             self.send(SCI_STYLESETFORE, tok as usize, bgr(colour));
             self.send(SCI_STYLESETBOLD, tok as usize, bold as isize);
             self.send(SCI_STYLESETITALIC, tok as usize, italic as isize);

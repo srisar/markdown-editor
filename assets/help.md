@@ -253,8 +253,9 @@ arrows go to the next change. Alt+F5 and Shift+Alt+F5 do that from the text. The
 the same colours, and the status bar has the branch. This needs Git on the computer.
 
 **Ctrl+Shift+G**, or a click on the number of changed files in the status bar, lists them. The last commit and the text
-now are beside each other, also while you type. The arrows go from change to change, and a double click or Enter opens
-the file there.
+now are beside each other, also while you type. Drag the edge between the list and the texts to make the list wider or
+narrower; a double click on it brings the first width back. The arrows go from change to change, and a double click on a
+file or Enter opens it there.
 
 **To commit**, tick the files, write what you changed and click **Commit**, or press Ctrl+Enter. Only the ticked files are
 in the commit. A right click on a file has **Discard changes**, which brings back the last commit. The file as it was goes

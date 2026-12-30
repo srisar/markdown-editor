@@ -1,7 +1,9 @@
 //! The panel below the text. It has two pages, the search in all files and the files that changed since the last commit.
 //! Their names are in the row at the top.
+use mdcore::settings::CHANGES_WIDTH;
+
 use super::explorer::{hover, track_leaving, write};
-use super::review::Review;
+use super::review::{REACH, Review};
 use super::searching::Search;
 use super::tab_bar::{Skin, draw_row};
 use super::*;
@@ -60,6 +62,8 @@ enum Part {
     Word,
     More,
     Close,
+    /// The edge between the list of files and their texts.
+    Divider,
     /// The edge towards the text, for the height.
     Edge,
 }
@@ -87,7 +91,7 @@ impl Panel {
         unsafe {
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
-                style: CS_HREDRAW | CS_VREDRAW,
+                style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
                 lpfnWndProc: Some(procedure),
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -460,6 +464,7 @@ impl App {
         let mut parts = vec![(Part::More, places.more), (Part::Close, places.close)];
         match self.panel.page.get() {
             Page::Search => parts.extend([(Part::Case, places.case), (Part::Word, places.word)]),
+            Page::Changes if self.is_near_divider(x, y) => return Some(Part::Divider),
             Page::Changes if self.panel.review.count() > 0 => {
                 let own = self.review_places();
                 parts.extend([(Part::Previous, own.previous), (Part::Next, own.next), (Part::Open, own.open)]);
@@ -470,10 +475,24 @@ impl App {
         parts.into_iter().find(|(_, area)| is_in(*area)).map(|(part, _)| part)
     }
 
+    fn is_near_divider(&self, x: i32, y: i32) -> bool {
+        let is_there = self.panel.page.get() == Page::Changes && self.panel.review.count() > 0;
+        is_there && y >= self.panel_top() && (x - self.list_width()).abs() <= self.scale(REACH)
+    }
+
+    /// Whether the mouse has the edge between the list and the texts, which shows that.
+    pub(super) fn is_on_divider(&self) -> bool {
+        [self.panel.hot.get(), self.panel.pressed.get()].contains(&Some(Part::Divider))
+    }
+
     fn set_hot_in_panel(&self, part: Option<Part>) {
         let panel = &self.panel;
-        if panel.hot.replace(part) == part {
+        let before = panel.hot.replace(part);
+        if before == part {
             return;
+        }
+        if [before, part].contains(&Some(Part::Divider)) {
+            panel.review.redraw_texts();
         }
         panel.redraw_top();
         let places = self.panel_places();
@@ -578,14 +597,20 @@ impl App {
                 unsafe {
                     let _ = GetCursorPos(&mut at);
                     let _ = ScreenToClient(panel.hwnd, &mut at);
-                    if wparam.0 != panel.hwnd.0 as usize || at.y >= self.scale(GRIP) {
-                        return None;
-                    }
-                    SetCursor(LoadCursorW(None, IDC_SIZENS).ok());
+                    let cursor = match () {
+                        _ if wparam.0 != panel.hwnd.0 as usize => return None,
+                        _ if at.y < self.scale(GRIP) => IDC_SIZENS,
+                        _ if self.is_near_divider(at.x, at.y) => IDC_SIZEWE,
+                        _ => return None,
+                    };
+                    SetCursor(LoadCursorW(None, cursor).ok());
                 }
                 return Some(LRESULT(1));
             }
             WM_MOUSEMOVE if panel.pressed.get() == Some(Part::Edge) => self.drag_panel_edge(y),
+            WM_MOUSEMOVE if panel.pressed.get() == Some(Part::Divider) => self.set_list_width(x - panel.grip.get()),
+            // Back to the width that it has at first.
+            WM_LBUTTONDBLCLK if self.is_near_divider(x, y) => self.set_list_width(self.scale(CHANGES_WIDTH)),
             WM_MOUSEMOVE => {
                 self.set_hot_in_panel(self.panel_part_at(x, y));
                 track_leaving(panel.hwnd);
@@ -596,7 +621,8 @@ impl App {
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 panel.pressed.set(self.panel_part_at(x, y));
-                panel.grip.set(y);
+                let is_divider = panel.pressed.get() == Some(Part::Divider);
+                panel.grip.set(if is_divider { x - self.list_width() } else { y });
                 unsafe { SetCapture(panel.hwnd) };
                 panel.redraw_top();
             }
@@ -608,6 +634,8 @@ impl App {
                 match pressed {
                     Some(Part::Edge) => self.sync_viewer(),
                     Some(Part::More) => {}
+                    // The mouse can be somewhere else, if the edge couldn't follow it.
+                    Some(Part::Divider) => self.set_hot_in_panel(self.panel_part_at(x, y)),
                     _ if self.panel_part_at(x, y) != pressed => {}
                     Some(Part::Case) => self.switch_search_option(true),
                     Some(Part::Word) => self.switch_search_option(false),

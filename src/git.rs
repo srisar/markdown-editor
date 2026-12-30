@@ -11,10 +11,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mdcore::changes::{Change, changes};
 use mdcore::git::{File, State, Status, filters, is_elsewhere, is_safe};
+use mdcore::languages::Kind;
 use mdcore::text;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
+use crate::code_colours::styles_of;
 use crate::folder::{is_online, send};
 
 /// Larger files are no text that anyone compares.
@@ -60,7 +62,12 @@ pub struct Texts {
     pub path: PathBuf,
     /// The text in the last commit and the one now, or why they can't be shown.
     pub both: Result<(Arc<str>, Arc<str>, Vec<Change>), &'static str>,
+    /// The styles for the colours of each, if it has some.
+    pub styles: [Option<Styles>; 2],
 }
+
+/// What a text is, and the style of each byte.
+pub type Styles = (Kind, Vec<u8>);
 
 pub struct Answer {
     /// That of the file comes first.
@@ -279,7 +286,9 @@ pub fn compare(window: HWND, message: u32, number: usize, root: PathBuf, file: L
     // Without a thread, the texts from before stay.
     let _ = std::thread::Builder::new().spawn(move || {
         let both = both_texts(&root, &file, unsaved);
-        send(window, message, Texts { number, path: file.path, both });
+        let styles = |text: &Arc<str>| styles_of(&file.path, text);
+        let styles = both.as_ref().map_or([None, None], |(old, new, _)| [styles(old), styles(new)]);
+        send(window, message, Texts { number, path: file.path, both, styles });
     });
 }
 

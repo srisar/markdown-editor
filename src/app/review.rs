@@ -13,19 +13,24 @@ use super::explorer::{track_leaving, write};
 use super::panel::{Page, hover_colour};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
+use crate::code_colours::colour_of;
 use crate::file_work;
 use crate::git::{self, Action, Listed};
 use crate::gloss::{EDGE, ROUND};
 use crate::picker::{self, List, Picked, keep_steady, name_window, paint_cue};
 use crate::scroll_bar::Marks;
 
-/// Sizes at 96 dots per inch: a row of the list, how wide that is, and the row above the texts.
+/// Sizes at 96 dots per inch: a row of the list, the least width of that, and the row above the texts.
 const ROW: i32 = 26;
-const LIST: i32 = 250;
 const LEAST_LIST: i32 = 120;
+/// What is left for the texts beside the list, and how far from the edge between them the mouse can take it.
+const LEAST_TEXTS: i32 = 200;
+pub(super) const REACH: i32 = 4;
 const HEAD: i32 = 24;
 /// Between the number of a line and its text, and before the number.
 const GAP: i32 = 8;
+/// Between the letters of two lines.
+const LINE_ROOM: i32 = 4;
 /// How many rows are above a change that was gone to.
 const ABOVE: usize = 2;
 /// The box to tick in front of a file, and the room for it.
@@ -54,6 +59,7 @@ const LONGEST: usize = 2000;
 struct Both {
     path: PathBuf,
     texts: [Arc<str>; 2],
+    styles: [Option<git::Styles>; 2],
     /// Where the lines are in each, in bytes.
     lines: [Vec<Range<usize>>; 2],
     rows: Vec<Pair>,
@@ -64,20 +70,39 @@ struct Both {
 }
 
 impl Both {
-    fn new(path: PathBuf, old: Arc<str>, new: Arc<str>, changes: &[mdcore::changes::Change]) -> Both {
+    fn new(
+        path: PathBuf, texts: [Arc<str>; 2], changes: &[mdcore::changes::Change], styles: [Option<git::Styles>; 2],
+    ) -> Both {
         let lines_of = |text: &str| -> Vec<Range<usize>> {
             let start = |line: &str| line.as_ptr() as usize - text.as_ptr() as usize;
             text.lines().map(|line| start(line)..start(line) + line.len()).collect()
         };
-        let lines = [lines_of(&old), lines_of(&new)];
+        let lines = [lines_of(&texts[0]), lines_of(&texts[1])];
         let (rows, starts) = side_by_side(changes, (lines[0].len(), lines[1].len()));
-        let texts = [old, new];
         let letters = |side: usize| {
             let text = &texts[side];
             lines[side].iter().map(|line| text[line.clone()].chars().map(|c| if c == '\t' { 8 } else { 1 }).sum())
         };
         let widest = letters(0).chain(letters(1)).max().unwrap_or(0usize).min(LONGEST);
-        Both { path, texts, lines, rows, starts, widest }
+        Both { path, texts, styles, lines, rows, starts, widest }
+    }
+
+    /// The parts of a line that have the same colour, in their order.
+    fn parts(&self, side: usize, line: usize, theme: &Theme) -> Vec<(&str, u32)> {
+        let text = self.line(side, line);
+        let Some((kind, styles)) = &self.styles[side] else { return vec![(text, theme.text)] };
+        let start = self.lines[side][line].start;
+        let mut parts: Vec<(Range<usize>, u32)> = Vec::new();
+        let mut last = None;
+        for (at, letter) in text.char_indices() {
+            let (style, end) = (styles.get(start + at).copied().unwrap_or(0), at + letter.len_utf8());
+            match parts.last_mut().filter(|_| last == Some(style)) {
+                Some((part, _)) => part.end = end,
+                None => parts.push((at..end, colour_of(theme, *kind, style))),
+            }
+            last = Some(style);
+        }
+        parts.into_iter().map(|(part, colour)| (&text[part], colour)).collect()
     }
 
     fn line(&self, side: usize, line: usize) -> &str {
@@ -192,7 +217,7 @@ impl Review {
             let before = SelectObject(dc, font.into());
             let mut metrics = TEXTMETRICW::default();
             let _ = GetTextMetricsW(dc, &mut metrics);
-            self.letter.set((metrics.tmHeight + look.scale(4), metrics.tmAveCharWidth.max(1)));
+            self.letter.set((metrics.tmHeight + look.scale(LINE_ROOM), metrics.tmAveCharWidth.max(1)));
             SelectObject(dc, before);
             ReleaseDC(None, dc);
         }
@@ -203,7 +228,7 @@ impl Review {
         self.redraw_texts();
     }
 
-    fn redraw_texts(&self) {
+    pub fn redraw_texts(&self) {
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
@@ -359,7 +384,7 @@ impl App {
         match texts.both {
             Ok((old, new, changes)) => {
                 review.trouble.set("");
-                review.both.replace(Some(Both::new(texts.path, old, new, &changes)));
+                review.both.replace(Some(Both::new(texts.path, [old, new], &changes, texts.styles)));
             }
             Err(why) => {
                 review.trouble.set(why);
@@ -617,7 +642,9 @@ impl App {
         let is_long = count as i32 * self.scale(ROW) > height;
         let bottom = room.top + height;
         let bar = RECT { left: wide - self.scale(scroll_bar::ROOM), right: wide, bottom, ..room };
-        let list_width = if is_long { bar.left } else { wide };
+        // The mouse can take the edge from both sides.
+        let list_width = if is_long { bar.left } else { wide - self.scale(REACH) };
+        review.list.bar.leave_free(self.scale(REACH));
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | if is_shown { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
         let top = room.top - self.scale(EDGE);
         unsafe {
@@ -640,9 +667,29 @@ impl App {
     }
 
     /// How wide the column with the list is.
-    fn list_width(&self) -> i32 {
+    pub(super) fn list_width(&self) -> i32 {
         let room = self.panel_room();
-        self.scale(LIST).min((room.right - room.left) / 3).max(self.scale(LEAST_LIST))
+        let most = room.right - room.left - self.scale(LEAST_TEXTS);
+        self.scale(self.settings.borrow().changes_width).min(most).max(self.scale(LEAST_LIST))
+    }
+
+    /// Makes the list this wide, in pixels.
+    pub(super) fn set_list_width(&self, width: i32) {
+        let room = self.panel_room();
+        let most = (room.right - room.left - self.scale(LEAST_TEXTS)).max(self.scale(LEAST_LIST));
+        let dots = unsafe { GetDpiForWindow(self.hwnd) } as i32;
+        let wanted = (width.clamp(self.scale(LEAST_LIST), most) * 96 + dots / 2) / dots;
+        if self.settings.borrow().changes_width != wanted {
+            self.settings.borrow_mut().changes_width = wanted;
+            self.arrange_review(true);
+            self.panel.redraw();
+            // All at once, also while the mouse keeps the program busy.
+            unsafe {
+                let _ = UpdateWindow(self.panel.hwnd);
+                let _ = UpdateWindow(self.panel.review.list.hwnd);
+                let _ = UpdateWindow(self.panel.review.hwnd);
+            }
+        }
     }
 
     pub(super) fn commit_places(&self) -> CommitPlaces {
@@ -1072,6 +1119,15 @@ impl App {
         let is_sideways = message == WM_MOUSEHWHEEL || wparam.0 as u32 & 0x4 != 0;
         match message {
             WM_ERASEBKGND => return Some(LRESULT(1)),
+            // The edge towards the list belongs to the panel.
+            WM_NCHITTEST => {
+                let mut at = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+                unsafe {
+                    let _ = ScreenToClient(review.hwnd, &mut at);
+                }
+                let is_edge = at.x < self.scale(REACH);
+                return is_edge.then_some(LRESULT(HTTRANSPARENT as isize));
+            }
             WM_PAINT => self.paint_texts(),
             WM_LBUTTONDOWN => {
                 let _ = unsafe { SetFocus(Some(review.list.hwnd)) };
@@ -1139,6 +1195,9 @@ impl App {
             let dc = CreateCompatibleDC(Some(screen));
             let bitmap = CreateCompatibleBitmap(screen, client.right.max(1), client.bottom.max(1));
             let before = SelectObject(dc, bitmap.into());
+            SetBkMode(dc, TRANSPARENT);
+            // The height of a letter, which is in the middle of its row.
+            let letters = row_height - look.scale(LINE_ROOM);
             let single = DT_SINGLELINE | DT_VCENTER;
             // Where the letters start that are different, and where they end.
             let extent = |text: &str| {
@@ -1168,8 +1227,11 @@ impl App {
                     }
                 }
             }
+            // The last row can reach below the texts, into the corner between the scroll bars.
+            canvas.fill(RECT { top: area.bottom, ..client }, &[theme.editor]);
             canvas.fill(RECT { left: half, right: half + pixel, ..client }, &[theme.border]);
-            canvas.fill(RECT { right: pixel, ..client }, &[theme.border]);
+            let (wide, edge) = if self.is_on_divider() { (2 * pixel, look.accent()) } else { (pixel, theme.border) };
+            canvas.fill(RECT { right: wide, ..client }, &[edge]);
             canvas.show(dc);
             for (name, side) in ["Last commit", "Now"].into_iter().zip(&sides) {
                 let head = RECT { left: side.start + look.scale(GAP), top: 0, right: side.end, bottom: area.top };
@@ -1187,14 +1249,22 @@ impl App {
                             write(dc, &text, review.font.get(), number, theme.faint, single | DT_RIGHT);
                         }
                         let saved = SaveDC(dc);
-                        IntersectClipRect(dc, start + numbers, area.top, end, client.bottom);
+                        IntersectClipRect(dc, start + numbers, area.top, end, area.bottom);
                         for (index, row) in shown.iter().enumerate() {
                             let Some(line) = [row.old, row.new][side] else { continue };
                             let top = area.top + index as i32 * row_height;
                             let left = start + numbers - review.across.get();
-                            let place = RECT { left, top, right: i32::MAX / 4, bottom: top + row_height };
-                            let text = both.line(side, line);
-                            write(dc, text, review.font.get(), place, theme.text, single | DT_EXPANDTABS | DT_NOPREFIX);
+                            let (mut x, y) = (left, top + (row_height - letters) / 2);
+                            SelectObject(dc, review.font.get().into());
+                            for (text, colour) in both.parts(side, line, theme) {
+                                if x >= end {
+                                    break;
+                                }
+                                let units: Vec<u16> = text.encode_utf16().collect();
+                                SetTextColor(dc, COLORREF(bgr(colour) as u32));
+                                // Tabs count from the start of the line.
+                                x += TabbedTextOutW(dc, x, y, &units, None, left) & 0xFFFF;
+                            }
                         }
                         let _ = RestoreDC(dc, saved);
                     }

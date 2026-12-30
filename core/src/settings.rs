@@ -157,6 +157,9 @@ impl Spot {
     }
 }
 
+/// How wide the list of files that changed is at first.
+pub const CHANGES_WIDTH: i32 = 250;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub view: View,
@@ -245,6 +248,8 @@ pub struct Settings {
     pub explorer_width: i32,
     /// How high the panel below the text is.
     pub panel_height: i32,
+    /// How wide the list of files that changed is.
+    pub changes_width: i32,
     /// Whether it goes below the explorer too.
     pub panel_full_width: bool,
     /// Whether the search in all files also looks into what a `.gitignore` leaves out.
@@ -323,6 +328,7 @@ impl Default for Settings {
             explorer: true,
             explorer_width: 240,
             panel_height: 220,
+            changes_width: CHANGES_WIDTH,
             panel_full_width: true,
             search_ignored: false,
             explorer_side: Side::Left,
@@ -443,6 +449,7 @@ impl Settings {
                 ("front", _) => s.front = value.parse().unwrap_or(0),
                 ("explorer", _) => read_bool(value, &mut s.explorer),
                 ("explorer_width", _) => read_number(value, 140, 2000, &mut s.explorer_width),
+                ("changes_width", _) => read_number(value, 120, 2000, &mut s.changes_width),
                 ("panel_height", _) => read_number(value, 90, 2000, &mut s.panel_height),
                 ("explorer_side", "left") => s.explorer_side = Side::Left,
                 ("explorer_side", "right") => s.explorer_side = Side::Right,
@@ -554,7 +561,7 @@ impl Settings {
         );
         let side = side_name(self.explorer_side);
         out += &format!("explorer_width={}\nexplorer_side={side}\n", self.explorer_width);
-        out += &format!("panel_height={}\n", self.panel_height);
+        out += &format!("panel_height={}\nchanges_width={}\n", self.panel_height, self.changes_width);
         out += &format!(
             "bullet={}\nnumber={}\ncode_indent={}\ncode_language={}\n",
             self.lists.bullet, self.lists.number, self.code_indent, self.code_language,

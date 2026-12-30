@@ -60,6 +60,7 @@ fn settings_round_trip() {
         explorer: false,
         explorer_width: 300,
         panel_height: 180,
+        changes_width: 333,
         panel_full_width: false,
         search_ignored: true,
         explorer_side: Side::Right,
@@ -147,6 +148,7 @@ fn the_explorer_has_limits() {
     assert_eq!((s.explorer_width, s.explorer_side, s.explorer_one_click), (140, Side::Left, false));
     assert_eq!(Settings::parse("explorer_width=99999").explorer_width, 2000);
     assert_eq!(Settings::parse("panel_height=1").panel_height, 90);
+    assert_eq!(Settings::parse("changes_width=1").changes_width, 120);
 }
 
 #[test]

@@ -1,15 +1,18 @@
 //! Colours for source code in the editor. Lexilla finds the pieces, inside of Scintilla.
 use std::ffi::{CString, c_char, c_void};
+use std::path::Path;
 
 use mdcore::changes::Change;
 use mdcore::folds;
-use mdcore::languages::{Kind, Language, Look, look};
+use mdcore::languages::{Kind, Language, Look, kind_of, look};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
 
 use crate::icons;
 use crate::sci::*;
-use crate::theme::{Theme, bgr};
+use crate::theme::{DARK, Theme, bgr};
 
 unsafe extern "C" {
     /// In `lexers.cxx`. Null if there is no module with that name.
@@ -56,6 +59,8 @@ const FOLDING: &[(&str, &str)] = &[
     ("fold.preprocessor", "1"),
     ("lexer.rust.fold.at.else", "1"),
 ];
+/// A longer text beside the editor has no colours, in bytes.
+const MOST_BESIDE: usize = 4 << 20;
 /// The highest style that a module uses.
 const LAST: usize = 127;
 
@@ -332,15 +337,44 @@ fn colour(theme: &Theme, look: Look) -> u32 {
     }
 }
 
+/// The styles of a text, one for each byte, as the editor would give them to a file with this name. For a text beside the
+/// editor, on any thread. `None` if it has no colours.
+pub fn styles_of(path: &Path, text: &str) -> Option<(Kind, Vec<u8>)> {
+    let kind = kind_of(path, text);
+    if kind == Kind::Plain || text.is_empty() || text.len() > MOST_BESIDE {
+        return None;
+    }
+    let sci = Sci::new(HWND_MESSAGE, unsafe { GetModuleHandleW(None) }.ok()?.into()).ok()?;
+    sci.load(text);
+    // The colours themselves come later, as the theme can change.
+    sci.set_kind(kind, &DARK);
+    if kind == Kind::Markdown { sci.style_to(sci.len()) } else { sci.colour_to(sci.len()) }
+    let is_whole = sci.len() == text.len();
+    let styles = (0..text.len()).map(|at| sci.send(SCI_GETSTYLEINDEXAT, at, 0) as u8).collect();
+    unsafe {
+        let _ = DestroyWindow(sci.hwnd);
+    }
+    is_whole.then_some((kind, styles))
+}
+
+/// The colour of one of these styles.
+pub fn colour_of(theme: &Theme, kind: Kind, style: u8) -> u32 {
+    match kind {
+        Kind::Code(language) => colour(theme, look(language.lexer, style)),
+        _ => {
+            let looks = markdown_looks(theme);
+            looks.iter().find(|(tok, ..)| *tok as u8 == style).map_or(theme.text, |(_, colour, ..)| *colour)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{DARK, LIGHT};
+    use crate::theme::LIGHT;
     use mdcore::comments;
     use mdcore::languages::{LANGUAGES, named};
     use mdcore::style::Tok;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
 
     fn with_editor<R>(run: impl FnOnce(&Sci) -> R) -> R {
         unsafe {
@@ -744,5 +778,34 @@ mod tests {
                 assert!(contrast >= 4.5, "{look:?} has only {contrast:.2}, dark {}", theme.dark);
             }
         }
+    }
+
+    #[test]
+    fn a_text_beside_the_editor_has_the_same_colours() {
+        let text = "// é\nfn a() -> u8 { \"x\"; 12 }\r\n";
+        let (kind, styles) = styles_of(Path::new("a.rs"), text).unwrap();
+        let of = |part: &str| colour_of(&DARK, kind, styles[text.find(part).unwrap()]);
+        assert_eq!(styles.len(), text.len());
+        assert_eq!([of("//"), of("fn"), of("\"x"), of("12"), of("{")], [
+            DARK.comment, DARK.keyword, DARK.string, DARK.number, DARK.text,
+        ]);
+        let text = "# Title\n\ntext `code`\n";
+        let (kind, styles) = styles_of(Path::new("a.md"), text).unwrap();
+        let of = |part: &str| colour_of(&LIGHT, kind, styles[text.find(part).unwrap()]);
+        assert_eq!([of("Title"), of("text"), of("code")], [LIGHT.heading, LIGHT.text, LIGHT.string]);
+        assert!(styles_of(Path::new("a.txt"), "fn a() {}").is_none() && styles_of(Path::new("a.rs"), "").is_none());
+    }
+
+    #[test]
+    fn colours_come_on_several_threads_at_once() {
+        std::thread::scope(|scope| {
+            for name in ["a.rs", "a.py", "a.md", "a.ts", "a.html", "a.css"] {
+                scope.spawn(move || {
+                    for _ in 0..10 {
+                        assert!(styles_of(Path::new(name), &"def a(): # x\n".repeat(50)).is_some());
+                    }
+                });
+            }
+        });
     }
 }
