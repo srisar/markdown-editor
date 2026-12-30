@@ -216,7 +216,7 @@ impl App {
     // ---- Folding
 
     pub(super) fn fold_margin(&self) -> i32 {
-        if self.code().is_some_and(Language::folds) { self.scale(12) } else { 0 }
+        if self.code().is_some_and(Language::folds) { self.scale(16) } else { 0 }
     }
 
     fn is_fold(&self, line: usize) -> bool {

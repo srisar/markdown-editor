@@ -1194,6 +1194,53 @@ void EditView::DrawEOL(Surface *surface, const EditModel &model, const ViewStyle
 	}
 }
 
+// Not in the original: the application says which part of the last line of a folded block is shown after it.
+using FoldEndHook = size_t (*)(const char *header, size_t headerLength, const char *last, size_t lastLength, size_t *start);
+static FoldEndHook foldEndHook = nullptr;
+
+extern "C" void Scintilla_SetFoldEndHook(FoldEndHook hook) {
+	foldEndHook = hook;
+}
+
+namespace {
+
+struct FoldEnd {
+	std::string text;
+	int style = 0;
+};
+
+// The start of a line. That is enough to see how it closes a block, also when the line is very long.
+std::string StartOfLine(const EditModel &model, Sci::Line line) {
+	const Sci::Position start = model.pdoc->LineStart(line);
+	const Sci::Position length = std::min<Sci::Position>(model.pdoc->LineEnd(line) - start, 256);
+	std::string text(length, '\0');
+	model.pdoc->GetCharRange(text.data(), start, length);
+	return text;
+}
+
+FoldEnd EndOfFold(const EditModel &model, Sci::Line line) {
+	if (!foldEndHook) {
+		return {};
+	}
+	const Sci::Line displayNext = model.pcs->DisplayLastFromDoc(line) + 1;
+	Sci::Line last = ((displayNext < model.pcs->LinesDisplayed()) ?
+		model.pcs->DocFromDisplay(displayNext) : model.pdoc->LinesTotal()) - 1;
+	// Some languages count empty lines after a block to it.
+	for (int i = 0; i < 20 && last > line && model.pdoc->LineStart(last) == model.pdoc->LineEnd(last); i++) {
+		last--;
+	}
+	if (last <= line) {
+		return {};
+	}
+	const std::string header = StartOfLine(model, line);
+	const std::string text = StartOfLine(model, last);
+	size_t start = 0;
+	const size_t length = foldEndHook(header.data(), header.length(), text.data(), text.length(), &start);
+	return { text.substr(start, length), model.pdoc->StyleIndexAt(model.pdoc->LineStart(last) + start) };
+}
+
+}
+
 void EditView::DrawFoldDisplayText(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
 							  Sci::Line line, int xStart, PRectangle rcLine, int subLine, XYPOSITION subLineStart, DrawPhase phase) {
 	const bool lastSubLine = subLine == (ll->lines - 1);
@@ -1205,9 +1252,16 @@ void EditView::DrawFoldDisplayText(Surface *surface, const EditModel &model, con
 		return;
 
 	PRectangle rcSegment = rcLine;
-	const std::string_view foldDisplayText(text);
-	const Font *fontText = vsDraw.styles[StyleFoldDisplayText].font.get();
-	const int widthFoldDisplayText = static_cast<int>(surface->WidthText(fontText, foldDisplayText));
+	// Not in the original: a small mark with three dots instead of the text, and then the end of the block.
+	const FoldEnd end = EndOfFold(model, line);
+	const Style &styleEnd = vsDraw.styles[end.style];
+	const XYPOSITION dot = std::max(2.0, std::round(vsDraw.aveCharWidth * 0.2));
+	const XYPOSITION besideDots = std::round(vsDraw.aveCharWidth * 0.4);
+	const XYPOSITION aroundDots = std::round(vsDraw.aveCharWidth * 0.3);
+	const XYPOSITION widthMark = 5 * dot + 2 * besideDots;
+	const XYPOSITION beforeEnd = std::round(vsDraw.aveCharWidth * 0.6);
+	const XYPOSITION widthEnd = end.text.empty() ? 0 :
+		beforeEnd + std::ceil(surface->WidthText(styleEnd.font.get(), end.text));
 
 	InSelection eolInSelection = InSelection::inNone;
 	if (vsDraw.selection.visible) {
@@ -1217,11 +1271,11 @@ void EditView::DrawFoldDisplayText(Surface *surface, const EditModel &model, con
 	const XYPOSITION spaceWidth = vsDraw.styles[ll->EndLineStyle()].spaceWidth;
 	const XYPOSITION virtualSpace = static_cast<XYPOSITION>(model.VirtualSpaceForLine(line)) * spaceWidth;
 	rcSegment.left = xStart + ll->GetPosition(ll->numCharsInLine) - subLineStart + virtualSpace + vsDraw.aveCharWidth;
-	rcSegment.right = rcSegment.left + static_cast<XYPOSITION>(widthFoldDisplayText);
+	rcSegment.left = std::round(rcSegment.left);
+	rcSegment.right = rcSegment.left + widthMark + widthEnd;
 
 	const ColourOptional background = vsDraw.Background(model.GetMark(line), model.caret.active, ll->containsCaret);
 	const ColourOptional selectionFore = SelectionForeground(model, vsDraw, eolInSelection);
-	const ColourRGBA textFore = selectionFore.value_or(vsDraw.styles[StyleFoldDisplayText].fore);
 	const ColourRGBA textBack = TextBackground(model, vsDraw, ll, background, eolInSelection,
 											false, StyleFoldDisplayText, -1);
 
@@ -1238,23 +1292,19 @@ void EditView::DrawFoldDisplayText(Surface *surface, const EditModel &model, con
 	}
 
 	if (FlagSet(phase, DrawPhase::text)) {
-		if (phasesDraw != PhasesDraw::One) {
-			surface->DrawTextTransparent(rcSegment, fontText,
-				rcSegment.top + vsDraw.maxAscent, foldDisplayText,
-				textFore);
-		} else {
-			surface->DrawTextNoClip(rcSegment, fontText,
-				rcSegment.top + vsDraw.maxAscent, foldDisplayText,
-				textFore, textBack);
+		const XYPOSITION baseline = rcSegment.top + vsDraw.maxAscent;
+		// The middle of small letters.
+		const XYPOSITION topDots = std::round(baseline - vsDraw.aveCharWidth * 0.48 - dot / 2);
+		const PRectangle rcMark(rcSegment.left, topDots - aroundDots, rcSegment.left + widthMark, topDots + dot + aroundDots);
+		surface->RoundedRectangle(rcMark, FillStroke(vsDraw.styles[StyleFoldDisplayText].fore));
+		for (int i = 0; i < 3; i++) {
+			const XYPOSITION left = rcMark.left + besideDots + 2 * i * dot;
+			surface->FillRectangle(PRectangle(left, topDots, left + dot, topDots + dot), Fill(textBack));
 		}
-	}
-
-	if (FlagSet(phase, DrawPhase::indicatorsFore)) {
-		if (model.foldDisplayTextStyle == FoldDisplayTextStyle::Boxed) {
-			PRectangle rcBox = rcSegment;
-			rcBox.left = std::round(rcSegment.left);
-			rcBox.right = std::round(rcSegment.right);
-			surface->RectangleFrame(rcBox, Stroke(textFore));
+		if (!end.text.empty()) {
+			const PRectangle rcEnd(rcMark.right + beforeEnd, rcSegment.top, rcSegment.right, rcSegment.bottom);
+			surface->DrawTextTransparent(rcEnd, styleEnd.font.get(), baseline, end.text,
+				selectionFore.value_or(styleEnd.fore));
 		}
 	}
 

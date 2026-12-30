@@ -2700,6 +2700,7 @@ impl App {
             WM_DPICHANGED => {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
                 self.sci.set_found_look(self.theme.get(), self.settings.borrow().found_style);
+                self.sci.set_code_marks(self.theme.get());
                 self.toolbar.set_look(&self.menu_look());
                 self.tab_bar.set_look(&self.menu_look());
                 self.explorer.set_look(&self.menu_look());
@@ -3071,21 +3072,17 @@ fn set_window_icons(hwnd: HWND, dpi: u32) {
 }
 
 fn create_fonts(dpi: i32) -> Fonts {
-    let font = |name: &str, size: i32, quality: FONT_QUALITY| {
-        let mut font = LOGFONTW {
-            lfHeight: -size * dpi / 96,
-            lfQuality: quality,
-            lfCharSet: DEFAULT_CHARSET,
-            ..Default::default()
-        };
-        for (slot, unit) in font.lfFaceName.iter_mut().zip(name.encode_utf16().take(31)) {
-            *slot = unit;
-        }
-        unsafe { CreateFontIndirectW(&font) }
+    let mut text = LOGFONTW {
+        lfHeight: -12 * dpi / 96,
+        lfQuality: CLEARTYPE_QUALITY,
+        lfCharSet: DEFAULT_CHARSET,
+        ..Default::default()
     };
-    // Icons have thin lines in every direction, which ClearType only makes smooth sideways.
-    let icons = |size: i32| font(&unsafe { icons::NAME.display() }.to_string(), size, ANTIALIASED_QUALITY);
-    Fonts { text: font("Segoe UI", 12, CLEARTYPE_QUALITY), icons: icons(18), small_icons: icons(14) }
+    for (slot, unit) in text.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
+        *slot = unit;
+    }
+    let icons = |size: i32| icons::font(size * dpi / 96);
+    Fonts { text: unsafe { CreateFontIndirectW(&text) }, icons: icons(18), small_icons: icons(icons::SMALL) }
 }
 
 /// Makes popup menus dark. Windows has no documented way to ask for this, so the function
