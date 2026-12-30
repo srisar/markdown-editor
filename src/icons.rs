@@ -133,6 +133,7 @@ icons! {
     FOLDER_OPEN = "\u{FAF7}";
     EXPLORER = "\u{EADA}";
     PIN = "\u{EC9C}";
+    BRANCH = "\u{EAB2}";
     FILE_CODE = "\u{EBD0}";
     CSS = "\u{ED6B}";
     HTML = "\u{ED6C}";

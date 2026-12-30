@@ -229,6 +229,8 @@ pub struct Settings {
     pub folders_in_new_window: bool,
     /// Open the files again that were open the last time.
     pub reopen: bool,
+    /// Show what changed since the last commit, if there is Git.
+    pub git: bool,
     /// Keep text that isn't saved until the next time, and don't ask when the last window is closed.
     pub keep_unsaved: bool,
     /// These files, in their order, and which of them was in front.
@@ -311,6 +313,7 @@ impl Default for Settings {
             folders_in_new_window: true,
             reopen: true,
             keep_unsaved: true,
+            git: true,
             open: Vec::new(),
             front: 0,
             spots: Vec::new(),
@@ -429,6 +432,7 @@ impl Settings {
                 ("files_in_new_window", _) => read_bool(value, &mut s.files_in_new_window),
                 ("folders_in_new_window", _) => read_bool(value, &mut s.folders_in_new_window),
                 ("reopen", _) => read_bool(value, &mut s.reopen),
+                ("git", _) => read_bool(value, &mut s.git),
                 ("keep_unsaved", _) => read_bool(value, &mut s.keep_unsaved),
                 ("open", _) => s.open.push(value.to_string()),
                 ("open_at", _) => s.spots.push(Spot::read(value)),
@@ -511,6 +515,7 @@ impl Settings {
             ("same_word", self.same_word),
             ("reopen", self.reopen),
             ("keep_unsaved", self.keep_unsaved),
+            ("git", self.git),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
             ("minimap", self.minimap),

@@ -3,6 +3,7 @@
 mod about;
 mod app;
 mod canvas;
+mod change_view;
 mod clipboard;
 mod code_colours;
 mod commands;
@@ -12,6 +13,7 @@ mod file_work;
 mod files;
 mod find_bar;
 mod folder;
+mod git;
 mod gloss;
 mod go_to;
 mod hunt;

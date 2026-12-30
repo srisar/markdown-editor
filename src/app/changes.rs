@@ -1,0 +1,405 @@
+//! What changed since the last commit: marks beside the lines, and the window with what was there before.
+use std::collections::HashMap;
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use mdcore::changes::{Change, changes};
+use mdcore::git::State;
+
+use super::explorer::write;
+use super::*;
+use crate::change_view::{self, Answer};
+use crate::code_colours::CHANGES;
+use crate::git::{self, Repository, Request};
+
+/// The timers for asking Git, and for comparing the text after a change to it.
+pub(super) const ASK: usize = 40;
+pub(super) const COMPARE: usize = 41;
+/// How long they wait, in milliseconds.
+const SOON: u32 = 60;
+const PAUSE: u32 = 200;
+/// A longer text is compared on a thread of its own, and an even longer one not at all. In bytes.
+const AT_ONCE: usize = 256 << 10;
+const LARGEST: usize = 20 << 20;
+/// Sizes at 96 dots per inch, for the branch in the status bar.
+const BRANCH_PAD: i32 = 10;
+const BRANCH_ICON: i32 = 20;
+const BRANCH_MOST: i32 = 300;
+
+#[derive(Default)]
+pub(super) struct Changes {
+    /// That of the file in use comes first.
+    repositories: RefCell<Vec<Repository>>,
+    /// The files that were looked at, with their text in a commit. A new file has none.
+    before: RefCell<HashMap<PathBuf, (String, Option<Arc<str>>)>>,
+    /// What is different in the text in use.
+    found: RefCell<Vec<Change>>,
+    /// Counts the comparisons, so that the answer about an older text isn't used.
+    number: Cell<usize>,
+    /// Since when Git is being asked, how long that took the last time, and whether to ask once more.
+    asked: Cell<Option<Instant>>,
+    took: Cell<Duration>,
+    is_again: Cell<bool>,
+    waits: Cell<bool>,
+}
+
+/// The answer of the thread that compares.
+pub(super) struct Compared {
+    number: usize,
+    found: Vec<Change>,
+}
+
+impl App {
+    // ---- Asking Git
+
+    /// Another file is in use, or it was saved.
+    pub(super) fn ask_git_soon(&self) {
+        self.changes.waits.set(true);
+        unsafe { SetTimer(Some(self.hwnd), ASK, SOON, None) };
+    }
+
+    /// Files in the folder changed. Asks a little later, as this often comes several times.
+    pub(super) fn ask_git_later(&self) {
+        if self.changes.waits.replace(true) {
+            return;
+        }
+        // While a program makes one file after another, most of the time is left for other things.
+        let wait = SOON.max(5 * self.changes.took.get().as_millis() as u32).min(10_000);
+        unsafe { SetTimer(Some(self.hwnd), ASK, wait, None) };
+    }
+
+    pub(super) fn ask_git(&self) {
+        let own = &self.changes;
+        let _ = unsafe { KillTimer(Some(self.hwnd), ASK) };
+        own.waits.set(false);
+        if !self.settings.borrow().git || self.shows_guide() {
+            own.repositories.take();
+            return self.show_repository();
+        }
+        if own.asked.get().is_some() {
+            return own.is_again.set(true);
+        }
+        let file = self.path.borrow().clone();
+        let known = file.as_ref().and_then(|file| own.before.borrow().get(file).map(|(commit, _)| commit.clone()));
+        let folder = self.explorer.root();
+        if file.is_none() && folder.is_none() {
+            own.repositories.take();
+            return self.show_repository();
+        }
+        if git::ask(self.hwnd, WM_GIT, Request { folder, file, known }) {
+            own.asked.set(Some(Instant::now()));
+        }
+    }
+
+    pub(super) fn git_answered(&self, answer: git::Answer) {
+        let own = &self.changes;
+        own.took.set(own.asked.take().map_or(Duration::ZERO, |asked| asked.elapsed()));
+        if !self.settings.borrow().git {
+            return;
+        }
+        if let Some((file, before)) = answer.file.clone().zip(answer.before) {
+            let mut all = own.before.borrow_mut();
+            // Those of an older commit are read again when they are needed.
+            all.retain(|_, (commit, _)| *commit == before.0);
+            all.insert(file, before);
+        }
+        own.repositories.replace(answer.repositories);
+        self.show_repository();
+        if own.is_again.take() || answer.file != *self.path.borrow() {
+            self.ask_git_soon();
+        }
+    }
+
+    fn show_repository(&self) {
+        self.redraw_status();
+        self.explorer.list.redraw();
+        self.compare();
+    }
+
+    /// What Git says about a file or a folder in the explorer.
+    pub(super) fn state_of(&self, path: &str, is_folder: bool) -> Option<State> {
+        let repositories = self.changes.repositories.borrow();
+        repositories.iter().find_map(|repository| {
+            if is_folder {
+                return repository.folders.contains_key(path).then_some(State::Changed);
+            }
+            repository.files.get(path).copied()
+        })
+    }
+
+    // ---- Comparing the text
+
+    /// The text of the file in use in the last commit.
+    fn text_before(&self) -> Option<Arc<str>> {
+        let path = self.path.borrow();
+        let before = self.changes.before.borrow();
+        let (commit, text) = before.get(path.as_ref()?)?;
+        // Without a repository, or in another commit, it is out of date.
+        let repositories = self.changes.repositories.borrow();
+        let is_now = repositories.first().is_some_and(|repository| repository.commit.as_ref() == Some(commit));
+        text.clone().filter(|_| is_now)
+    }
+
+    /// The text was changed. Its marks move along until this is done.
+    pub(super) fn compare_later(&self) {
+        if !self.changes.before.borrow().is_empty() {
+            unsafe { SetTimer(Some(self.hwnd), COMPARE, PAUSE, None) };
+        }
+    }
+
+    pub(super) fn compare(&self) {
+        let own = &self.changes;
+        let _ = unsafe { KillTimer(Some(self.hwnd), COMPARE) };
+        let number = own.number.get() + 1;
+        own.number.set(number);
+        let Some(before) = self.text_before().filter(|_| self.sci.len() <= LARGEST) else {
+            return self.compared(Compared { number, found: Vec::new() });
+        };
+        if self.sci.len().max(before.len()) <= AT_ONCE {
+            let found = self.sci.with_text(|text| changes(&before, text));
+            return self.compared(Compared { number, found });
+        }
+        let (window, text) = (self.hwnd.0 as isize, self.sci.with_text(str::to_string));
+        // Without a thread, the marks stay as they are.
+        let _ = std::thread::Builder::new().spawn(move || {
+            crate::folder::send(window, WM_COMPARED, Compared { number, found: changes(&before, &text) });
+        });
+    }
+
+    /// Puts the marks beside the lines.
+    pub(super) fn compared(&self, Compared { number, found }: Compared) {
+        let own = &self.changes;
+        if number != own.number.get() {
+            return;
+        }
+        let had_some = !own.found.borrow().is_empty() || self.sci.has_change_marks();
+        if found.is_empty() && !had_some {
+            return;
+        }
+        self.sci.mark_changes(&found);
+        own.found.replace(found);
+        self.size_margins();
+        self.place_marks();
+    }
+
+    /// The lines of the text with changes, and their colours, for the marks beside the text.
+    pub(super) fn changed_lines(&self) -> Vec<(Range<usize>, u32)> {
+        let colours = self.theme.get().changes;
+        self.changes.found.borrow().iter().map(|change| (change.new.clone(), colours[kind_of_change(change)])).collect()
+    }
+
+    pub(super) fn has_changes(&self) -> bool {
+        !self.changes.found.borrow().is_empty()
+    }
+
+    /// Another document gets in front, whose changes aren't known yet.
+    pub(super) fn leave_changes(&self) {
+        self.changes.found.take();
+        self.changes.number.set(self.changes.number.get() + 1);
+    }
+
+    // ---- The window with the old lines
+
+    /// After a click on a mark.
+    pub(super) fn change_clicked(&self, line: usize) {
+        self.compare_now();
+        let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
+        let is_here = |change: &Change| {
+            change.new.contains(&line) || change.new.is_empty() && line == change.new.start.min(last)
+        };
+        let index = self.changes.found.borrow().iter().position(is_here);
+        if let Some(index) = index {
+            self.show_change(index);
+        }
+    }
+
+    /// What was typed last may not be compared yet.
+    fn compare_now(&self) {
+        if self.sci.len() <= AT_ONCE {
+            self.compare();
+        }
+    }
+
+    pub(super) fn go_to_change(&self, forward: bool) {
+        self.compare_now();
+        let line = self.sci.line_at(self.sci_caret().1);
+        let index = {
+            let found = self.changes.found.borrow();
+            let count = found.len();
+            if count == 0 {
+                drop(found);
+                return self.notify("Nothing changed in this file since the last commit");
+            }
+            if forward {
+                found.iter().position(|change| change.new.start > line).unwrap_or(0)
+            } else {
+                found.iter().rposition(|change| change.new.start < line).unwrap_or(count - 1)
+            }
+        };
+        self.leave_preview();
+        self.reach_change(index);
+        self.show_change(index);
+    }
+
+    /// Puts the caret on a change, and that into the middle.
+    fn reach_change(&self, index: usize) {
+        let Some(start) = self.changes.found.borrow().get(index).map(|change| change.new.start) else { return };
+        let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
+        let at = self.sci.line_range(start.min(last)).start;
+        self.sci.select(at..at);
+        self.scroll_around(at);
+    }
+
+    fn show_change(&self, index: usize) {
+        let mut index = index;
+        loop {
+            let (count, change) = {
+                let found = self.changes.found.borrow();
+                let Some(change) = found.get(index).cloned() else { break };
+                (found.len(), change)
+            };
+            let Some(before) = self.text_before() else { break };
+            let lines: Vec<&str> = before.lines().skip(change.old.start).take(change.old.len()).collect();
+            let what = ["changed", "new", "deleted"][kind_of_change(&change)];
+            let number = if change.new.is_empty() { change.old.len() } else { change.new.len() };
+            let plural = if number == 1 { "" } else { "s" };
+            let (name, size) = {
+                let settings = self.settings.borrow();
+                (settings.editor_font.name.clone(), settings.editor_font.size + settings.zoom)
+            };
+            let view = change_view::View {
+                title: format!("{number} {what} line{plural}   {} of {count}", index + 1),
+                lines,
+                restore: if change.old.is_empty() { "Remove" } else { "Restore" },
+                font: (if name.is_empty() { EDITOR_FONT } else { &name }, size),
+            };
+            let place = self.place_of_lines(&change.new);
+            match change_view::show(self.hwnd, place, &self.menu_look(), &view) {
+                Ok(Answer::Next) => index = (index + 1) % count,
+                Ok(Answer::Previous) => index = (index + count - 1) % count,
+                Ok(Answer::Restore) => {
+                    self.restore(&change, &view.lines);
+                    break;
+                }
+                Ok(Answer::Close) => break,
+                Err(error) => {
+                    self.notify(&format!("Can't show what was there before: {error}"));
+                    break;
+                }
+            }
+            if !unsafe { IsWindow(Some(self.hwnd)) }.as_bool() {
+                return;
+            }
+            self.reach_change(index);
+        }
+        if unsafe { IsWindow(Some(self.hwnd)) }.as_bool() && !self.is_asking() {
+            self.focus_document();
+        }
+    }
+
+    /// Where lines are on the screen, as far as they are in sight.
+    fn place_of_lines(&self, lines: &Range<usize>) -> RECT {
+        let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
+        let row = |line: usize| {
+            let at = self.sci.line_range(line.min(last)).end;
+            self.sci.send(SCI_POINTYFROMPOSITION, 0, at as isize) as i32
+        };
+        let high = self.sci.send(SCI_TEXTHEIGHT, 0, 0) as i32;
+        let mut client = RECT::default();
+        let widths: isize = (0..=FOLD_MARGIN).map(|margin| self.sci.send(SCI_GETMARGINWIDTHN, margin, 0)).sum();
+        unsafe {
+            let _ = GetClientRect(self.sci.hwnd, &mut client);
+        }
+        // Deleted lines were above the one that is there now.
+        let (first, end) = (row(lines.start), row(lines.end.saturating_sub(1).max(lines.start)) + high);
+        let end = if lines.is_empty() { first + high } else { end };
+        let bottom = client.bottom - high;
+        let mut area = RECT {
+            left: widths as i32,
+            top: first.clamp(0, bottom.max(0)),
+            right: client.right,
+            bottom: end.clamp(high.min(client.bottom), client.bottom),
+        };
+        unsafe {
+            MapWindowPoints(Some(self.sci.hwnd), None, std::slice::from_raw_parts_mut((&raw mut area).cast(), 2));
+        }
+        area
+    }
+
+    /// Brings back the lines that were there before.
+    fn restore(&self, change: &Change, lines: &[&str]) {
+        if !self.can_type() {
+            return;
+        }
+        let (count, len) = (self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize, self.sci.len());
+        let start_of = |line: usize| if line < count { self.sci.line_range(line).start } else { len };
+        let (start, end, eol) = (start_of(change.new.start), start_of(change.new.end), self.eol());
+        let mut text: String = lines.iter().flat_map(|line| [line, eol]).collect();
+        let starts_line = start == 0 || self.sci.text_in(start - 1..start) == eol[eol.len() - 1..];
+        if !starts_line {
+            // The last line has no end yet.
+            text = format!("{eol}{}", text.strip_suffix(eol).unwrap_or(&text));
+        } else if end == len && self.sci.line_range(count - 1).start != len {
+            // It had none either.
+            text.truncate(text.len() - if text.ends_with(eol) { eol.len() } else { 0 });
+        }
+        self.leave_preview();
+        self.sci.replace(start..end, &text);
+        self.sci.select(start..start);
+        self.compare_now();
+    }
+
+    // ---- The branch in the status bar
+
+    /// The branch, and how many files changed. In a narrow window, only as much as there is room for.
+    pub(super) fn branch(&self) -> Option<(String, RECT)> {
+        let repositories = self.changes.repositories.borrow();
+        let repository = repositories.first()?;
+        let look = self.menu_look();
+        let left = self.opener().map_or(0, |opener| opener.right);
+        let end = self.status_places().last().map_or(self.client().right, |(_, part)| part.left);
+        let count = repository.count;
+        let short: String = match repository.branch.char_indices().nth(40) {
+            Some((end, _)) => format!("{}…", &repository.branch[..end]),
+            None => repository.branch.clone(),
+        };
+        let plural = if count == 1 { "" } else { "s" };
+        let long = format!("{short}   {count} file{plural} changed");
+        let texts = if count > 0 { vec![long, short] } else { vec![short] };
+        let top = self.client().bottom - look.scale(STATUS) + look.scale(1).max(1);
+        texts.into_iter().find_map(|text| {
+            let width = look.text_width(&text).min(look.scale(BRANCH_MOST)) + look.scale(2 * BRANCH_PAD + BRANCH_ICON);
+            let area = RECT { left, top, right: left + width, bottom: self.client().bottom };
+            (area.right <= end).then_some((text, area))
+        })
+    }
+
+    pub(super) fn draw_branch(&self, dc: HDC) {
+        let Some((text, area)) = self.branch() else { return };
+        let (look, theme) = (self.menu_look(), self.theme.get());
+        let left = area.left + look.scale(BRANCH_PAD);
+        let icon = RECT { left, right: left + look.scale(BRANCH_ICON), ..area };
+        let line = DT_SINGLELINE | DT_VCENTER;
+        unsafe {
+            write(dc, icons::BRANCH, look.small_icons, icon, theme.muted, line);
+            let words = RECT { left: icon.right, right: area.right - look.scale(BRANCH_PAD), ..area };
+            write(dc, &text, look.text, words, theme.muted, line | DT_END_ELLIPSIS);
+        }
+    }
+}
+
+/// The place in the colours of a theme.
+fn kind_of_change(change: &Change) -> usize {
+    if change.old.is_empty() { 1 } else if change.new.is_empty() { 2 } else { 0 }
+}
+
+/// The place in the colours for a file, and the letter behind its name.
+pub(super) fn look_of(state: State) -> (usize, &'static str) {
+    match state {
+        State::Changed => (0, "M"),
+        State::New => (1, "N"),
+        State::Deleted => (2, "D"),
+    }
+}
+
+const _: () = assert!(CHANGES < FOLD_MARGIN);

@@ -1,0 +1,79 @@
+//! What Git answers.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Changed,
+    /// Since the last commit, also when Git doesn't know the file yet.
+    New,
+    Deleted,
+}
+
+/// What `git status --porcelain=v2 --branch -z` says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    /// The last commit. A new repository has none.
+    pub commit: Option<String>,
+    /// The branch, or without one the start of the commit.
+    pub branch: String,
+    /// Files that are other ones than in that commit, from the folder of the repository, with `/` between folders.
+    pub files: Vec<(String, State)>,
+}
+
+impl Status {
+    pub fn read(answer: &[u8]) -> Status {
+        let mut status = Status::default();
+        let text = String::from_utf8_lossy(answer);
+        let mut parts = text.split('\0');
+        while let Some(part) = parts.next() {
+            let Some((kind, rest)) = part.split_once(' ') else { continue };
+            // The path is after this many other words.
+            let path = |words: usize| rest.splitn(words + 1, ' ').nth(words).filter(|path| !path.is_empty());
+            let state = if rest.starts_with('A') {
+                State::New
+            } else if rest.get(..2).is_some_and(|both| both.contains('D')) {
+                State::Deleted
+            } else {
+                State::Changed
+            };
+            let file = match kind {
+                "#" => {
+                    match rest.split_once(' ') {
+                        Some(("branch.oid", commit)) if !commit.starts_with('(') => status.commit = Some(commit.into()),
+                        Some(("branch.head", branch)) => status.branch = branch.into(),
+                        _ => {}
+                    }
+                    continue;
+                }
+                "1" => path(7).map(|path| (path, state)),
+                "2" => {
+                    // The name before comes next.
+                    parts.next();
+                    path(8).map(|path| (path, state))
+                }
+                "u" => path(9).map(|path| (path, State::Changed)),
+                "?" => path(0).map(|path| (path, State::New)),
+                _ => None,
+            };
+            status.files.extend(file.map(|(path, state)| (path.to_string(), state)));
+        }
+        if status.branch.starts_with('(') {
+            status.branch = status.commit.iter().flat_map(|commit| commit.chars().take(7)).collect();
+        }
+        status
+    }
+}
+
+/// The filters that a repository brings itself, from `git config --show-scope --name-only -z --get-regexp ^filter\.`.
+/// They are programs that Git would run, and just looking into a folder must not start anything from it.
+pub fn filters(answer: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(answer);
+    let mut parts = text.split('\0');
+    let mut found: Vec<String> = Vec::new();
+    while let (Some(scope), Some(key)) = (parts.next(), parts.next()) {
+        let name = key.strip_prefix("filter.").and_then(|key| key.rsplit_once('.')).map(|(name, _)| name.to_string());
+        if let Some(name) = name.filter(|name| matches!(scope, "local" | "worktree") && !found.contains(name)) {
+            found.push(name);
+        }
+    }
+    found
+}

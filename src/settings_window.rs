@@ -143,7 +143,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 23] = [
+const CHECKS: [(&str, Get<bool>); 24] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -167,6 +167,7 @@ const CHECKS: [(&str, Get<bool>); 23] = [
     ("Scroll past the last line", |settings| &mut settings.scroll_past_end),
     ("Mark a selected word everywhere", |settings| &mut settings.same_word),
     ("Keep text that isn't saved, and don't ask when closing", |settings| &mut settings.keep_unsaved),
+    ("Show what changed since the last commit", |settings| &mut settings.git),
 ];
 /// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap,
 /// files, the explorer and the editor again.
@@ -181,6 +182,7 @@ const LAST_FOLDER: usize = 19;
 const PAST_END: usize = 20;
 const SAME_WORD: usize = 21;
 const KEEP: usize = 22;
+const GIT: usize = 23;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -460,6 +462,9 @@ pub fn show(
     files.section(&dialog, icons::NEW_WINDOW, "When you open something in Windows", help)?;
     files.list(&dialog, FILES_IN, "Show files in", &PLACES, settings.files_in_new_window as usize)?;
     files.list(&dialog, FOLDERS_IN, "Show folders in", &PLACES, settings.folders_in_new_window as usize)?;
+    let help = "Beside the lines, in the explorer and in the status bar, for files in a Git repository.";
+    files.section(&dialog, icons::BRANCH, "Git", help)?;
+    files.checks(&dialog, GIT..GIT + 1, &mut settings)?;
 
     let (mut system, mut openers) = (Page::new(), Vec::new());
     let help = "What Windows uses when you double click a file.";

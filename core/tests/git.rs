@@ -1,0 +1,39 @@
+use mdcore::git::{State, Status, filters};
+
+#[test]
+fn the_answer_of_git_is_read() {
+    let answer = b"# branch.oid 1a2b\0# branch.head feature/wind\0# branch.upstream origin/x\0\
+        1 .M N... 100644 100644 100644 aaa bbb src/city.rs\0\
+        1 A. N... 000000 100644 100644 000 bbb src/new one.rs\0\
+        2 R. N... 100644 100644 100644 aaa aaa R100 b/to.rs\0a/from.rs\0\
+        1 .D N... 100644 100644 000000 aaa aaa gone.rs\0\
+        u UU N... 100644 100644 100644 100644 aaa bbb ccc both.rs\0\
+        ? notes/\xc3\xa4.md\0! target\0";
+    let status = Status::read(answer);
+    assert_eq!((status.commit.as_deref(), status.branch.as_str()), (Some("1a2b"), "feature/wind"));
+    let files: Vec<_> = status.files.iter().map(|(path, state)| (path.as_str(), *state)).collect();
+    let want = [
+        ("src/city.rs", State::Changed), ("src/new one.rs", State::New), ("b/to.rs", State::Changed),
+        ("gone.rs", State::Deleted), ("both.rs", State::Changed), ("notes/ä.md", State::New),
+    ];
+    assert_eq!(files, want);
+}
+
+#[test]
+fn a_new_repository_and_one_without_a_branch() {
+    let status = Status::read(b"# branch.oid (initial)\0# branch.head main\0");
+    assert_eq!((status.commit, status.branch.as_str(), status.files.len()), (None, "main", 0));
+    let status = Status::read(b"# branch.oid 1234567890abcdef\0# branch.head (detached)\0");
+    assert_eq!(status.branch, "1234567");
+    for odd in [&b""[..], b"\0", b"1", b"1 .M\0", b"2 R. a b c d e f g\0", b"# branch.oid\0?\0? \0u\0", b"\xff\xfe\0"] {
+        assert!(Status::read(odd).files.is_empty());
+    }
+}
+
+#[test]
+fn only_what_a_repository_brings_is_switched_off() {
+    let config = b"system\0filter.lfs.clean\0global\0filter.lfs.process\0local\0filter.evil.x.clean\0\
+        local\0filter.evil.x.smudge\0worktree\0filter.other.process\0command\0filter.z.clean\0";
+    assert_eq!(filters(config), ["evil.x", "other"]);
+    assert_eq!(filters(b""), Vec::<String>::new());
+}

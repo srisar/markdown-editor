@@ -25,6 +25,8 @@ pub const UNIQUE: u16 = 66;
 pub const NO_EMPTY: u16 = 67;
 pub const TRIM: u16 = 68;
 pub const DATE: u16 = 69;
+pub const NEXT_CHANGE: u16 = 320;
+pub const PREVIOUS_CHANGE: u16 = 321;
 /// Shows or hides spaces, tabs and line ends.
 pub const SPACES: u16 = 70;
 /// What the document is shown as.
@@ -187,6 +189,7 @@ pub fn needs_text(command: u16) -> bool {
     writes(command)
         || formats(command)
         || matches!(command, SAVE | SAVE_AS | PRINT | TAB_CLOSE | GO_TO..=DATE | PLAIN..=UNFOLD_ALL)
+        || matches!(command, NEXT_CHANGE | PREVIOUS_CHANGE)
         || matches!(command, UNDO..=EOL_LF | REPLACE_ONE..=FIND_CLOSE | FIND_CASE | FIND_WORD | ROW_ABOVE..=CODE_COPY)
 }
 
@@ -207,6 +210,7 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (a, VK_Z, WRAP), (a, VK_F, FILE_MENU), (a, VK_E, EDIT_MENU), (a, VK_I, INSERT_MENU), (a, VK_V, VIEW_MENU),
         (a, VK_A, APPEARANCE_MENU),
         (c, VK_P, PRINT), (c, VK_G, GO_TO), (c | s, VK_U, UPPER), (c, VK_U, LOWER), (ACCEL_VIRT_FLAGS(0), VK_F5, DATE),
+        (a, VK_F5, NEXT_CHANGE), (a | s, VK_F5, PREVIOUS_CHANGE),
         (a, VK_H, HELP_MENU), (ACCEL_VIRT_FLAGS(0), VK_F1, HELP),
         (c, VK_OEM_2, COMMENT), (c, VK_DIVIDE, COMMENT), (c, VK_M, PARTNER),
         (c | s, VK_OEM_4, FOLD), (c | s, VK_OEM_6, UNFOLD),

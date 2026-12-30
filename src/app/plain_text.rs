@@ -356,6 +356,11 @@ impl App {
                 }
             }
             cmd::COMMENT..=cmd::UNFOLD_ALL => self.source_command(command),
+            cmd::NEXT_CHANGE | cmd::PREVIOUS_CHANGE => {
+                if self.view() != View::Preview {
+                    self.go_to_change(command == cmd::NEXT_CHANGE);
+                }
+            }
             cmd::GO_TO if !self.is_blank() => self.ask_where(),
             cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
             cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),

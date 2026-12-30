@@ -1,6 +1,7 @@
 //! Platform-independent logic: no Windows code lives here.
 pub mod blocks;
 pub mod cells;
+pub mod changes;
 pub mod code;
 pub mod comments;
 pub mod edit;
@@ -10,6 +11,7 @@ pub mod file_search;
 pub mod flow;
 pub mod folder_search;
 pub mod folds;
+pub mod git;
 pub mod ignore;
 pub mod indent;
 pub mod insert;

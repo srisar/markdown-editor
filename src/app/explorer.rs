@@ -6,6 +6,7 @@ use mdcore::languages::kind_by_name;
 use mdcore::minimap::Scroll;
 use windows::Win32::UI::Controls::ODS_SELECTED;
 
+use super::changes::look_of;
 use super::tab_bar::{Skin, dot_colour, draw_row, show_in_folder};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
@@ -154,6 +155,11 @@ impl Explorer {
 
     pub fn has_focus(&self) -> bool {
         self.is_part(unsafe { GetFocus() })
+    }
+
+    /// The folder that is shown.
+    pub fn root(&self) -> Option<PathBuf> {
+        self.tree.borrow().as_ref().map(|tree| tree.root().to_path_buf())
     }
 
     /// The boxes for the name of a file to find, and for the new name of one.
@@ -1244,6 +1250,9 @@ impl App {
             canvas.shape(inner, round, &[mix(behind, gloss.accent, strength)], 256);
         }
         let text = if is_current { gloss.on_glass } else { theme.text };
+        let state = self.state_of(&path, row.is_folder).map(look_of);
+        let of_state = state.map(|(kind, _)| theme.changes[kind]).filter(|_| !is_current);
+        let letter = state.map(|(_, letter)| letter).filter(|_| !row.is_folder);
         let quiet = if is_current { gloss.on_glass } else { theme.muted };
         let icon = icon_of(row);
         // In the toolbar, this one has no colour.
@@ -1256,7 +1265,8 @@ impl App {
         let arrow = RECT { left, right: left + look.scale(if is_finding { 3 } else { ARROW }), ..whole };
         let picture = RECT { left: arrow.right, right: arrow.right + look.scale(ICON), ..whole };
         let is_unsaved = panel.unsaved.borrow().contains(&path);
-        let right = width - look.scale(if is_unsaved { 28 } else { 10 });
+        let edge = width - look.scale(if is_unsaved { 28 } else { 10 });
+        let right = edge - if letter.is_some() { look.scale(18) } else { 0 };
         if is_unsaved {
             let (size, right) = (look.scale(8), width - look.scale(14));
             let top = (height - size) / 2;
@@ -1277,7 +1287,11 @@ impl App {
             write(dc, icon, look.small_icons, picture, colour, line | DT_CENTER);
             let name = RECT { left: picture.right + look.scale(GAP), right, ..whole };
             if !is_naming {
-                write(dc, &row.name(), look.text, name, text, line | DT_END_ELLIPSIS);
+                write(dc, &row.name(), look.text, name, of_state.unwrap_or(text), line | DT_END_ELLIPSIS);
+            }
+            if let Some(letter) = letter.filter(|_| !is_naming) {
+                let area = RECT { left: right, right: edge, ..whole };
+                write(dc, letter, look.text, area, of_state.unwrap_or(quiet), line | DT_RIGHT);
             }
             if is_finding && let Some(folder) = self.folder_in_tree(&row.path) {
                 let area = RECT { left: name.left + look.text_width(&row.name()) + look.scale(8), ..name };

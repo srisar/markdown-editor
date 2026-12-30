@@ -1,6 +1,7 @@
 //! Colours for source code in the editor. Lexilla finds the pieces, inside of Scintilla.
 use std::ffi::{CString, c_char, c_void};
 
+use mdcore::changes::Change;
 use mdcore::folds;
 use mdcore::languages::{Kind, Language, Look, look};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
@@ -36,7 +37,11 @@ extern "C" fn fold_end(
 
 /// Scintilla has uses of its own for these styles.
 const RESERVED: std::ops::RangeInclusive<usize> = 32..=39;
-pub const FOLD_MARGIN: usize = 1;
+pub const FOLD_MARGIN: usize = 2;
+/// Between the numbers of the lines and the arrows, the marks for what changed: lines that are other or new, and
+/// deleted ones above a line or below the last one.
+pub const CHANGES: usize = 1;
+const CHANGE_MARKS: [u32; 4] = [1, 2, 3, 4];
 /// The indicators for brackets. The one below them is for what was found, as are some above them, see `sci`.
 const PARTNERS: usize = INDICATOR_CONTAINER as usize + 1;
 const ALONE: usize = PARTNERS + 1;
@@ -125,6 +130,11 @@ impl Sci {
 
     /// The margin with the arrows for folding, and the boxes around brackets.
     pub fn configure_code(&self) {
+        self.send(SCI_SETMARGINTYPEN, CHANGES, SC_MARGIN_SYMBOL as isize);
+        let mask: u32 = CHANGE_MARKS.iter().map(|mark| 1 << mark).sum();
+        self.send(SCI_SETMARGINMASKN, CHANGES, mask as isize);
+        self.send(SCI_SETMARGINSENSITIVEN, CHANGES, 1);
+        self.send(SCI_SETMARGINCURSORN, CHANGES, SC_CURSORARROW as isize);
         self.send(SCI_SETMARGINTYPEN, FOLD_MARGIN, SC_MARGIN_SYMBOL as isize);
         self.send(SCI_SETMARGINMASKN, FOLD_MARGIN, SC_MASK_FOLDERS as i32 as isize);
         self.send(SCI_SETMARGINSENSITIVEN, FOLD_MARGIN, 1);
@@ -169,6 +179,52 @@ impl Sci {
         self.send(SCI_STYLESETFORE, STYLE_FOLDDISPLAYTEXT as usize, bgr(theme.faint));
         self.send(SCI_INDICSETFORE, PARTNERS, bgr(theme.accent));
         self.send(SCI_INDICSETFORE, ALONE, bgr(theme.bad));
+    }
+
+    /// The marks for what changed, for lines of this height.
+    pub fn set_change_look(&self, theme: &Theme, width: i32) {
+        for (mark, colour) in CHANGE_MARKS.into_iter().zip(&theme.changes[..2]) {
+            self.send(SCI_MARKERDEFINE, mark as usize, SC_MARK_BAR as isize);
+            self.send(SCI_MARKERSETFORE, mark as usize, bgr(*colour));
+            self.send(SCI_MARKERSETBACK, mark as usize, bgr(*colour));
+        }
+        let height = self.send(SCI_TEXTHEIGHT, 0, 0) as i32;
+        self.send(SCI_RGBAIMAGESETWIDTH, width as usize, 0);
+        self.send(SCI_RGBAIMAGESETHEIGHT, height as usize, 0);
+        let colour = theme.changes[2];
+        let thick = (width / 4).max(2);
+        for (mark, top) in CHANGE_MARKS[2..].iter().zip([0, height - thick]) {
+            let shown = |y: i32| if (top..top + thick).contains(&y) { 255 } else { 0 };
+            let pixel = |y: i32| [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8, shown(y)];
+            let image: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |_| pixel(y))).collect();
+            self.send(SCI_MARKERDEFINERGBAIMAGE, *mark as usize, image.as_ptr() as isize);
+        }
+    }
+
+    /// Whether some line has a mark for a change.
+    pub fn has_change_marks(&self) -> bool {
+        let mask: u32 = CHANGE_MARKS.iter().map(|mark| 1 << mark).sum();
+        self.send(SCI_MARKERNEXT, 0, mask as isize) >= 0
+    }
+
+    /// Marks these changes, and no others.
+    pub fn mark_changes(&self, changes: &[Change]) {
+        for mark in CHANGE_MARKS {
+            self.send(SCI_MARKERDELETEALL, mark as usize, 0);
+        }
+        let last = self.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
+        let [other, new, above, below] = CHANGE_MARKS;
+        for change in changes {
+            if change.new.is_empty() {
+                let mark = if change.new.start > last { below } else { above };
+                self.send(SCI_MARKERADD, change.new.start.min(last), mark as isize);
+                continue;
+            }
+            let mark = if change.old.is_empty() { new } else { other };
+            for line in change.new.clone() {
+                self.send(SCI_MARKERADD, line, mark as isize);
+            }
+        }
     }
 
     /// Hides the lines of the block that starts at `line`.

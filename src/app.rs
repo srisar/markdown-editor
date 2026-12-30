@@ -38,6 +38,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
+mod changes;
 mod code_editing;
 mod explorer;
 mod finding;
@@ -54,12 +55,13 @@ mod tabs;
 
 use crate::about;
 use crate::clipboard::{self, Content};
-use crate::code_colours::FOLD_MARGIN;
+use crate::code_colours::{CHANGES, FOLD_MARGIN};
 use crate::commands as cmd;
 use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown, WM_FIELD_PAINTED};
 use crate::folder;
+use crate::git;
 use crate::hunt;
 use crate::icons;
 use crate::instance::{self, Family};
@@ -105,6 +107,10 @@ const WM_FOLDER_WALKED: u32 = WM_APP + 7;
 // `WM_APP + 8` is `WM_FIELD_PAINTED`.
 /// `lparam` is a `Box<hunt::Catch>`.
 const WM_SEARCHED: u32 = WM_APP + 9;
+/// `lparam` is a `Box<git::Answer>`.
+const WM_GIT: u32 = WM_APP + 41;
+/// `lparam` is a `Box<changes::Compared>`.
+const WM_COMPARED: u32 = WM_APP + 42;
 // The next ones are those of the viewer and of scroll bars.
 /// Shows the tour for new users.
 const WM_SHOW_TOUR: u32 = WM_APP + 40;
@@ -213,6 +219,7 @@ pub struct App {
     guide: Cell<Option<View>>,
     /// The place in the text that goes to the top of the preview when that is ready.
     wanted_top: Cell<Option<usize>>,
+    changes: changes::Changes,
     parser: Sender<Job>,
     /// Counts the documents that were shown, so that what was parsed for one doesn't end up in the next.
     number: Cell<usize>,
@@ -396,6 +403,7 @@ pub fn run() -> Result<()> {
             open_menu: Cell::new(None),
             guide: Cell::new(None),
             wanted_top: Cell::default(),
+            changes: Default::default(),
             parser,
             number: Cell::new(0),
             parsing: Cell::new(false),
@@ -763,6 +771,12 @@ impl App {
             0
         };
         self.sci.send(SCI_SETMARGINWIDTHN, 0, width as isize);
+        // Without changes there is no room for them, so the text stays where it was before.
+        let changes = if self.has_changes() { self.scale(12) } else { 0 };
+        if changes > 0 {
+            self.sci.set_change_look(self.theme.get(), changes);
+        }
+        self.sci.send(SCI_SETMARGINWIDTHN, CHANGES, changes as isize);
         self.sci.send(SCI_SETMARGINWIDTHN, FOLD_MARGIN, self.fold_margin() as isize);
         let side = self.scale(if numbers { 8 } else { 18 }) as isize;
         self.sci.send(SCI_SETMARGINLEFT, 0, side);
@@ -883,6 +897,9 @@ impl App {
         } else if code_look(&before) != code_look(settings) {
             self.apply_zoom();
         }
+        if before.git != settings.git {
+            self.ask_git();
+        }
         if before.same_word != settings.same_word {
             self.look_up();
         }
@@ -929,6 +946,7 @@ impl App {
     }
 
     fn update_title(&self) {
+        self.ask_git_soon();
         let path = self.path.borrow();
         self.had_files.set(self.had_files.get() || path.is_some());
         let name = path.as_deref().and_then(Path::file_name).map_or("Untitled".into(), |n| n.to_string_lossy());
@@ -1124,7 +1142,8 @@ impl App {
             };
             let pad = self.scale(12);
             self.draw_opener(dc, self.status_hot.get() == Some(cmd::SEARCH_FILES));
-            let start = self.opener().map_or(0, |opener| opener.right) + pad;
+            self.draw_branch(dc);
+            let start = self.branch().map(|(_, area)| area).or(self.opener()).map_or(0, |area| area.right) + pad;
             let end = self.status_places().last().map_or(client.right - pad, |(_, part)| part.left);
             let line = area(start, status + pixel, end.max(start), client.bottom);
             self.draw_status(dc, |text, area, colour, align| write(text, area, colour, fonts_text, align));
@@ -2387,6 +2406,9 @@ impl App {
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.item(cmd::SEARCH_FILES, "Find in files…\tCtrl+Shift+F", self.has_folder(), false);
                 menu.item(cmd::GO_TO, "Go to…\tCtrl+G", !self.is_blank(), false);
+                let has_changes = self.has_changes() && self.view() != View::Preview;
+                menu.item(cmd::NEXT_CHANGE, "Next change\tAlt+F5", has_changes, false);
+                menu.item(cmd::PREVIOUS_CHANGE, "Previous change\tShift+Alt+F5", has_changes, false);
                 menu.item(cmd::PARTNER, "Go to matching bracket\tCtrl+M", self.has_brackets(), false);
                 menu.separator();
                 menu.item(cmd::DATE, "Date and time\tF5", editing, false);
@@ -2705,6 +2727,7 @@ impl App {
                 self.text_changed();
                 self.map_typed();
                 self.matches_changed();
+                self.compare_later();
                 self.searched_text_changed(notification.position as usize, notification.lines_added);
                 if notification.lines_added != 0 {
                     self.size_margins();
@@ -2878,6 +2901,7 @@ impl App {
             WM_CHECK_FILE => {
                 if wparam.0 == 1 {
                     self.check_folder();
+                    self.ask_git_soon();
                 }
                 if !self.is_asking() {
                     self.check_file();
@@ -2894,6 +2918,8 @@ impl App {
                 EN_SETFOCUS | EN_KILLFOCUS => self.redraw(),
                 _ => {}
             },
+            WM_TIMER if wparam.0 == changes::ASK => self.ask_git(),
+            WM_TIMER if wparam.0 == changes::COMPARE => self.compare(),
             WM_TIMER if wparam.0 == finding::LOOK_UP => {
                 self.look_up();
             }
@@ -2982,6 +3008,8 @@ impl App {
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
+            WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
+            WM_COMPARED => self.compared(*unsafe { Box::from_raw(lparam.0 as *mut changes::Compared) }),
             WM_SHOW_TOUR => self.show_tour(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_MARK_PRESSED => self.go_to_match(wparam.0),

@@ -209,13 +209,19 @@ impl App {
             let matches = self.find.matches.borrow();
             matches.iter().take(LIMIT).map(|range| self.row_on_screen(range.start)).collect()
         };
-        if rows.is_empty() && self.map.marks.borrow().rows.is_empty() {
+        let last = self.sci.line_at(self.sci.len());
+        let start_of = |line: usize| self.row_on_screen(self.sci.line_range(line.min(last)).start);
+        let rows_of = |lines: Range<usize>| start_of(lines.start)..start_of(lines.end);
+        let sides: Vec<_> =
+            self.changed_lines().into_iter().map(|(lines, colour)| (rows_of(lines), colour)).collect();
+        let is_empty = |marks: &Marks| marks.rows.is_empty() && marks.sides.is_empty();
+        if rows.is_empty() && sides.is_empty() && is_empty(&self.map.marks.borrow()) {
             return;
         }
         // Those of a word that is only selected are quieter.
         let is_same = self.find.same.borrow().is_some();
         let colours = [if is_same { theme.muted } else { theme.found[0] }, theme.current];
-        self.map.marks.replace(Rc::new(Marks { rows, colours, ..Default::default() }));
+        self.map.marks.replace(Rc::new(Marks { rows, colours, sides, ..Default::default() }));
         self.show_marks();
     }
 
@@ -467,21 +473,33 @@ impl App {
     fn draw_marks(&self, canvas: &mut Canvas, scroll: &Scroll, marks: &Marks) {
         let (row, high) = (self.row_height(), self.row_height().max(self.scale(MARK)));
         let (picture, top) = (self.map_parts()[0].clone(), scroll.top());
-        let mut draw = |at: usize, colour: u32, amount: u32| {
+        let side = self.scale(MARK);
+        let draw = |canvas: &mut Canvas, at: usize, colour: u32, amount: u32| {
             let y = (at - top) as i32 * row - (high - row) / 2;
             canvas.tint(picture.start, y, picture.len() as i32, high, colour, amount);
-            canvas.tint(picture.start, y, self.scale(MARK), high, colour, 256);
+            canvas.tint(picture.start, y, side, high, colour, 256);
         };
         let shown = top..top + scroll.rows + 1;
+        for (rows, colour) in &marks.sides {
+            // One between two lines is on the edge of them.
+            let (start, end) = (rows.start.max(top), rows.end.min(shown.end));
+            if start < end {
+                let y = (start - top) as i32 * row;
+                canvas.tint(picture.start, y, side, (end - start) as i32 * row, *colour, 256);
+            } else if rows.is_empty() && shown.contains(&rows.start) {
+                let y = (rows.start - top) as i32 * row;
+                canvas.tint(picture.start, y, 3 * side, self.scale(1).max(1), *colour, 256);
+            }
+        }
         let first = marks.rows.partition_point(|at| *at < top);
         let mut rows: Vec<_> = marks.rows[first..].iter().copied().take_while(|at| shown.contains(at)).collect();
         rows.dedup();
         let current = marks.current.get().and_then(|index| marks.rows.get(index)).copied();
         for at in rows.into_iter().filter(|at| Some(*at) != current) {
-            draw(at, marks.colours[0], 90);
+            draw(canvas, at, marks.colours[0], 90);
         }
         if let Some(at) = current.filter(|at| shown.contains(at)) {
-            draw(at, marks.colours[1], 160);
+            draw(canvas, at, marks.colours[1], 160);
         }
     }
 

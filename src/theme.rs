@@ -38,6 +38,8 @@ pub struct Theme {
     pub names: u32,
     pub special: u32,
     pub bad: u32,
+    /// What changed since the last commit: other, new and deleted.
+    pub changes: [u32; 3],
     /// Note, tip, important, warning, caution.
     pub alerts: [u32; 5],
 }
@@ -71,6 +73,7 @@ const ON_LIGHT: Theme = Theme {
     names: 0x7A3E9D,
     special: 0x006D77,
     bad: 0xC2185B,
+    changes: [0x9A6700, 0x1A7F37, 0xCF222E],
     alerts: [0x0969DA, 0x1A7F37, 0x8250DF, 0x9A6700, 0xD1242F],
 };
 
@@ -108,6 +111,7 @@ pub static DARK: Theme = Theme {
     names: 0xC9A5F7,
     special: 0x6FC7CF,
     bad: 0xFF7EB6,
+    changes: [0xE2B34A, 0x7BC47F, 0xF0857D],
     alerts: [0x4493F8, 0x3FB950, 0xAB7DF8, 0xD29922, 0xF85149],
 };
 

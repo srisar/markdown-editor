@@ -247,6 +247,12 @@ window. **View > Always on top** does the same.
 | Make everything larger or smaller | Ctrl++, Ctrl+- |
 | Go back to the normal size | Ctrl+0 |
 
+**In a Git repository**, marks beside the lines show what changed since the last commit: yellow for other lines, green for
+new ones and red where some were deleted. Click a mark to see what was there before. **Restore** brings it back, and the
+arrows go to the next change. Alt+F5 and Shift+Alt+F5 do that from the text. The explorer shows changed and new files in
+the same colours, and the status bar has the branch. This needs Git on the computer. **File > Settings > Files** switches
+it off.
+
 **Go to** lists the headings of markdown, or the functions, classes and other named parts of code. Type a few letters and
 press Enter, or choose one with the arrow keys or the mouse. A number goes to that line, and 12:5 also to the column. If
 only the preview is shown, it scrolls to the heading.
