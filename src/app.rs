@@ -209,6 +209,8 @@ pub struct App {
     open_menu: Cell<Option<u16>>,
     /// While this window shows the guide, the view for documents. Nothing can be typed then.
     guide: Cell<Option<View>>,
+    /// The place in the text that goes to the top of the preview when that is ready.
+    wanted_top: Cell<Option<usize>>,
     parser: Sender<Job>,
     /// Counts the documents that were shown, so that what was parsed for one doesn't end up in the next.
     number: Cell<usize>,
@@ -390,6 +392,7 @@ pub fn run() -> Result<()> {
             dragging_splitter: Cell::new(false),
             open_menu: Cell::new(None),
             guide: Cell::new(None),
+            wanted_top: Cell::default(),
             parser,
             number: Cell::new(0),
             parsing: Cell::new(false),
@@ -1166,6 +1169,9 @@ impl App {
         if !self.viewer_ready.replace(true) {
             self.arrange();
         }
+        if let Some(top) = self.wanted_top.take() {
+            self.viewer.show_source(top, 0.0);
+        }
         if self.in_preview() {
             self.show_preview_caret();
         } else if !self.viewer_leads.get() {
@@ -1583,6 +1589,8 @@ impl App {
     fn save_settings(&self) {
         let mut placement =
             WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        // This asks for the view in the settings.
+        let spots = self.open_spots();
         let mut settings = self.settings.borrow_mut();
         let guide = self.guide.get();
         let is_known = unsafe { GetWindowPlacement(self.hwnd, &mut placement) }.is_ok();
@@ -1596,6 +1604,7 @@ impl App {
         }
         if guide.is_none() {
             (settings.open, settings.front) = self.open_files();
+            settings.spots = spots;
             self.keep_folder(&mut settings);
         }
         if let Some(folder) = &self.config {
@@ -1611,9 +1620,9 @@ impl App {
             if guide.is_none() {
                 // One that only had a folder leaves the files of the others.
                 if self.had_files.get() {
-                    (all.open, all.front) = (own.open.clone(), own.front);
+                    (all.open, all.front, all.spots) = (own.open.clone(), own.front, own.spots.clone());
                 } else if let Some(saved) = &saved {
-                    (all.open, all.front) = (saved.open.clone(), saved.front);
+                    (all.open, all.front, all.spots) = (saved.open.clone(), saved.front, saved.spots.clone());
                 }
                 if self.has_folder() {
                     (all.explorer, all.folder, all.folders) = (own.explorer, own.folder.clone(), own.folders.clone());

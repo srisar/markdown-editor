@@ -161,7 +161,7 @@ const CHECKS: [(&str, Get<bool>); 22] = [
     ("Show the row with tools below the menus", |settings| &mut settings.toolbar),
     ("Show the minimap", |settings| &mut settings.minimap),
     ("Show a scroll bar beside the minimap", |settings| &mut settings.minimap_bar),
-    ("Open the files from last time", |settings| &mut settings.reopen),
+    ("Open the files from last time, where I was in them", |settings| &mut settings.reopen),
     ("Show hidden files, .git and node_modules", |settings| &mut settings.explorer_hidden),
     ("Open the last folder", |settings| &mut settings.explorer_reopen),
     ("Scroll past the last line", |settings| &mut settings.scroll_past_end),

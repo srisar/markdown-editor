@@ -134,6 +134,23 @@ impl Font {
     }
 }
 
+/// Where somebody was in a file: the line and the place in it of the caret, and the first line on the screen. All count
+/// from 0, and the place in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spot {
+    pub line: usize,
+    pub column: usize,
+    pub top: usize,
+}
+
+impl Spot {
+    fn read(text: &str) -> Spot {
+        let mut numbers = text.split(':').map(|part| part.trim().parse().unwrap_or(0));
+        let mut next = || numbers.next().unwrap_or(0);
+        Spot { line: next(), column: next(), top: next() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub view: View,
@@ -209,6 +226,8 @@ pub struct Settings {
     /// These files, in their order, and which of them was in front.
     pub open: Vec<String>,
     pub front: usize,
+    /// Where they were, in the same order.
+    pub spots: Vec<Spot>,
     /// Whether the panel with the last folder was shown.
     pub explorer: bool,
     pub explorer_width: i32,
@@ -282,9 +301,10 @@ impl Default for Settings {
             recent_folders: Vec::new(),
             files_in_new_window: false,
             folders_in_new_window: true,
-            reopen: false,
+            reopen: true,
             open: Vec::new(),
             front: 0,
+            spots: Vec::new(),
             explorer: true,
             explorer_width: 240,
             panel_height: 220,
@@ -401,6 +421,7 @@ impl Settings {
                 ("folders_in_new_window", _) => read_bool(value, &mut s.folders_in_new_window),
                 ("reopen", _) => read_bool(value, &mut s.reopen),
                 ("open", _) => s.open.push(value.to_string()),
+                ("open_at", _) => s.spots.push(Spot::read(value)),
                 ("front", _) => s.front = value.parse().unwrap_or(0),
                 ("explorer", _) => read_bool(value, &mut s.explorer),
                 ("explorer_width", _) => read_number(value, 140, 2000, &mut s.explorer_width),
@@ -422,6 +443,10 @@ impl Settings {
         }
         if !s.reopen {
             (s.open, s.front) = (Vec::new(), 0);
+        }
+        // An older version only knows the files.
+        if s.spots.len() != s.open.len() {
+            s.spots = vec![Spot::default(); s.open.len()];
         }
         if !s.explorer_reopen {
             (s.folder, s.folders) = (String::new(), Vec::new());
@@ -474,6 +499,7 @@ impl Settings {
             ("code_wrap", self.code_wrap),
             ("scroll_past_end", self.scroll_past_end),
             ("same_word", self.same_word),
+            ("reopen", self.reopen),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
             ("minimap", self.minimap),
@@ -527,7 +553,10 @@ impl Settings {
             for path in &self.open {
                 out += &format!("open={path}\n");
             }
-            out += &format!("reopen=1\nfront={}\n", self.front);
+            for Spot { line, column, top } in &self.spots {
+                out += &format!("open_at={line}:{column}:{top}\n");
+            }
+            out += &format!("front={}\n", self.front);
         }
         if self.explorer_reopen && !self.folder.is_empty() {
             out += &format!("folder={}\n", self.folder);

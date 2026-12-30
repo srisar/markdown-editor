@@ -2,6 +2,7 @@
 use std::ffi::CString;
 
 use mdcore::explorer::moved;
+use mdcore::settings::Spot;
 use mdcore::tabs;
 
 use super::*;
@@ -18,7 +19,7 @@ enum State {
     InUse,
     Away(Box<Away>),
     /// A file from last time that wasn't looked at yet, and so wasn't read.
-    Unread(PathBuf),
+    Unread(PathBuf, Spot),
 }
 
 /// A document while another one is in use.
@@ -38,6 +39,7 @@ struct Away {
     view: View,
     selected: CString,
     top: (usize, isize),
+    spot: Spot,
     across: isize,
     folded: Vec<usize>,
     preview: Preview,
@@ -174,7 +176,7 @@ impl App {
         match &self.tabs.borrow()[tab].state {
             State::InUse => self.path.borrow().clone(),
             State::Away(away) => away.path.clone(),
-            State::Unread(path) => Some(path.clone()),
+            State::Unread(path, _) => Some(path.clone()),
         }
     }
 
@@ -203,9 +205,9 @@ impl App {
         let unread = match &self.tabs.borrow()[tab].state {
             State::InUse => return true,
             State::Away(_) => None,
-            State::Unread(path) => Some(path.clone()),
+            State::Unread(path, spot) => Some((path.clone(), *spot)),
         };
-        let Some(path) = unread else {
+        let Some((path, spot)) = unread else {
             self.put_away();
             self.tab.set(tab);
             self.take_out();
@@ -226,6 +228,7 @@ impl App {
         self.tabs.borrow_mut()[tab].state = State::InUse;
         self.show_new();
         self.show_text(&content, encoding, Some(&path));
+        self.show_spot(spot);
         self.tabs_changed();
         if self.find.focused().is_none() {
             self.focus_document();
@@ -236,6 +239,7 @@ impl App {
     /// Keeps the state of the document in its tab.
     fn put_away(&self) {
         self.tab_bar.end_drag();
+        self.wanted_top.set(None);
         let in_preview = self.in_preview();
         self.leave_preview();
         self.leave_searched_text();
@@ -254,6 +258,7 @@ impl App {
             view: self.settings.borrow().view,
             selected: self.sci.selected(),
             top: self.top_line(),
+            spot: self.spot(),
             across: self.sci.send(SCI_GETXOFFSET, 0, 0),
             folded: self.sci.folded(),
             preview: self.viewer.put_away(),
@@ -352,7 +357,7 @@ impl App {
                     away.name_before = away.name_before.take().or(before);
                     continue;
                 }
-                State::Unread(path) => {
+                State::Unread(path, _) => {
                     *path = now;
                     continue;
                 }
@@ -494,7 +499,7 @@ impl App {
         match &self.tabs.borrow()[tab].state {
             State::InUse => self.modified(),
             State::Away(away) => away.is_modified,
-            State::Unread(_) => false,
+            State::Unread(..) => false,
         }
     }
 
@@ -526,7 +531,7 @@ impl App {
         let stamp = match &self.tabs.borrow()[tab].state {
             State::InUse => self.stamp.get(),
             State::Away(away) => away.stamp,
-            State::Unread(_) => None,
+            State::Unread(..) => None,
         };
         stamp == Some(files::LOST)
     }
@@ -581,6 +586,46 @@ impl App {
 
     // ---- The files from last time
 
+    /// Where the caret is, and what is at the top.
+    fn spot(&self) -> Spot {
+        let caret = self.sci_caret().1;
+        let line = self.sci.line_at(caret);
+        let is_hidden = self.view() == View::Preview;
+        let top = if is_hidden { self.sci.line_at(self.viewer.first_shown()) } else { self.top_line().0 };
+        Spot { line, column: caret - self.sci.line_range(line).start, top }
+    }
+
+    /// Goes back to where somebody was. The file can have fewer lines by now.
+    fn show_spot(&self, spot: Spot) {
+        let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
+        let line = self.sci.line_range(spot.line.min(last));
+        let mut at = line.end.min(line.start + spot.column);
+        if at > line.start {
+            // Not within a letter.
+            let before = self.sci.send(SCI_POSITIONBEFORE, at, 0) as usize;
+            at = self.sci.send(SCI_POSITIONAFTER, before, 0) as usize;
+        }
+        self.sci.select(at..at);
+        let top = spot.top.min(last);
+        self.sci.send(SCI_SCROLLVERTICAL, top, 0);
+        if self.view() == View::Preview && top > 0 {
+            self.wanted_top.set(Some(self.sci.line_range(top).start));
+        }
+    }
+
+    /// Where the documents are that `open_files` gives.
+    pub(super) fn open_spots(&self) -> Vec<Spot> {
+        let tabs = self.tabs.borrow();
+        let spot = |(tab, path): (&Tab, Option<PathBuf>)| {
+            path.map(|_| match &tab.state {
+                State::InUse => self.spot(),
+                State::Away(away) => away.spot,
+                State::Unread(_, spot) => *spot,
+            })
+        };
+        tabs.iter().zip(self.paths()).filter_map(spot).collect()
+    }
+
     /// The files that are open, and which of them is in front.
     pub(super) fn open_files(&self) -> (Vec<String>, usize) {
         let paths = self.paths();
@@ -592,13 +637,16 @@ impl App {
     /// Makes tabs for the files from last time, after the one that is there. Reads only the file that was in front, or
     /// none if other files are to be shown.
     pub(super) fn reopen(&self, shows_front: bool) {
-        let (files, front) = {
+        let (files, front, spots) = {
             let settings = self.settings.borrow();
-            (settings.open.clone(), settings.front)
+            (settings.open.clone(), settings.front, settings.spots.clone())
         };
         self.had_files.set(self.had_files.get() || !files.is_empty());
-        let unread = |file: String| Tab { text: self.sci.new_text(), state: State::Unread(file.into()) };
-        self.tabs.borrow_mut().extend(files.into_iter().map(unread));
+        let unread = |(file, spot): (String, Spot)| {
+            let state = State::Unread(file.into(), spot);
+            Tab { text: self.sci.new_text(), state }
+        };
+        self.tabs.borrow_mut().extend(files.into_iter().zip(spots).map(unread));
         self.tabs_changed();
         while shows_front && self.tab.get() == 0 && self.tabs.borrow().len() > 1 {
             let count = self.tabs.borrow().len();

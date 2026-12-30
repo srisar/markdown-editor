@@ -53,6 +53,7 @@ fn settings_round_trip() {
         reopen: true,
         open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
         front: 1,
+        spots: vec![Spot { line: 4, column: 12, top: 2 }, Spot::default()],
         explorer: false,
         explorer_width: 300,
         panel_height: 180,
@@ -231,15 +232,26 @@ fn only_known_scripts_have_a_font() {
 
 #[test]
 fn without_reopening_no_open_files_are_kept() {
-    let s = Settings { open: vec!["D:/secret.md".into()], front: 1, ..Settings::default() };
+    let s = Settings { reopen: false, open: vec!["D:/secret.md".into()], front: 1, ..Settings::default() };
     assert!(!s.serialize().contains("secret"));
     assert_eq!(Settings::parse("open=a.md\nreopen=0\n").open, Vec::<String>::new());
 }
 
 #[test]
+fn files_open_again_where_they_were() {
+    // Nobody has to switch it on.
+    let s = Settings::parse("open=a.md\nopen=b.md\nopen_at=7:3:5\nopen_at=x\n");
+    assert_eq!((s.reopen, s.open.len()), (true, 2));
+    assert_eq!(s.spots, [Spot { line: 7, column: 3, top: 5 }, Spot::default()]);
+    // An older version wrote only the files, or left the places of others.
+    assert_eq!(Settings::parse("open=a.md\nopen=b.md\nopen_at=7:3:5\n").spots, [Spot::default(); 2]);
+}
+
+#[test]
 fn what_another_window_saved_stays() {
     let before = Settings { theme: Theme::Light, split: 0.5, recent: vec!["a".into()], ..Settings::default() };
-    let theirs = Settings { theme: Theme::Dark, reopen: true, open: vec!["b".into()], ..before.clone() };
+    let (open, spots) = (vec!["b".into()], vec![Spot::default()]);
+    let theirs = Settings { theme: Theme::Dark, reopen: true, open, spots, ..before.clone() };
     let own = Settings { split: 0.3, recent: vec!["c".into(), "a".into()], ..before.clone() };
     let all = own.merged(&before, &theirs);
     assert_eq!((all.theme, all.split, all.reopen), (Theme::Dark, 0.3, true));
