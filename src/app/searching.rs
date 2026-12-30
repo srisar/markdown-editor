@@ -12,6 +12,7 @@ use crate::canvas::{Canvas, Round, mix};
 use crate::folder::Walk;
 use crate::gloss::{EDGE, ROUND};
 use crate::hunt::{self, Catch, Job, LIMIT};
+use crate::menu::text_size;
 use crate::picker::{keep_steady, name_window, paint_cue};
 
 /// Sizes at 96 dots per inch: a row, the room for the arrow and for the icon of a file, and the letters of a line.
@@ -1073,7 +1074,7 @@ impl App {
             let area = RECT { left: guide + look.scale(5), right: width - look.scale(EDGE), ..whole };
             canvas.shape(area, Round::all(look.scale(ROUND)), &[behind], 256);
         }
-        let (extent, letters) = (|text: &str| width_of(dc, font, text), &line.shown);
+        let (extent, letters) = (|text: &str| text_size(dc, font, text).cx, &line.shown);
         let left = guide + look.scale(INDENT);
         let number = RECT { left, right: left + extent(&"9".repeat(digits.max(3))), ..whole };
         let right = width - look.scale(EDGE + 6);
@@ -1095,17 +1096,6 @@ impl App {
             write(dc, letters, font, text, theme.text, single);
         }
     }
-}
-
-fn width_of(dc: HDC, font: HFONT, text: &str) -> i32 {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let mut size = SIZE::default();
-    unsafe {
-        let before = SelectObject(dc, font.into());
-        let _ = GetTextExtentPoint32W(dc, &units, &mut size);
-        SelectObject(dc, before);
-    }
-    size.cx
 }
 
 /// What the editor is asked to look for with these options.

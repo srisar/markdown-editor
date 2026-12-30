@@ -15,7 +15,7 @@ use crate::default_app;
 use crate::dialog::{Content, Dialog, FIELD, Role};
 use crate::gloss;
 use crate::icons;
-use crate::menu::Look;
+use crate::menu::{Look, text_size};
 use crate::picker::name_window;
 use crate::settings_window::{ACCENTS, STYLES, THEMES};
 use crate::theme::{self, Theme};
@@ -453,14 +453,7 @@ impl Scene<'_> {
     }
 
     fn width(&self, text: &str, font: HFONT) -> i32 {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let mut size = SIZE::default();
-        unsafe {
-            let before = SelectObject(self.dc, font.into());
-            let _ = GetTextExtentPoint32W(self.dc, &units, &mut size);
-            SelectObject(self.dc, before);
-        }
-        size.cx
+        text_size(self.dc, font, text).cx
     }
 
     /// Writes words after each other, up to `right`.

@@ -92,6 +92,22 @@ pub struct Menu {
     pub is_textless: bool,
 }
 
+/// The room that `DrawTextW` needs for a text in one line. Only that function itself knows: `GetTextExtentPoint32W` says
+/// a bit less for names such as `a.js`, which then have dots at their end.
+pub fn text_size(dc: HDC, font: HFONT, text: &str) -> SIZE {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    if units.is_empty() {
+        return SIZE::default(); // `DrawTextW` crashes on empty text.
+    }
+    let mut area = RECT::default();
+    unsafe {
+        let before = SelectObject(dc, font.into());
+        DrawTextW(dc, &mut units, &mut area, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, before);
+    }
+    SIZE { cx: area.right, cy: area.bottom }
+}
+
 #[derive(Clone)]
 pub struct Look {
     pub shown: Cell<&'static Theme>,
@@ -177,16 +193,12 @@ impl Look {
     }
 
     pub fn text_width(&self, text: &str) -> i32 {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let mut size = SIZE::default();
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let before = SelectObject(dc, self.text.into());
-            let _ = GetTextExtentPoint32W(dc, &units, &mut size);
-            SelectObject(dc, before);
+            let width = text_size(dc, self.text, text).cx;
             let _ = DeleteDC(dc);
+            width
         }
-        size.cx
     }
 
     /// Fills a rounded box with a one pixel border.
@@ -431,14 +443,7 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
     let mut height = look.scale(ITEM_HEIGHT);
     unsafe {
         let dc = CreateCompatibleDC(None);
-        let measure = |text: &str, font: HFONT| {
-            let before = SelectObject(dc, font.into());
-            let units: Vec<u16> = text.encode_utf16().collect();
-            let mut size = SIZE::default();
-            let _ = GetTextExtentPoint32W(dc, &units, &mut size);
-            SelectObject(dc, before);
-            size
-        };
+        let measure = |text: &str, font: HFONT| text_size(dc, font, text);
         let label = look.with_label_font(item, |font| measure(&item.label, font));
         width += label.cx + measure(&item.shortcut, look.text).cx;
         height = height.max(label.cy + look.scale(6));
@@ -604,6 +609,57 @@ unsafe fn drop_old_shadow() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is as wide as `text_width` says must not get dots at its end.
+    #[test]
+    fn a_text_fits_into_its_own_width() {
+        let words = ["eslint.config", "profile", "Waffle", "AVATAR", "To", "fjord", "a", "index.test", "Type_Of", "x-y"];
+        let ends = ["js", "ts", "tsx", "json", "py", "rs", "md", "jpg", "f", "T"];
+        let mut cut = Vec::new();
+        for dpi in [96, 120, 144, 168, 192] {
+            let text = unsafe {
+                CreateFontW(
+                    -12 * dpi / 96, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, Default::default(), Default::default(),
+                    CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
+                )
+            };
+            let (none, theme) = (HFONT::default(), &crate::theme::DARK);
+            let (shown, colour) = (Cell::new(theme), Cell::new(Accent::Blue));
+            let (glossy, coloured) = (Cell::new(false), Cell::new(false));
+            let look = Look { shown, colour, text, icons: none, small_icons: none, dpi, glossy, coloured };
+            for name in words.iter().flat_map(|word| ends.map(|end| format!("{word}.{end}"))) {
+                let mut units: Vec<u16> = name.encode_utf16().collect();
+                let long = units.len();
+                // Room for the dots that would be written.
+                units.extend([0; 5]);
+                unsafe {
+                    let dc = CreateCompatibleDC(None);
+                    let before = SelectObject(dc, text.into());
+                    let mut area = RECT { left: 0, top: 0, right: look.text_width(&name), bottom: 100 };
+                    let format = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_MODIFYSTRING;
+                    let units_ = std::slice::from_raw_parts_mut(units.as_mut_ptr(), long);
+                    DrawTextW(dc, units_, &mut area, format);
+                    SelectObject(dc, before);
+                    let _ = DeleteDC(dc);
+                }
+                if String::from_utf16_lossy(&units[..long]) != name {
+                    cut.push((dpi, name));
+                }
+            }
+            unsafe {
+                let _ = DeleteObject(text.into());
+            }
+        }
+        assert!(cut.is_empty(), "{} are cut off: {cut:?}", cut.len());
+
+        let dc = unsafe { CreateCompatibleDC(None) };
+        let width = |text: &str| text_size(dc, HFONT::default(), text).cx;
+        assert!(width("a  ") > width("a") && width("&a") > width("a"));
+        assert_eq!(width(""), 0);
+        unsafe {
+            let _ = DeleteDC(dc);
+        }
+    }
 
     #[test]
     fn the_ends_of_a_menu_have_room_at_the_edge() {
