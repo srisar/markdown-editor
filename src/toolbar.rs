@@ -141,6 +141,10 @@ pub struct State {
     pub style: ToolbarStyle,
     /// Whether icons have colours.
     pub coloured: bool,
+    /// Whether the window stays in front of those of other programs.
+    pub on_top: bool,
+    /// Whether the small window for a line is open.
+    pub asks_line: bool,
     /// The bar for Find and Replace: its options, and whether anything was found.
     pub find: Shown,
     pub case: bool,
@@ -225,10 +229,15 @@ fn menus() -> Group {
     ("", menus)
 }
 
-/// The left side of the first row.
-fn window_buttons(state: &State) -> Vec<Group> {
+/// The left side of the first row. In a narrow window, the clipboard is what goes behind the button for more first.
+fn window_buttons(state: &State, is_narrow: bool) -> Vec<Group> {
     use Face::*;
-    vec![
+    let clipboard = ("Clipboard", vec![
+        button(cmd::CUT, Icon(icons::CUT), "Cut", "Ctrl+X", state.typing),
+        button(cmd::COPY, Icon(icons::COPY), "Copy", "Ctrl+C", true),
+        button(cmd::PASTE, Icon(icons::PASTE), "Paste", "Ctrl+V", state.typing),
+    ]);
+    let mut groups = vec![
         menus(),
         ("File", vec![
             button(cmd::NEW, Icon(icons::NEW), "New", "Ctrl+N", true),
@@ -249,7 +258,10 @@ fn window_buttons(state: &State) -> Vec<Group> {
                 ..button(cmd::REPLACE, Icon(icons::REPLACE), "Replace…", "Ctrl+H", true)
             },
         ]),
-    ]
+    ];
+    let place = if is_narrow { groups.len() } else { groups.len() - 1 };
+    groups.insert(place, clipboard);
+    groups
 }
 
 /// The right side of the first row.
@@ -272,7 +284,11 @@ fn right_buttons(state: &State) -> Vec<Button> {
         active: state.explorer == Some(true),
         ..button(cmd::EXPLORER, Face::Icon(icons::EXPLORER), "Explorer", "Ctrl+Shift+B", state.explorer.is_some())
     };
-    groups.push(("Tools", vec![files, button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
+    let on_top = Button {
+        active: state.on_top,
+        ..button(cmd::ON_TOP, Face::Icon(icons::PIN), "Always on top", "", true)
+    };
+    groups.push(("Tools", vec![files, on_top, button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
     join(groups)
 }
 
@@ -286,6 +302,12 @@ fn second_row(state: &State) -> Vec<Button> {
     }
 }
 
+fn go_to_group(state: &State) -> Group {
+    let name = if state.kind == Kind::Plain { "Go to line…" } else { "Go to…" };
+    let button = button(cmd::GO_TO, Face::Icon(icons::GO_TO), name, "Ctrl+G", true);
+    ("Go to", vec![Button { active: state.asks_line, ..button }])
+}
+
 /// What code and plain text have at the end of the row.
 fn editor_groups(state: &State) -> [Group; 2] {
     let switch = |command, icon, name, keys, active| Button {
@@ -293,7 +315,7 @@ fn editor_groups(state: &State) -> [Group; 2] {
         ..button(command, Face::Icon(icon), name, keys, true)
     };
     [
-        ("Go to", vec![button(cmd::GO_TO, Face::Icon(icons::GO_TO), "Go to line…", "Ctrl+G", true)]),
+        go_to_group(state),
         ("Show", vec![
             switch(cmd::WRAP, icons::WRAP, "Wrap long lines", "Alt+Z", state.wrap),
             switch(cmd::LINE_NUMBERS, icons::LINE_NUMBERS, "Line numbers", "", state.numbers),
@@ -321,8 +343,10 @@ fn code_buttons(state: &State, language: &'static Language) -> Vec<Button> {
     let mut groups = vec![
         ("Lines", lines),
         ("Blocks", vec![
-            button(cmd::FOLD_ALL, Icon(icons::FOLD_ALL), "Fold all", "", folds),
-            button(cmd::UNFOLD_ALL, Icon(icons::UNFOLD_ALL), "Unfold all", "", folds),
+            button(cmd::FOLD, Icon(icons::FOLD), "Collapse block", "Ctrl+Shift+[", folds),
+            button(cmd::UNFOLD, Icon(icons::UNFOLD), "Expand block", "Ctrl+Shift+]", folds),
+            button(cmd::FOLD_ALL, Icon(icons::FOLD_ALL), "Collapse all blocks", "", folds),
+            button(cmd::UNFOLD_ALL, Icon(icons::UNFOLD_ALL), "Expand all blocks", "", folds),
             button(cmd::PARTNER, Icon(icons::PARTNER), "Go to matching bracket", "Ctrl+M", true),
         ]),
     ];
@@ -385,6 +409,7 @@ fn text_buttons(state: &State) -> Vec<Button> {
             button(cmd::FOOTNOTE, Icon(icons::FOOTNOTE), "Footnote", "", paragraphs),
             button(cmd::RULE, Icon(icons::RULE), "Horizontal line", "", any && !state.in_table),
         ]),
+        go_to_group(state),
     ])
 }
 
@@ -601,11 +626,26 @@ impl Toolbar {
             button.area = area(0, start + before(button), measure(button));
             start = button.area.right;
         }
-        let rows = [join(window_buttons(&state)), second_row(&state)];
+        let place = |row: usize, buttons: &[Button]| {
+            let widths: Vec<(i32, bool)> = buttons.iter().map(|button| (measure(button), button.starts)).collect();
+            (fit(&widths, margin, ends[row], gap, between, look.scale(sizes.icon)), widths)
+        };
+        let mut first = join(window_buttons(&state, false));
+        if place(0, &first).0.more.is_some() {
+            first = join(window_buttons(&state, true));
+        }
+        let rows = [first, second_row(&state)];
         let hidden =
             [(0, cmd::MORE_MENU), (1, cmd::MORE_INSERT_MENU)].into_iter().zip(rows).map(|((row, more), mut all)| {
-                let widths: Vec<(i32, bool)> = all.iter().map(|button| (measure(button), button.starts)).collect();
-                let fit = fit(&widths, margin, ends[row], gap, between, look.scale(sizes.icon));
+                let (mut fit, widths) = place(row, &all);
+                // The clipboard goes there as a whole.
+                let clipboard = all.iter().position(|button| button.command == cmd::CUT).filter(|_| fit.more.is_some());
+                if let Some(start) = clipboard
+                    && let Some(left) = fit.places.get(start).copied()
+                {
+                    fit.more = Some(left);
+                    fit.places.truncate(start);
+                }
                 let rest = all.split_off(fit.places.len());
                 for ((mut button, left), (width, _)) in all.into_iter().zip(fit.places).zip(widths) {
                     button.area = area(row, left, width);
@@ -849,6 +889,8 @@ mod tests {
             explorer: Some(false),
             style: ToolbarStyle::Glossy,
             coloured: true,
+            on_top: false,
+            asks_line: false,
             find: Shown::Replace,
             case: false,
             word: false,
@@ -888,12 +930,15 @@ mod tests {
 
     #[test]
     fn what_does_nothing_is_grey() {
-        assert_eq!(enabled(state()).len(), 16);
-        assert_eq!(enabled(State { typing: false, ..state() }), []);
-        assert_eq!(enabled(State { in_code: true, ..state() }), [cmd::CODE_BLOCK, cmd::TABLE_SIZE, cmd::RULE]);
+        assert_eq!(enabled(state()).len(), 17);
+        assert_eq!(enabled(State { typing: false, ..state() }), [cmd::GO_TO]);
+        assert_eq!(
+            enabled(State { in_code: true, ..state() }),
+            [cmd::CODE_BLOCK, cmd::TABLE_SIZE, cmd::RULE, cmd::GO_TO],
+        );
         assert_eq!(
             enabled(State { in_table: true, ..state() }),
-            [cmd::BOLD, cmd::ITALIC, cmd::STRIKE, cmd::CODE, cmd::LINK, cmd::IMAGE, cmd::TABLE_SIZE],
+            [cmd::BOLD, cmd::ITALIC, cmd::STRIKE, cmd::CODE, cmd::LINK, cmd::IMAGE, cmd::TABLE_SIZE, cmd::GO_TO],
         );
     }
 
@@ -931,7 +976,7 @@ mod tests {
             names.dedup();
             names
         };
-        assert_eq!(groups(state()), ["Style", "Text", "Lists", "Blocks", "Insert"]);
+        assert_eq!(groups(state()), ["Style", "Text", "Lists", "Blocks", "Insert", "Go to"]);
         assert_eq!(groups(code("Rust")), ["Lines", "Blocks", "Go to", "Show"]);
         assert_eq!(groups(plain()), ["Lines", "Text", "Go to", "Show"]);
         assert!(second_row(&State { second: false, ..plain() }).is_empty());
@@ -945,8 +990,16 @@ mod tests {
         assert_eq!(grey(code("Rust")), []);
         assert_eq!(grey(State { comments: false, ..code("Rust") }), [cmd::COMMENT]);
         let flat = mdcore::languages::LANGUAGES.iter().find(|language| !language.folds()).unwrap();
-        assert_eq!(grey(code(flat.name)), [cmd::FOLD_ALL, cmd::UNFOLD_ALL]);
+        assert_eq!(grey(code(flat.name)), [cmd::FOLD, cmd::UNFOLD, cmd::FOLD_ALL, cmd::UNFOLD_ALL]);
         assert_eq!(grey(plain()), []);
+    }
+
+    #[test]
+    fn blocks_of_code_collapse_alone_or_all_together() {
+        let mut row = second_row(&code("Rust"));
+        row.retain(|button| button.group == "Blocks");
+        let blocks: Vec<u16> = row.iter().map(|button| button.command).collect();
+        assert_eq!(blocks, [cmd::FOLD, cmd::UNFOLD, cmd::FOLD_ALL, cmd::UNFOLD_ALL, cmd::PARTNER]);
     }
 
     #[test]
@@ -958,6 +1011,56 @@ mod tests {
             assert_eq!(lit(state), []);
             assert_eq!(lit(State { wrap: true, spaces: true, ..state }), [cmd::WRAP, cmd::SPACES]);
             assert_eq!(lit(State { numbers: true, map: true, ..state }), [cmd::LINE_NUMBERS, cmd::MINIMAP]);
+        }
+    }
+
+    #[test]
+    fn the_clipboard_is_behind_undo_and_leaves_first() {
+        let commands = |state, is_narrow| -> Vec<u16> {
+            let row = join(window_buttons(&state, is_narrow));
+            row.iter().skip(8).filter(|button| button.enabled).map(|button| button.command).collect()
+        };
+        let state = State { undo: true, redo: true, ..state() };
+        let (undo, search) = ([cmd::UNDO, cmd::REDO], [cmd::FIND, cmd::REPLACE]);
+        let clipboard = [cmd::CUT, cmd::COPY, cmd::PASTE];
+        assert_eq!(commands(state, false), [&undo[..], &clipboard, &search].concat());
+        assert_eq!(commands(state, true), [&undo[..], &search, &clipboard].concat());
+        // What can only be read can be copied.
+        assert_eq!(commands(State { typing: false, ..state }, false), [&undo[..], &[cmd::COPY], &search].concat());
+
+        let look = look(&crate::theme::DARK);
+        let toolbar = Toolbar::new(HWND::default(), state);
+        let shown = |width| {
+            toolbar.arrange(width, &look);
+            let shown: Vec<u16> = toolbar.shown.borrow().iter().map(|button| button.command).collect();
+            // All of the clipboard or nothing.
+            assert_eq!(shown.contains(&cmd::CUT), shown.contains(&cmd::PASTE));
+            [cmd::PASTE, cmd::REPLACE].map(|command| shown.contains(&command))
+        };
+        let widths = (400..1600).rev().step_by(10);
+        let steps: Vec<[bool; 2]> = widths.map(shown).collect();
+        assert_eq!((steps[0], steps[steps.len() - 1]), ([true; 2], [false; 2]));
+        assert!(steps.contains(&[false, true]) && !steps.contains(&[true, false]));
+    }
+
+    #[test]
+    fn go_to_is_lit_while_it_asks_where() {
+        for asks_line in [false, true] {
+            let toolbar = Toolbar::new(HWND::default(), State { kind: Kind::Plain, asks_line, ..state() });
+            toolbar.arrange(1200, &look(&crate::theme::DARK));
+            assert_eq!(toolbar.is_active(cmd::GO_TO), asks_line);
+        }
+    }
+
+    #[test]
+    fn the_pin_is_near_the_corner_and_lit_when_the_window_stays_on_top() {
+        for state in [state(), code("Rust"), plain()] {
+            for on_top in [false, true] {
+                let row = right_buttons(&State { on_top, ..state });
+                let last: Vec<u16> = row.iter().rev().take(3).map(|button| button.command).collect();
+                assert_eq!(last, [cmd::TOOLBAR, cmd::ON_TOP, cmd::EXPLORER]);
+                assert_eq!(row[row.len() - 2].active, on_top);
+            }
         }
     }
 
@@ -987,7 +1090,7 @@ mod tests {
     #[test]
     fn every_command_has_one_button() {
         for state in [state(), code("Rust"), plain()] {
-            let window = join(window_buttons(&state));
+            let window = join(window_buttons(&state, false));
             let all = [window, right_buttons(&state), second_row(&state), find_buttons(&state)];
             let mut commands: Vec<u16> = all.iter().flatten().map(|button| button.command).collect();
             let count = commands.len();

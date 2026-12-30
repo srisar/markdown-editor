@@ -26,12 +26,33 @@ pub fn decode(path: &Path) -> Result<Pixels> {
         let decoder = factory.CreateDecoderFromFilename(
             &HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
         )?;
+        pixels(&factory, &decoder, |width, height| (MAX_SIDE as f32 / width.max(height).max(1) as f32).min(1.0))
+    }
+}
+
+/// Reads a picture of the program itself, and makes it this wide. COM must be initialised here too.
+pub fn decode_bytes(bytes: &[u8], wide: u32) -> Result<Pixels> {
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        pixels(&factory, &decoder, |width, _| wide as f32 / width.max(1) as f32)
+    }
+}
+
+/// The first picture that a file has, in the size that `scale` gives.
+fn pixels(
+    factory: &IWICImagingFactory, decoder: &IWICBitmapDecoder, scale: impl Fn(u32, u32) -> f32,
+) -> Result<Pixels> {
+    unsafe {
         let frame = decoder.GetFrame(0)?;
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&mut width, &mut height)?;
-        let scale = (MAX_SIDE as f32 / width.max(height).max(1) as f32).min(1.0);
-        let width = ((width as f32 * scale) as u32).max(1);
-        let height = ((height as f32 * scale) as u32).max(1);
+        let scale = scale(width, height);
+        let width = ((width as f32 * scale).round() as u32).max(1);
+        let height = ((height as f32 * scale).round() as u32).max(1);
         let scaler = factory.CreateBitmapScaler()?;
         scaler.Initialize(&frame, width, height, WICBitmapInterpolationModeFant)?;
         let converter = factory.CreateFormatConverter()?;

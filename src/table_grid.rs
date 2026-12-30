@@ -92,7 +92,7 @@ fn square(at: i32, start: i32, count: i32, scale: impl Fn(i32) -> i32) -> i32 {
 }
 
 /// Under the field, or above it where there is no room below.
-fn place(field: RECT, width: i32, height: i32, gap: i32) -> (i32, i32) {
+pub fn place(field: RECT, width: i32, height: i32, gap: i32) -> (i32, i32) {
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         let _ = GetMonitorInfoW(MonitorFromRect(&field, MONITOR_DEFAULTTONEAREST), &mut monitor);
@@ -100,6 +100,8 @@ fn place(field: RECT, width: i32, height: i32, gap: i32) -> (i32, i32) {
     let screen = monitor.rcWork;
     let (below, above) = (field.bottom + gap, field.top - gap - height);
     let top = if below + height > screen.bottom && above >= screen.top { above } else { below };
+    // Where neither has enough room, it covers the field.
+    let top = top.min(screen.bottom - height).max(screen.top);
     (field.left.min(screen.right - width).max(screen.left), top)
 }
 

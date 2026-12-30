@@ -77,6 +77,8 @@ pub const SETTINGS: u16 = 105;
 pub const HELP: u16 = 106;
 pub const UPDATES: u16 = 107;
 pub const ABOUT: u16 = 108;
+/// Shows what a new user sees once.
+pub const TOUR: u16 = 139;
 pub const UNDO: u16 = 110;
 pub const REDO: u16 = 111;
 pub const CUT: u16 = 112;
@@ -136,6 +138,8 @@ pub const FOOTNOTE: u16 = 175;
 pub const TABLE_SIZE: u16 = 176;
 /// Shows or hides the second row of the toolbar.
 pub const TOOLBAR: u16 = 177;
+/// Whether the window stays in front of those of other programs.
+pub const ON_TOP: u16 = 49;
 /// Buttons of the bar for Find and Replace.
 pub const FIND_CASE: u16 = 178;
 pub const FIND_WORD: u16 = 179;
@@ -184,6 +188,11 @@ pub fn needs_text(command: u16) -> bool {
         || formats(command)
         || matches!(command, SAVE | SAVE_AS | PRINT | TAB_CLOSE | GO_TO..=DATE | PLAIN..=UNFOLD_ALL)
         || matches!(command, UNDO..=EOL_LF | REPLACE_ONE..=FIND_CLOSE | FIND_CASE | FIND_WORD | ROW_ABOVE..=CODE_COPY)
+}
+
+/// Whether a command can be for a text box, such as the one for the name of a file.
+pub fn is_for_boxes(command: u16) -> bool {
+    matches!(command, CUT | COPY | PASTE | DELETE | SELECT_ALL)
 }
 
 /// All shortcuts, or only those that leave the text as it is.

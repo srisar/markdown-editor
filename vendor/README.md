@@ -1,6 +1,6 @@
 # Vendored code
 
-`scintilla/` is Scintilla 5.7.0, with two changes, from https://www.scintilla.org/scintilla570.zip
+`scintilla/` is Scintilla 5.7.0, with three changes, from https://www.scintilla.org/scintilla570.zip
 (SHA-256 `3c295e5d84694b35e5cb7094b78fad617fcc0287390935e381ec2b66d09bb32e`).
 Only `src`, `include`, `win32`, the licence and the version file are kept.
 
@@ -10,6 +10,10 @@ The first change: in `win32/ScintillaWin.cxx`, `D2D1_RENDER_TARGET_TYPE_DEFAULT`
 
 The second: `Scintilla_SetLayoutHook` in `win32/SurfaceD2D.cxx`, which `LayoutCreate` calls for every piece
 of text that is measured or drawn. `src/script_fonts.rs` uses it for the fonts of other languages.
+
+The third: `Scintilla_SetFoldEndHook` and `EndOfFold` in `src/EditView.cxx`. A folded block has a small mark with
+three dots, and after it the brackets that close the block, which `src/code_colours.rs` gives through the hook.
+`dots_at` in `src/app/source.rs` finds clicks on the mark, so it has the same sizes.
 
 Make the same changes after updating Scintilla.
 

@@ -1,15 +1,37 @@
 //! Colours for source code in the editor. Lexilla finds the pieces, inside of Scintilla.
 use std::ffi::{CString, c_char, c_void};
 
+use mdcore::folds;
 use mdcore::languages::{Kind, Language, Look, look};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 
+use crate::icons;
 use crate::sci::*;
 use crate::theme::{Theme, bgr};
 
 unsafe extern "C" {
     /// In `lexers.cxx`. Null if there is no module with that name.
     fn create_lexer(name: *const c_char) -> *mut c_void;
+    /// Added to Scintilla for this program, see `vendor/README.md`.
+    fn Scintilla_SetFoldEndHook(hook: extern "C" fn(*const u8, usize, *const u8, usize, *mut usize) -> usize);
+}
+
+/// Says which part of the last line of a folded block is shown: where it starts, and its length.
+extern "C" fn fold_end(
+    header: *const u8, header_len: usize, last: *const u8, last_len: usize, start: *mut usize,
+) -> usize {
+    // Scintilla cuts long lines, maybe within a character.
+    let text = |start: *const u8, len: usize| {
+        let bytes = unsafe { std::slice::from_raw_parts(start, len) };
+        match std::str::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default(),
+        }
+    };
+    let part = folds::end(text(header, header_len), text(last, last_len));
+    unsafe { *start = part.start };
+    part.len()
 }
 
 /// Scintilla has uses of its own for these styles.
@@ -107,18 +129,16 @@ impl Sci {
         self.send(SCI_SETMARGINMASKN, FOLD_MARGIN, SC_MASK_FOLDERS as i32 as isize);
         self.send(SCI_SETMARGINSENSITIVEN, FOLD_MARGIN, 1);
         self.send(SCI_SETMARGINCURSORN, FOLD_MARGIN, SC_CURSORARROW as isize);
+        // The others are arrows, see `set_code_marks`.
         for marker in SC_MARKNUM_FOLDEREND..=SC_MARKNUM_FOLDEROPEN {
-            let symbol = match marker {
-                SC_MARKNUM_FOLDER | SC_MARKNUM_FOLDEREND => SC_MARK_ARROW,
-                SC_MARKNUM_FOLDEROPEN | SC_MARKNUM_FOLDEROPENMID => SC_MARK_ARROWDOWN,
-                _ => SC_MARK_EMPTY,
-            };
-            self.send(SCI_MARKERDEFINE, marker as usize, symbol as isize);
+            self.send(SCI_MARKERDEFINE, marker as usize, SC_MARK_EMPTY as isize);
         }
         let by_itself = SC_AUTOMATICFOLD_SHOW | SC_AUTOMATICFOLD_CHANGE;
         self.send(SCI_SETAUTOMATICFOLD, by_itself as usize, 0);
         self.send(SCI_FOLDDISPLAYTEXTSETSTYLE, SC_FOLDDISPLAYTEXT_BOXED as usize, 0);
-        self.send_str(SCI_SETDEFAULTFOLDDISPLAYTEXT, 0, " … ");
+        // Any text will do: Scintilla was changed to draw a mark instead.
+        self.send_str(SCI_SETDEFAULTFOLDDISPLAYTEXT, 0, "…");
+        unsafe { Scintilla_SetFoldEndHook(fold_end) };
         for mark in [PARTNERS, ALONE] {
             self.send(SCI_INDICSETSTYLE, mark, INDIC_STRAIGHTBOX as isize);
             self.send(SCI_INDICSETUNDER, mark, 1);
@@ -133,11 +153,20 @@ impl Sci {
     pub fn set_code_marks(&self, theme: &Theme) {
         self.send(SCI_SETFOLDMARGINCOLOUR, 1, bgr(theme.editor));
         self.send(SCI_SETFOLDMARGINHICOLOUR, 1, bgr(theme.editor));
-        for marker in SC_MARKNUM_FOLDEREND..=SC_MARKNUM_FOLDEROPEN {
-            self.send(SCI_MARKERSETFORE, marker as usize, bgr(theme.faint));
-            self.send(SCI_MARKERSETBACK, marker as usize, bgr(theme.faint));
+        // The same arrows as in the explorer.
+        let size = icons::SMALL * unsafe { GetDpiForWindow(self.hwnd) } as i32 / 96;
+        self.send(SCI_RGBAIMAGESETWIDTH, size as usize, 0);
+        self.send(SCI_RGBAIMAGESETHEIGHT, size as usize, 0);
+        for (icon, markers) in [
+            (icons::RIGHT, [SC_MARKNUM_FOLDER, SC_MARKNUM_FOLDEREND]),
+            (icons::DOWN, [SC_MARKNUM_FOLDEROPEN, SC_MARKNUM_FOLDEROPENMID]),
+        ] {
+            let image = icons::image(icon, size, theme.muted);
+            for marker in markers {
+                self.send(SCI_MARKERDEFINERGBAIMAGE, marker as usize, image.as_ptr() as isize);
+            }
         }
-        self.send(SCI_STYLESETFORE, STYLE_FOLDDISPLAYTEXT as usize, bgr(theme.muted));
+        self.send(SCI_STYLESETFORE, STYLE_FOLDDISPLAYTEXT as usize, bgr(theme.faint));
         self.send(SCI_INDICSETFORE, PARTNERS, bgr(theme.accent));
         self.send(SCI_INDICSETFORE, ALONE, bgr(theme.bad));
     }

@@ -229,18 +229,24 @@ pub fn parse(source: &str) -> Document {
     parse_with(source, Syntax::default())
 }
 
+impl Syntax {
+    pub(crate) fn options(self) -> Options {
+        let mut options = Options::ENABLE_TABLES
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+            | Options::ENABLE_MATH;
+        options.set(Options::ENABLE_SMART_PUNCTUATION, self.smart);
+        // All this one does is recognise alerts.
+        options.set(Options::ENABLE_GFM, self.alerts);
+        options
+    }
+}
+
 pub fn parse_with(source: &str, syntax: Syntax) -> Document {
-    let mut options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        | Options::ENABLE_MATH;
-    options.set(Options::ENABLE_SMART_PUNCTUATION, syntax.smart);
-    // All this one does is recognise alerts.
-    options.set(Options::ENABLE_GFM, syntax.alerts);
     let mut builder = Builder { source, syntax, ..Default::default() };
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(source, syntax.options()).into_offset_iter() {
         builder.event(event, range);
     }
     let words = source

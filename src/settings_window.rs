@@ -88,6 +88,10 @@ const FILES_IN: i32 = 84;
 const FOLDERS_IN: i32 = 85;
 const FOUND: i32 = 86;
 const PANEL_WIDTH: i32 = 87;
+/// Closes the settings, and shows the tour for new users.
+const TOUR: i32 = 88;
+/// Where the buttons at the bottom are.
+const BOTTOM: i32 = HEIGHT - 12 - FIELD;
 const PLACES: [&str; 2] = ["The window I used last", "A new window"];
 /// Not next to the others, which are followed by `CHECKS`.
 const SCRIPT_TABLE: i32 = 29;
@@ -111,14 +115,14 @@ const INDENTS: std::ops::RangeInclusive<i32> = 1..=8;
 const BULLETS: [(&str, char); 3] = [("-  Dash", '-'), ("*  Star", '*'), ("+  Plus", '+')];
 const NUMBERS: [(&str, char); 2] = [("1.  Dot", '.'), ("1)  Bracket", ')')];
 
-const STYLES: [(&str, ToolbarStyle); 2] =
+pub const STYLES: [(&str, ToolbarStyle); 2] =
     [("Glossy buttons", ToolbarStyle::Glossy), ("Labelled groups", ToolbarStyle::Groups)];
 
-const THEMES: [(&str, ThemeChoice); 3] =
+pub const THEMES: [(&str, ThemeChoice); 3] =
     [("Match Windows theme", ThemeChoice::System), ("Light", ThemeChoice::Light), ("Dark", ThemeChoice::Dark)];
 
 /// For `Accent::ALL`, in the same order.
-const ACCENTS: [&str; Accent::ALL.len()] =
+pub const ACCENTS: [&str; Accent::ALL.len()] =
     ["Blue", "Teal", "Green", "Gold", "Orange", "Rose", "Purple", "Graphite"];
 const SAMPLE_WIDTH: i32 = INNER / ACCENTS.len() as i32;
 const SAMPLE_HEIGHT: i32 = 58;
@@ -188,6 +192,7 @@ struct SettingsWindow<'a> {
     /// Where the table of languages starts.
     table_top: i32,
     page: Cell<usize>,
+    wants_tour: Cell<bool>,
     /// What is written for each choice of a language.
     languages: Vec<String>,
     /// Shows which program opens each kind of file.
@@ -288,11 +293,12 @@ fn including(choices: &[i32], value: i32) -> (Vec<i32>, usize) {
 
 /// Shows the settings until the window is closed. `families` are the installed fonts, and
 /// `defaults` the names of the fonts used for the editor, the preview and code by default. `script` is the
-/// language to choose a font for first, and `page` the page to show first.
+/// language to choose a font for first, and `page` the page to show first. Returns whether the user wants to see the
+/// tour.
 pub fn show(
     owner: HWND, look: Look, settings: &Settings, families: &[String], defaults: [&str; 3],
     script: Option<usize>, page: usize, apply: &dyn Fn(&Settings),
-) -> Result<()> {
+) -> Result<bool> {
     let dialog = Dialog::new(owner, look, "Settings", WIDTH, HEIGHT)?;
     let mut settings = settings.clone();
     let mut first = HWND::default();
@@ -302,6 +308,7 @@ pub fn show(
             first = button;
         }
     }
+    dialog.button(TOUR, "Welcome tour", 10, BOTTOM, SIDE - 20)?;
 
     let mut looks = Page::new();
     looks.section(&dialog, icons::LIGHT, "Look", "Light or dark, and the style of the buttons and menus.")?;
@@ -468,7 +475,7 @@ pub fn show(
     for id in [SCRIPT, LANGUAGE] {
         dialog.add_search(id, "languages");
     }
-    dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, HEIGHT - 12 - FIELD, 96)?;
+    dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, BOTTOM, 96)?;
 
     let window = SettingsWindow {
         settings: RefCell::new(settings),
@@ -480,6 +487,7 @@ pub fn show(
         drawing: Drawing::new(&dialog.look).ok(),
         table_top,
         page: Cell::new(0),
+        wants_tour: Cell::new(false),
         languages,
         openers,
         pages: [looks, toolbar, fonts, editor, markdown, map, explorer, files, system],
@@ -489,7 +497,7 @@ pub fn show(
     window.show_colours(&dialog);
     window.show_script(&dialog);
     dialog.run(&window, first);
-    Ok(())
+    Ok(window.wants_tour.get())
 }
 
 impl SettingsWindow<'_> {
@@ -673,6 +681,10 @@ impl Content for SettingsWindow<'_> {
         let edge = RECT { left: side - line, top: 0, right: side, bottom: height };
         dialog.fill(dc, edge, dialog.look.theme().border);
         let scale = |size| dialog.look.scale(size);
+        // The tour is no page like those above it.
+        let top = scale(BOTTOM - 9);
+        let apart = RECT { left: scale(10), top, right: scale(SIDE - 10), bottom: top + line };
+        dialog.fill(dc, apart, dialog.look.theme().border);
         for (icon, top) in &self.pages[self.page.get()].sections {
             let left = scale(LEFT);
             let (top, bottom) = (scale(*top), scale(top + TITLE));
@@ -685,7 +697,7 @@ impl Content for SettingsWindow<'_> {
         }
     }
 
-    fn draw_row(&self, dialog: &Dialog, item: &DRAWITEMSTRUCT) {
+    fn draw_item(&self, dialog: &Dialog, item: &DRAWITEMSTRUCT) {
         let settings = self.settings.borrow();
         let Some((key, font)) = settings.script_fonts.get(item.itemID as usize) else { return };
         let Some(script) = scripts::find(key).map(|script| &SCRIPTS[script]) else { return };
@@ -734,6 +746,7 @@ impl Content for SettingsWindow<'_> {
                 let accent = Accent::ALL[index].1;
                 Role::Sample { accent, name: ACCENTS[index], shown: accent == self.settings.borrow().accent() }
             }
+            _ if id == TOUR => Role::Page { shown: false, icon: icons::TIP },
             _ if id == SCRIPT_FONT => Role::Field,
             _ if (0..FONTS.len() as i32).any(|index| id == FONT + 2 * index) => Role::Field,
             _ => Role::Normal,
@@ -753,7 +766,8 @@ impl Content for SettingsWindow<'_> {
         let fonts = FONT..FONT + 2 * FONTS.len() as i32;
         let checks = CHECK..CHECK + CHECKS.len() as i32;
         let chosen = || dialog.chosen(id).filter(|_| code == CBN_SELCHANGE);
-        if id == IDCANCEL.0 {
+        if id == IDCANCEL.0 || id == TOUR {
+            self.wants_tour.set(id == TOUR);
             dialog.close();
         } else if (PAGE..PAGE + PAGES.len() as i32).contains(&id) {
             self.show_page(dialog, (id - PAGE) as usize);
@@ -771,10 +785,7 @@ impl Content for SettingsWindow<'_> {
                 _ => {}
             }
         } else if id == DEFAULT_APP {
-            if let Err(error) = default_app::choose(dialog.window()) {
-                let text = HSTRING::from(format!("Can't show the settings of Windows: {error}"));
-                unsafe { MessageBoxW(Some(dialog.window()), &text, w!("Stryk"), MB_ICONWARNING) };
-            }
+            default_app::choose_or_tell(dialog.window());
         } else if id == IN_MENU {
             if let Err(error) = default_app::set_in_menu(dialog.is_checked(id)) {
                 dialog.set_checked(id, default_app::in_menu());

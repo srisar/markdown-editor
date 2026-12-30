@@ -244,12 +244,17 @@ impl App {
 
     /// Scrolls so that the caret, which is at this place, is in the middle.
     pub(super) fn scroll_around(&self, at: usize) {
+        self.scroll_below(at, self.sci.send(SCI_LINESONSCREEN, 0, 0) / 2);
+    }
+
+    /// Scrolls so that the caret, which is at this place, has this many rows above it.
+    pub(super) fn scroll_below(&self, at: usize, above: isize) {
         let page = self.sci.send(SCI_LINESONSCREEN, 0, 0).max(1);
         let height = self.sci.send(SCI_TEXTHEIGHT, 0, 0).max(1);
         // How many rows it is below the first one. A long line is divided exactly here, unlike in `row_on_screen`.
         let below = || self.sci.send(SCI_POINTYFROMPOSITION, 0, at as isize).div_euclid(height);
         let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
-        self.scroll_to((first + below() - page / 2).max(0) as usize);
+        self.scroll_to((first + below() - above).max(0) as usize);
         if !(0..page).contains(&below()) {
             // Lines above it were only wrapped now, as they came into sight.
             self.sci.send(SCI_SCROLLCARET, 0, 0);

@@ -156,6 +156,11 @@ impl Explorer {
         self.is_part(unsafe { GetFocus() })
     }
 
+    /// The boxes for the name of a file to find, and for the new name of one.
+    pub fn text_boxes(&self) -> [HWND; 2] {
+        [self.finder.edit, self.name.edit]
+    }
+
     /// Whether the keyboard works in the panel when it is in this window.
     pub fn is_part(&self, window: HWND) -> bool {
         [self.list.hwnd, self.name.edit, self.finder.edit].contains(&window)
@@ -453,7 +458,7 @@ impl App {
     pub(super) fn open_folder(&self, folder: &Path) {
         if self.shows_guide() {
             // Folders are for the windows with documents.
-            if let Err(error) = start_another([folder]) {
+            if let Err(error) = self.open_another([folder]) {
                 self.notify(&format!("Can't open a window: {error}"));
             }
             return;

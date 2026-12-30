@@ -31,6 +31,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 - **A file explorer:** drop a folder on the window and its files are beside the text. Find one by a few letters of its name, and make, rename and delete files and folders without leaving Stryk.
 - **Three views:** editor, preview, or both side by side, which scroll together.
 - **Everything has a button:** headings, lists, tables, links, pictures, notes and tips, code blocks and footnotes. And a shortcut, if you prefer the keyboard.
+- **Go to a heading or a function** by typing a few letters of its name, in markdown and in code.
 - **Tools that fit the file:** the toolbar has formatting for markdown, sorting and tidying lines for plain text, and comments and folding for code. One click hides that row.
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.

@@ -104,8 +104,10 @@ What helps with writing code, and only there:
   partner.
 - **Ctrl+/** makes comments of the selected lines, or of the line with the caret, and turns them back.
 - **Enter** starts a deeper line after an opening bracket, with the indentation that the file has.
-- The arrows beside the line numbers fold and unfold blocks, and so do **Ctrl+Shift+[** and **Ctrl+Shift+]**.
-  **View > Folding** does it for all of them.
+- The arrows beside the line numbers collapse and expand blocks. **Ctrl+Shift+[** and **Ctrl+Shift+]** do it for the
+  block with the caret. The group Blocks of the toolbar and **View > Folding** can also do it for all of them at once.
+  Of a collapsed block, the first line stays, and the closing bracket if it has one. A click on the three dots after
+  the line expands it.
 
 The status bar says what the document is. Click there to choose something else from the list, and type a few letters to
 find it. **View > Language** opens the same list.
@@ -217,9 +219,14 @@ places, and files of OneDrive that aren't on this computer yet. It stops after a
 ## The row with tools
 
 The second row of the toolbar has the tools for the file you are in: formatting for markdown, sorting and tidying lines
-for plain text, and comments and folding for code.
+for plain text, and comments and collapsing blocks for code.
 
-The arrow at the right end of the first row hides or shows it. **View > Row with tools** does the same.
+The first row has the buttons to cut, copy and paste. In a narrow window, they are behind the three dots.
+
+The arrow at the right end of the first row hides or shows the second one. **View > Row with tools** does the same.
+
+The pin beside the arrow keeps the window in front of those of other programs, until you click it again or close the
+window. **View > Always on top** does the same.
 
 ## In the editor
 
@@ -228,15 +235,19 @@ The arrow at the right end of the first row hides or shows it. **View > Row with
 | Undo, redo | Ctrl+Z, Ctrl+Y |
 | Copy a line below itself | Ctrl+D |
 | Move a line up or down | Alt+Up, Alt+Down |
-| Go to a line | Ctrl+G, or click the line in the status bar |
+| Go to a heading, a function or a line | Ctrl+G, or click the line in the status bar |
 | Make comments of lines of code, or turn them back | Ctrl+/ |
 | Go to the matching bracket in code | Ctrl+M |
-| Fold or unfold a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
+| Collapse or expand a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
 | UPPER CASE, lower case | Ctrl+Shift+U, Ctrl+U |
 | Write the time and the date | F5 |
 | Wrap long lines or not | Alt+Z |
 | Make everything larger or smaller | Ctrl++, Ctrl+- |
 | Go back to the normal size | Ctrl+0 |
+
+**Go to** lists the headings of markdown, or the functions, classes and other named parts of code. Type a few letters and
+press Enter, or choose one with the arrow keys or the mouse. A number goes to that line, and 12:5 also to the column. If
+only the preview is shown, it scrolls to the heading.
 
 **Edit > Change text** also sorts lines, and removes duplicate lines, empty lines and spaces at the ends of lines. It
 changes the selected lines, or all of them if nothing is selected.
@@ -262,4 +273,5 @@ letters, such as Chinese and Japanese, the one you chose a font for first gets t
 ## Menus
 
 Alt+F, Alt+E, Alt+V, Alt+A and Alt+H open the menus. While one is open, the left and right arrow keys go to the others.
-F1 opens this guide.
+F1 opens this guide. **Help > Welcome tour** shows the pages again that Stryk has on its first
+start. The button for it is also at the bottom of the settings.

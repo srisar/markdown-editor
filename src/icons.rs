@@ -1,7 +1,7 @@
 //! The icons, from Tabler Icons. After adding one here, run `vendor/tabler/subset.py`.
-use windows::Win32::Foundation::E_NOINTERFACE;
+use windows::Win32::Foundation::{COLORREF, E_NOINTERFACE, RECT};
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Gdi::AddFontMemResourceEx;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
@@ -132,6 +132,7 @@ icons! {
     FOLDER = "\u{F918}";
     FOLDER_OPEN = "\u{FAF7}";
     EXPLORER = "\u{EADA}";
+    PIN = "\u{EC9C}";
     FILE_CODE = "\u{EBD0}";
     CSS = "\u{ED6B}";
     HTML = "\u{ED6C}";
@@ -161,6 +162,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::HELP => HELP,
         cmd::UPDATES => UPDATES,
         cmd::ABOUT => NOTE,
+        cmd::TOUR => TIP,
         cmd::UNDO => UNDO,
         cmd::REDO => REDO,
         cmd::CUT => CUT,
@@ -234,6 +236,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::SPACES => SPACES,
         cmd::MINIMAP => MINIMAP,
         cmd::EXPLORER => EXPLORER,
+        cmd::ON_TOP => PIN,
         cmd::OPEN_FOLDER => FOLDER_OPEN,
         cmd::CLOSE_FOLDER => CLOSE_FOLDER,
         cmd::CLOSE_FOLDERS => FOLD_ALL,
@@ -281,6 +284,68 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
     Some(if dark { on_dark } else { on_light })
 }
 
+/// The size of the small icons, at 96 dots per inch.
+pub const SMALL: i32 = 14;
+
+/// The font for icons of this many pixels.
+pub fn font(size: i32) -> HFONT {
+    let mut font = LOGFONTW {
+        lfHeight: -size,
+        // Icons have thin lines in every direction, which ClearType only makes smooth sideways.
+        lfQuality: ANTIALIASED_QUALITY,
+        lfCharSet: DEFAULT_CHARSET,
+        ..Default::default()
+    };
+    unsafe {
+        for (slot, unit) in font.lfFaceName.iter_mut().zip(NAME.as_wide()) {
+            *slot = *unit;
+        }
+        CreateFontIndirectW(&font)
+    }
+}
+
+/// An icon as a square picture: the red, green, blue and opacity of each pixel, row by row from the top.
+pub fn image(icon: &str, size: i32, colour: u32) -> Vec<u8> {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            // Below zero: from the top down.
+            biHeight: -size,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut shades = vec![0u32; (size * size) as usize];
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut pixels = std::ptr::null_mut();
+        if let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0) {
+            let font = font(size);
+            let before = [SelectObject(dc, bitmap.into()), SelectObject(dc, font.into())];
+            // White on black: how bright it is says how much of a pixel is covered.
+            SetTextColor(dc, COLORREF(0xFF_FFFF));
+            SetBkMode(dc, TRANSPARENT);
+            let mut text: Vec<u16> = icon.encode_utf16().collect();
+            let mut area = RECT { left: 0, top: 0, right: size, bottom: size };
+            DrawTextW(dc, &mut text, &mut area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP | DT_NOPREFIX);
+            let _ = GdiFlush();
+            let count = shades.len();
+            shades.copy_from_slice(std::slice::from_raw_parts(pixels.cast(), count));
+            for object in before {
+                SelectObject(dc, object);
+            }
+            let _ = DeleteObject(font.into());
+            let _ = DeleteObject(bitmap.into());
+        }
+        let _ = DeleteDC(dc);
+    }
+    let [_, red, green, blue] = colour.to_be_bytes();
+    shades.into_iter().flat_map(|shade| [red, green, blue, shade as u8]).collect()
+}
+
 /// The program's own icon, made smooth in sizes that its file doesn't have.
 pub fn program(size: i32) -> Result<HICON> {
     unsafe {
@@ -317,6 +382,22 @@ pub fn collection(dwrite: &IDWriteFactory) -> Result<IDWriteFontCollection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_icon_becomes_a_picture_with_smooth_edges() {
+        load();
+        let size = 21;
+        let picture = image(DOWN, size, 0x123456);
+        assert_eq!(picture.len(), (size * size * 4) as usize);
+        assert!(picture.chunks(4).all(|pixel| pixel[..3] == [0x12, 0x34, 0x56]));
+        let covered = |rows: std::ops::Range<i32>| {
+            let part = &picture[(rows.start * size * 4) as usize..(rows.end * size * 4) as usize];
+            part.chunks(4).map(|pixel| pixel[3] as u32).sum::<u32>()
+        };
+        // It is a small arrow in the middle.
+        assert!(covered(8..15) > 1000 && covered(0..5) == 0 && covered(17..21) == 0);
+        assert!(picture.chunks(4).any(|pixel| (30..220).contains(&pixel[3])));
+    }
 
     #[test]
     fn every_icon_is_in_the_font() {

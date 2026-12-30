@@ -1,7 +1,7 @@
 //! The main window: toolbar, editor, preview and status bar.
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -30,7 +30,7 @@ use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreci
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, GetProcessTimes};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, WM_MOUSELEAVE,
+    DRAWITEMSTRUCT, EM_CANUNDO, EM_SETSEL, MEASUREITEMSTRUCT, NMHDR, ODT_MENU, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -75,6 +75,7 @@ use crate::table_grid;
 use crate::theme::{self, LIGHT, Theme, bgr};
 use crate::toolbar::{self, Toolbar};
 use crate::updates;
+use crate::welcome;
 use crate::viewer::{
     self, Viewer, WM_VIEWER_BUTTON, WM_VIEWER_LINK, WM_VIEWER_PRESSED, WM_VIEWER_PRESSING, WM_VIEWER_SCROLLED, WM_VIEWER_TYPED, WM_VIEWER_ZOOM,
 };
@@ -84,6 +85,8 @@ const NAME: &str = "Stryk";
 const GUIDE: &str = "--help";
 /// The argument for an empty window.
 const NEW_WINDOW: &str = "--new";
+/// The argument that keeps the window on top from the start.
+const ON_TOP: &str = "--on-top";
 /// The window with the guide has a property of this name. A document could have the same title.
 const GUIDE_MARK: PCWSTR = w!("StrykGuide");
 /// `lparam` is a `Box<Parsed>`.
@@ -102,6 +105,9 @@ const WM_FOLDER_WALKED: u32 = WM_APP + 7;
 // `WM_APP + 8` is `WM_FIELD_PAINTED`.
 /// `lparam` is a `Box<hunt::Catch>`.
 const WM_SEARCHED: u32 = WM_APP + 9;
+// The next ones are those of the viewer and of scroll bars.
+/// Shows the tour for new users.
+const WM_SHOW_TOUR: u32 = WM_APP + 40;
 /// How long to wait for others that start at the same time, in milliseconds.
 const WAIT_FOR_OTHERS: u32 = 5000;
 
@@ -194,6 +200,10 @@ pub struct App {
     status: RefCell<Vec<plain_text::Part>>,
     /// The part of the status bar under the mouse, by its command.
     status_hot: Cell<Option<u16>>,
+    /// Whether the small window for a line is open.
+    asks_line: Cell<bool>,
+    /// Whether the mouse is on the three dots of a folded block.
+    on_dots: Cell<bool>,
     dragging_splitter: Cell<bool>,
     /// The toolbar button whose menu is open.
     open_menu: Cell<Option<u16>>,
@@ -256,6 +266,7 @@ pub fn run() -> Result<()> {
         arguments.next();
         measure = arguments.next().map(PathBuf::from);
     }
+    let is_on_top = arguments.next_if(|argument| argument == ON_TOP).is_some();
     let is_guide = arguments.next_if(|argument| argument == GUIDE).is_some();
     let mut is_new = arguments.next_if(|argument| argument == NEW_WINDOW).is_some();
     let mut files: Vec<_> = arguments.map(|path| std::path::absolute(&path).unwrap_or(path.into())).collect();
@@ -269,7 +280,9 @@ pub fn run() -> Result<()> {
         // Several files can be opened at once, each with a program of its own. The first of them opens the window.
         lock = family.lock(if is_new { 0 } else { WAIT_FOR_OTHERS });
     }
-    let settings = read_settings(config.as_deref(), family).unwrap_or_default();
+    // Without settings, this is the first start.
+    let first = || Settings { tour_waits: true, ..Settings::default() };
+    let settings = read_settings(config.as_deref(), family).unwrap_or_else(first);
     if !is_apart && !is_new && !files.is_empty() {
         let mut seen = HashSet::new();
         files.retain(|path| seen.insert(path.clone()));
@@ -332,6 +345,8 @@ pub fn run() -> Result<()> {
             explorer: Some(false),
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
+            on_top: false,
+            asks_line: false,
             find: Shown::Closed,
             case: false,
             word: false,
@@ -368,6 +383,8 @@ pub fn run() -> Result<()> {
             notice: RefCell::default(),
             status: RefCell::default(),
             status_hot: Cell::new(None),
+            asks_line: Cell::new(false),
+            on_dots: Cell::new(false),
             saved_encoding: Cell::new(Encoding::Utf8),
             is_converted: Cell::new(false),
             dragging_splitter: Cell::new(false),
@@ -404,6 +421,13 @@ pub fn run() -> Result<()> {
         }
         app.start(&files, is_new, reopens)?;
         drop(lock);
+        if is_on_top {
+            app.switch_on_top();
+        }
+        if app.settings.borrow().tour_waits && !is_apart && !is_new && files.is_empty() {
+            // Once the window is there. Whoever opens a file wants to see that.
+            PostMessageW(Some(hwnd), WM_SHOW_TOUR, WPARAM(0), LPARAM(0))?;
+        }
 
         let (accelerators, searching) = (cmd::accelerators(true)?, cmd::accelerators(false)?);
         let mut message = MSG::default();
@@ -419,6 +443,7 @@ pub fn run() -> Result<()> {
             if app.find_key(&message)
                 || TranslateAcceleratorW(hwnd, accelerators, &message) != 0
                 || app.key_pressed(&message)
+                || app.dots_pressed(&message)
                 || app.preview_key(&message)
                 || app.typed(&message)
             {
@@ -795,8 +820,35 @@ impl App {
             None => self.focus_document(),
         }
         match shown {
-            Ok(()) => self.save_settings(),
+            Ok(wants_tour) => {
+                self.save_settings();
+                if wants_tour {
+                    self.show_tour();
+                }
+            }
             Err(error) => self.notify(&format!("Can't show the settings: {error}")),
+        }
+    }
+
+    /// Shows what the program can do. A new user sees that once by itself.
+    fn show_tour(&self) {
+        self.follow_saved();
+        self.settings.borrow_mut().tour_waits = false;
+        // Another window that opens meanwhile doesn't show it too.
+        self.save_settings();
+        let field = self.find.focused();
+        let settings = self.settings.borrow().clone();
+        let apply = |settings: &Settings| self.apply_settings(settings);
+        let shown = welcome::show(self.hwnd, self.menu_look(), &settings, self.mono, &apply);
+        match field {
+            Some(field) => self.find.focus(field),
+            None => self.focus_document(),
+        }
+        self.save_settings();
+        match shown {
+            Ok(Some(command)) => self.command(command),
+            Ok(None) => {}
+            Err(error) => self.notify(&format!("Can't show the tour: {error}")),
         }
     }
 
@@ -901,13 +953,18 @@ impl App {
                     if IsIconic(window).as_bool() {
                         let _ = ShowWindow(window, SW_RESTORE);
                     }
+                    if self.is_on_top() {
+                        // It would open behind this one.
+                        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                        let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                    }
                     let _ = SetForegroundWindow(window);
                     return;
                 }
                 last = Some(window);
             }
         }
-        if let Err(error) = start_another([GUIDE]) {
+        if let Err(error) = self.open_another([GUIDE]) {
             self.notify(&format!("Can't open the guide: {error}"));
         }
     }
@@ -922,6 +979,38 @@ impl App {
         area.top = area.bottom - self.scale(STATUS);
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), Some(&area), false);
+        }
+    }
+
+    /// Whether the window stays in front of those of other programs.
+    fn is_on_top(&self) -> bool {
+        let style = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) };
+        style as u32 & WS_EX_TOPMOST.0 != 0
+    }
+
+    /// Opens another window, which would be behind this one if only this one stayed on top.
+    fn open_another(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> io::Result<()> {
+        let mut all: Vec<OsString> = self.is_on_top().then(|| ON_TOP.into()).into_iter().collect();
+        all.extend(arguments.into_iter().map(|argument| argument.as_ref().to_os_string()));
+        start_another(all)
+    }
+
+    /// Only for this window, and until it is closed.
+    fn switch_on_top(&self) {
+        let wanted = !self.is_on_top();
+        let put = |place| {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            unsafe { SetWindowPos(self.hwnd, Some(place), 0, 0, 0, 0, flags) }
+        };
+        // The window of the toolbar's tips is always on top. While it is, Windows can do nothing and call it a success,
+        // so this takes it down first.
+        let mut done = put(HWND_NOTOPMOST);
+        if wanted {
+            done = done.and_then(|()| put(HWND_TOPMOST));
+        }
+        self.update_status();
+        if let Err(error) = done {
+            self.notify(&format!("Can't keep the window on top: {error}"));
         }
     }
 
@@ -948,6 +1037,8 @@ impl App {
             explorer: self.explorer_state(),
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
+            on_top: self.is_on_top(),
+            asks_line: self.asks_line.get(),
             find: self.find.shown.get(),
             case: self.find.case.get(),
             word: self.find.word.get(),
@@ -2043,13 +2134,20 @@ impl App {
         let in_preview = self.in_preview();
         let editing = self.can_type();
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
-        // These are for the text in the bar for Find and Replace while the keyboard is there.
-        let in_field = with_undo && self.find.focused().is_some();
+        // These are for the text box with the keyboard, such as those of the bar for Find and Replace.
+        let field = self.text_box().filter(|_| with_undo);
+        let in_field = field.is_some();
+        // That also works where there is no document.
+        let is_textless = menu.is_textless;
+        menu.is_textless &= !in_field;
         let can = |message| self.sci.send(message, 0, 0) != 0;
         let selected = if in_viewer { self.viewer.has_selection() } else { !self.sci.selection().is_empty() };
         let can_cut = !self.sci.selection().is_empty() || (self.settings.borrow().copy_line && !in_preview);
         if with_undo {
-            let can_undo = if in_field { self.find.can_undo() } else { can(SCI_CANUNDO) };
+            let can_undo = match field {
+                Some(field) => unsafe { SendMessageW(field, EM_CANUNDO, None, None) }.0 != 0,
+                None => can(SCI_CANUNDO),
+            };
             menu.item(cmd::UNDO, "Undo\tCtrl+Z", can_undo, false);
             menu.item(cmd::REDO, "Redo\tCtrl+Y", !in_field && can(SCI_CANREDO), false);
             menu.separator();
@@ -2057,10 +2155,11 @@ impl App {
         }
         menu.item(cmd::COPY, "Copy\tCtrl+C", in_field || selected || (!in_viewer && can_cut), false);
         if with_undo {
-            menu.item(cmd::PASTE, "Paste\tCtrl+V", editing && clipboard::can_paste(), false);
+            menu.item(cmd::PASTE, "Paste\tCtrl+V", (in_field || editing) && clipboard::can_paste(), false);
             menu.item(cmd::DELETE, "Delete\tDel", in_field || (editing && !self.sci.selection().is_empty()), false);
         }
         menu.item(cmd::SELECT_ALL, "Select all\tCtrl+A", true, false);
+        menu.is_textless = is_textless;
         Ok(())
     }
 
@@ -2144,8 +2243,6 @@ impl App {
 
     /// Shows the menu of a toolbar button, and then others that the mouse or the arrow keys go to from there.
     fn show_menu(&self, which: u16) -> Result<()> {
-        // Its commands are for the document.
-        self.end_naming();
         let menus = [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU, cmd::APPEARANCE_MENU, cmd::HELP_MENU];
         let bar = MenuBar::new(menus.map(|command| (command, self.toolbar_place(command))).to_vec());
         let mut which = which;
@@ -2165,8 +2262,15 @@ impl App {
             self.set_hot(None);
             match chosen {
                 // The Edit menu is about the field with the keyboard, but the button in the toolbar isn't.
-                Some(cmd::UNDO) if which == cmd::EDIT_MENU && self.find.focused().is_some() => self.find.undo(),
-                Some(command) => self.command(command),
+                Some(cmd::UNDO) if which == cmd::EDIT_MENU && let Some(field) = self.text_box() => {
+                    unsafe { SendMessageW(field, WM_UNDO, None, None) };
+                }
+                Some(command) => {
+                    if !cmd::is_for_boxes(command) {
+                        self.end_naming();
+                    }
+                    self.command(command);
+                }
                 None => {}
             }
             return Ok(());
@@ -2263,7 +2367,7 @@ impl App {
                 menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.item(cmd::SEARCH_FILES, "Find in files…\tCtrl+Shift+F", self.has_folder(), false);
-                menu.item(cmd::GO_TO, "Go to line…\tCtrl+G", self.view() != View::Preview, false);
+                menu.item(cmd::GO_TO, "Go to…\tCtrl+G", !self.is_blank(), false);
                 menu.item(cmd::PARTNER, "Go to matching bracket\tCtrl+M", self.has_brackets(), false);
                 menu.separator();
                 menu.item(cmd::DATE, "Date and time\tF5", editing, false);
@@ -2293,6 +2397,7 @@ impl App {
             }
             cmd::HELP_MENU => {
                 menu.item(cmd::HELP, "Help\tF1", true, false);
+                menu.item(cmd::TOUR, "Welcome tour", !self.shows_guide(), false);
                 menu.separator();
                 menu.item(cmd::UPDATES, "Check for updates…", true, false);
                 menu.item(cmd::ABOUT, "About Stryk", true, false);
@@ -2309,6 +2414,7 @@ impl App {
                 let files = self.explorer_state();
                 menu.item(cmd::EXPLORER, "Explorer\tCtrl+Shift+B", files.is_some(), files == Some(true));
                 menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
+                menu.item(cmd::ON_TOP, "Always on top", true, self.is_on_top());
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.item(cmd::SPACES, "Spaces and line ends", true, settings.spaces);
@@ -2368,6 +2474,10 @@ impl App {
         if self.shows_guide() && (cmd::writes(command) || command == cmd::SETTINGS) {
             return;
         }
+        // Before the rest, as there are text boxes where no document is.
+        if self.field_command(command) {
+            return;
+        }
         if self.is_plain() && cmd::formats(command) || self.is_blank() && cmd::needs_text(command) {
             return;
         }
@@ -2377,7 +2487,7 @@ impl App {
             }
             return;
         }
-        if self.field_command(command) || self.preview_command(command) || self.text_command(command) {
+        if self.preview_command(command) || self.text_command(command) {
             return;
         }
         match command {
@@ -2385,7 +2495,7 @@ impl App {
                 let _ = self.show_menu(command);
             }
             cmd::NEW_WINDOW => {
-                if let Err(error) = start_another([NEW_WINDOW]) {
+                if let Err(error) = self.open_another([NEW_WINDOW]) {
                     self.notify(&format!("Can't open a window: {error}"));
                 }
             }
@@ -2407,6 +2517,7 @@ impl App {
             cmd::CLOSE_FOLDER => self.close_folder(),
             cmd::CLOSE_FOLDERS => self.close_folders(),
             cmd::EXPLORER => self.switch_explorer(),
+            cmd::ON_TOP => self.switch_on_top(),
             cmd::SAVE => {
                 self.save();
             }
@@ -2415,6 +2526,7 @@ impl App {
             }
             cmd::PRINT => self.print(),
             cmd::HELP => self.open_guide(),
+            cmd::TOUR => self.show_tour(),
             cmd::UPDATES => self.show_window("look for updates", updates::show),
             cmd::ABOUT => self.show_window("show the window", about::show),
             cmd::SETTINGS => self.show_settings(0),
@@ -2667,6 +2779,7 @@ impl App {
             WM_DPICHANGED => {
                 let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
                 self.sci.set_found_look(self.theme.get(), self.settings.borrow().found_style);
+                self.sci.set_code_marks(self.theme.get());
                 self.toolbar.set_look(&self.menu_look());
                 self.tab_bar.set_look(&self.menu_look());
                 self.explorer.set_look(&self.menu_look());
@@ -2794,8 +2907,13 @@ impl App {
                 self.set_start_hot(None);
             }
             WM_LBUTTONDOWN => {
-                self.end_naming();
                 let (x, y) = point();
+                // The clipboard can be for the name of a file that is being written.
+                let is_menu = |command| (cmd::FILE_MENU..=cmd::APPEARANCE_MENU).contains(&command);
+                let keeps = |command| cmd::is_for_boxes(command) || is_menu(command);
+                if !self.toolbar.command_at(x, y).is_some_and(keeps) {
+                    self.end_naming();
+                }
                 if self.on_splitter(x, y) {
                     self.dragging_splitter.set(true);
                     unsafe { SetCapture(self.hwnd) };
@@ -2844,6 +2962,7 @@ impl App {
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
+            WM_SHOW_TOUR => self.show_tour(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_MARK_PRESSED => self.go_to_match(wparam.0),
             WM_VIEWER_SCROLLED => {
@@ -3037,21 +3156,17 @@ fn set_window_icons(hwnd: HWND, dpi: u32) {
 }
 
 fn create_fonts(dpi: i32) -> Fonts {
-    let font = |name: &str, size: i32, quality: FONT_QUALITY| {
-        let mut font = LOGFONTW {
-            lfHeight: -size * dpi / 96,
-            lfQuality: quality,
-            lfCharSet: DEFAULT_CHARSET,
-            ..Default::default()
-        };
-        for (slot, unit) in font.lfFaceName.iter_mut().zip(name.encode_utf16().take(31)) {
-            *slot = unit;
-        }
-        unsafe { CreateFontIndirectW(&font) }
+    let mut text = LOGFONTW {
+        lfHeight: -12 * dpi / 96,
+        lfQuality: CLEARTYPE_QUALITY,
+        lfCharSet: DEFAULT_CHARSET,
+        ..Default::default()
     };
-    // Icons have thin lines in every direction, which ClearType only makes smooth sideways.
-    let icons = |size: i32| font(&unsafe { icons::NAME.display() }.to_string(), size, ANTIALIASED_QUALITY);
-    Fonts { text: font("Segoe UI", 12, CLEARTYPE_QUALITY), icons: icons(18), small_icons: icons(14) }
+    for (slot, unit) in text.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
+        *slot = unit;
+    }
+    let icons = |size: i32| icons::font(size * dpi / 96);
+    Fonts { text: unsafe { CreateFontIndirectW(&text) }, icons: icons(18), small_icons: icons(icons::SMALL) }
 }
 
 /// Makes popup menus dark. Windows has no documented way to ask for this, so the function
