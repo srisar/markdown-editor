@@ -158,6 +158,11 @@ impl Look {
         size * self.dpi / 96
     }
 
+    /// How thick an edge is that the mouse has and can drag. It has the colour of the accent.
+    pub fn held_edge(&self) -> i32 {
+        2 * self.scale(1).max(1)
+    }
+
     /// The height of a line of text, in pixels.
     pub fn text_height(&self) -> i32 {
         unsafe {

@@ -220,6 +220,8 @@ pub struct App {
     /// Whether the mouse is on the three dots of a folded block.
     on_dots: Cell<bool>,
     dragging_splitter: Cell<bool>,
+    /// Whether the mouse is on the edge between editor and preview.
+    is_splitter_hot: Cell<bool>,
     /// The toolbar button whose menu is open.
     open_menu: Cell<Option<u16>>,
     /// While this window shows the guide, the view for documents. Nothing can be typed then.
@@ -407,6 +409,7 @@ pub fn run() -> Result<()> {
             saved_encoding: Cell::new(Encoding::Utf8),
             is_converted: Cell::new(false),
             dragging_splitter: Cell::new(false),
+            is_splitter_hot: Cell::new(false),
             open_menu: Cell::new(None),
             guide: Cell::new(None),
             wanted_top: Cell::default(),
@@ -1136,6 +1139,10 @@ impl App {
             } else if self.view() == View::Split {
                 let x = self.splitter_x();
                 fill(area(x, bar, x + self.scale(SPLITTER), self.text_bottom()), theme.bar);
+                if self.is_splitter_hot.get() || self.dragging_splitter.get() {
+                    let x = x + (self.scale(SPLITTER) - look.held_edge()) / 2;
+                    fill(area(x, bar, x + look.held_edge(), self.text_bottom()), look.accent());
+                }
             }
 
             let fonts_text = self.fonts.borrow().text;
@@ -2796,6 +2803,20 @@ impl App {
         }
     }
 
+    fn set_splitter_hot(&self, is_hot: bool) {
+        if self.is_splitter_hot.replace(is_hot) != is_hot {
+            self.redraw_splitter();
+        }
+    }
+
+    fn redraw_splitter(&self) {
+        let left = self.splitter_x();
+        let area = RECT { left, top: self.top(), right: left + self.scale(SPLITTER), bottom: self.text_bottom() };
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), Some(&area), false);
+        }
+    }
+
     fn on_splitter(&self, x: i32, y: i32) -> bool {
         let left = self.splitter_x();
         self.view() == View::Split
@@ -2956,6 +2977,7 @@ impl App {
                     self.set_hot(self.toolbar.button_at(x, y));
                     self.set_status_hot(self.status_at(x, y));
                     self.set_start_hot(self.start_hint_at(x, y));
+                    self.set_splitter_hot(self.on_splitter(x, y));
                     let mut track = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -2971,6 +2993,7 @@ impl App {
                 self.set_hot(None);
                 self.set_status_hot(None);
                 self.set_start_hot(None);
+                self.set_splitter_hot(false);
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = point();
@@ -2983,6 +3006,7 @@ impl App {
                 if self.on_splitter(x, y) {
                     self.dragging_splitter.set(true);
                     unsafe { SetCapture(self.hwnd) };
+                    self.redraw_splitter();
                 } else if let Some(command) = self.toolbar.command_at(x, y) {
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
@@ -2999,13 +3023,18 @@ impl App {
             }
             WM_LBUTTONUP => {
                 if self.dragging_splitter.replace(false) {
+                    let (x, y) = point();
+                    self.set_splitter_hot(self.on_splitter(x, y));
                     unsafe {
                         let _ = ReleaseCapture();
                     }
                     self.sync_viewer();
                 }
             }
-            WM_CAPTURECHANGED => self.dragging_splitter.set(false),
+            WM_CAPTURECHANGED => {
+                self.dragging_splitter.set(false);
+                self.redraw_splitter();
+            }
             WM_SETCURSOR => {
                 let mut at = POINT::default();
                 unsafe {

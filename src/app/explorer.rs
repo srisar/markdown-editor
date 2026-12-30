@@ -368,11 +368,12 @@ impl App {
         let is_empty = panel.rows.borrow().is_empty();
         let gap = self.scale(EDGE);
         let top = self.tab_row_height() + gap + self.place_find_box();
-        let pixel = self.scale(1).max(1);
-        // The line along the text stays free. Between it and the scroll bar, the edge can be dragged.
+        // The line along the text stays free, also when it is thicker because the mouse has it. Between it and the scroll
+        // bar, the edge can be dragged.
+        let edge = self.menu_look().held_edge();
         let is_right = self.is_explorer_right();
-        let (left, right) = if is_right { (pixel, width) } else { (0, width - pixel) };
-        panel.list.bar.leave_free(if is_right { 0 } else { self.scale(GRIP) - pixel });
+        let (left, right) = if is_right { (edge, width) } else { (0, width - edge) };
+        panel.list.bar.leave_free(if is_right { 0 } else { self.scale(GRIP) - edge });
         let height = (height - top - gap).max(0);
         let shown = if is_empty { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
         let place = |right: i32| unsafe {
@@ -930,6 +931,8 @@ impl App {
                 }
                 if pressed == Some(Part::Edge) {
                     self.sync_viewer();
+                    // The mouse can be somewhere else, if the edge couldn't follow it.
+                    self.set_hot_part(self.explorer_part_at(x, y));
                 }
                 match pressed.filter(|_| self.explorer_part_at(x, y) == pressed) {
                     Some(Part::Open) => self.choose_folder(),
@@ -965,8 +968,11 @@ impl App {
         if before == part {
             return;
         }
-        // Only the buttons look different below the mouse.
-        if [before, part].iter().any(|part| matches!(part, Some(Part::New | Part::Find | Part::More | Part::Open))) {
+        // Only the buttons and the edge look different below the mouse.
+        let is_drawn = |part: &Option<Part>| {
+            matches!(part, Some(Part::New | Part::Find | Part::More | Part::Open | Part::Edge))
+        };
+        if [before, part].iter().any(is_drawn) {
             unsafe {
                 let _ = InvalidateRect(Some(panel.hwnd), None, false);
             }
@@ -1162,6 +1168,11 @@ impl App {
             if is_finding {
                 look.draw_box(&mut canvas, self.find_frame(), panel.has_focus().then_some(gloss.accent));
             }
+        }
+        if [panel.hot.get(), panel.pressed.get()].contains(&Some(Part::Edge)) {
+            let wide = look.held_edge();
+            let edge = if is_right { RECT { right: wide, ..whole } } else { RECT { left: width - wide, ..whole } };
+            canvas.fill(edge, &[look.accent()]);
         }
         unsafe {
             let mut paint = PAINTSTRUCT::default();

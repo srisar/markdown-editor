@@ -632,7 +632,10 @@ impl App {
                     let _ = ReleaseCapture();
                 }
                 match pressed {
-                    Some(Part::Edge) => self.sync_viewer(),
+                    Some(Part::Edge) => {
+                        self.sync_viewer();
+                        self.set_hot_in_panel(self.panel_part_at(x, y));
+                    }
                     Some(Part::More) => {}
                     // The mouse can be somewhere else, if the edge couldn't follow it.
                     Some(Part::Divider) => self.set_hot_in_panel(self.panel_part_at(x, y)),
@@ -669,6 +672,9 @@ impl App {
         canvas.fill(whole, &[theme.bar]);
         canvas.fill(RECT { bottom: pixel, ..whole }, &[skin.border]);
         draw_row(&mut canvas, RECT { top: pixel, bottom: self.panel_top(), ..whole }, skin, |size| look.scale(size));
+        if [panel.hot.get(), panel.pressed.get()].contains(&Some(Part::Edge)) {
+            canvas.fill(RECT { bottom: look.held_edge(), ..whole }, &[look.accent()]);
+        }
         let (case, word) = panel.search.options();
         let round = Round::all(look.scale(ROUND));
         let is_search = panel.page.get() == Page::Search;

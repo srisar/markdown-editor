@@ -1074,7 +1074,10 @@ impl App {
         let is_long = rows > page;
         let is_wide = self.is_wide(area.right);
         review.bars[0].place(is_long.then_some(RECT { left: area.right, right: area.right + bar, ..area }));
-        review.bars[1].place(is_wide.then_some(RECT { top: area.bottom, bottom: area.bottom + bar, ..area }));
+        // The edge towards the list goes down beside it.
+        let left = self.scale(REACH);
+        let below = RECT { left, top: area.bottom, bottom: area.bottom + bar, ..area };
+        review.bars[1].place(is_wide.then_some(below));
         let theme = self.theme.get();
         let sides = review.both.borrow().as_ref().map_or(Vec::new(), |both| {
             let of = |start: &usize| {
@@ -1230,7 +1233,8 @@ impl App {
             // The last row can reach below the texts, into the corner between the scroll bars.
             canvas.fill(RECT { top: area.bottom, ..client }, &[theme.editor]);
             canvas.fill(RECT { left: half, right: half + pixel, ..client }, &[theme.border]);
-            let (wide, edge) = if self.is_on_divider() { (2 * pixel, look.accent()) } else { (pixel, theme.border) };
+            let is_held = self.is_on_divider();
+            let (wide, edge) = if is_held { (look.held_edge(), look.accent()) } else { (pixel, theme.border) };
             canvas.fill(RECT { right: wide, ..client }, &[edge]);
             canvas.show(dc);
             for (name, side) in ["Last commit", "Now"].into_iter().zip(&sides) {
