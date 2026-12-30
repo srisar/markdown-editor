@@ -286,9 +286,12 @@ impl App {
         true
     }
 
-    /// Does a command of the Edit menu in the field with the keyboard. Returns true if it did.
+    /// Does a command of the Edit menu in the text box with the keyboard. Returns true if it did.
     pub(super) fn field_command(&self, command: u16) -> bool {
-        let Some(field) = self.find.focused() else { return false };
+        let focus = unsafe { GetFocus() };
+        let others = [self.explorer.find_box(), self.panel.search.edit];
+        let other = others.into_iter().find(|&edit| edit == focus && !edit.is_invalid());
+        let Some(field) = self.find.focused().or(other) else { return false };
         let send = |message, start, end| unsafe {
             SendMessageW(field, message, Some(WPARAM(start)), Some(LPARAM(end)));
         };

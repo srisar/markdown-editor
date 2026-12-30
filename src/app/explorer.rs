@@ -156,6 +156,11 @@ impl Explorer {
         self.is_part(unsafe { GetFocus() })
     }
 
+    /// The box for the name of a file to find.
+    pub fn find_box(&self) -> HWND {
+        self.finder.edit
+    }
+
     /// Whether the keyboard works in the panel when it is in this window.
     pub fn is_part(&self, window: HWND) -> bool {
         [self.list.hwnd, self.name.edit, self.finder.edit].contains(&window)

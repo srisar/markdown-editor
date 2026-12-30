@@ -229,10 +229,15 @@ fn menus() -> Group {
     ("", menus)
 }
 
-/// The left side of the first row.
-fn window_buttons(state: &State) -> Vec<Group> {
+/// The left side of the first row. In a narrow window, the clipboard is what goes behind the button for more first.
+fn window_buttons(state: &State, is_narrow: bool) -> Vec<Group> {
     use Face::*;
-    vec![
+    let clipboard = ("Clipboard", vec![
+        button(cmd::CUT, Icon(icons::CUT), "Cut", "Ctrl+X", state.typing),
+        button(cmd::COPY, Icon(icons::COPY), "Copy", "Ctrl+C", true),
+        button(cmd::PASTE, Icon(icons::PASTE), "Paste", "Ctrl+V", state.typing),
+    ]);
+    let mut groups = vec![
         menus(),
         ("File", vec![
             button(cmd::NEW, Icon(icons::NEW), "New", "Ctrl+N", true),
@@ -253,7 +258,10 @@ fn window_buttons(state: &State) -> Vec<Group> {
                 ..button(cmd::REPLACE, Icon(icons::REPLACE), "Replace…", "Ctrl+H", true)
             },
         ]),
-    ]
+    ];
+    let place = if is_narrow { groups.len() } else { groups.len() - 1 };
+    groups.insert(place, clipboard);
+    groups
 }
 
 /// The right side of the first row.
@@ -611,11 +619,18 @@ impl Toolbar {
             button.area = area(0, start + before(button), measure(button));
             start = button.area.right;
         }
-        let rows = [join(window_buttons(&state)), second_row(&state)];
+        let place = |row: usize, buttons: &[Button]| {
+            let widths: Vec<(i32, bool)> = buttons.iter().map(|button| (measure(button), button.starts)).collect();
+            (fit(&widths, margin, ends[row], gap, between, look.scale(sizes.icon)), widths)
+        };
+        let mut first = join(window_buttons(&state, false));
+        if place(0, &first).0.more.is_some() {
+            first = join(window_buttons(&state, true));
+        }
+        let rows = [first, second_row(&state)];
         let hidden =
             [(0, cmd::MORE_MENU), (1, cmd::MORE_INSERT_MENU)].into_iter().zip(rows).map(|((row, more), mut all)| {
-                let widths: Vec<(i32, bool)> = all.iter().map(|button| (measure(button), button.starts)).collect();
-                let fit = fit(&widths, margin, ends[row], gap, between, look.scale(sizes.icon));
+                let (fit, widths) = place(row, &all);
                 let rest = all.split_off(fit.places.len());
                 for ((mut button, left), (width, _)) in all.into_iter().zip(fit.places).zip(widths) {
                     button.area = area(row, left, width);
@@ -982,6 +997,33 @@ mod tests {
     }
 
     #[test]
+    fn the_clipboard_is_behind_undo_and_leaves_first() {
+        let commands = |state, is_narrow| -> Vec<u16> {
+            let row = join(window_buttons(&state, is_narrow));
+            row.iter().skip(8).filter(|button| button.enabled).map(|button| button.command).collect()
+        };
+        let state = State { undo: true, redo: true, ..state() };
+        let (undo, search) = ([cmd::UNDO, cmd::REDO], [cmd::FIND, cmd::REPLACE]);
+        let clipboard = [cmd::CUT, cmd::COPY, cmd::PASTE];
+        assert_eq!(commands(state, false), [&undo[..], &clipboard, &search].concat());
+        assert_eq!(commands(state, true), [&undo[..], &search, &clipboard].concat());
+        // What can only be read can be copied.
+        assert_eq!(commands(State { typing: false, ..state }, false), [&undo[..], &[cmd::COPY], &search].concat());
+
+        let look = look(&crate::theme::DARK);
+        let toolbar = Toolbar::new(HWND::default(), state);
+        let shown = |width| {
+            toolbar.arrange(width, &look);
+            let shown: Vec<u16> = toolbar.shown.borrow().iter().map(|button| button.command).collect();
+            [cmd::PASTE, cmd::REPLACE].map(|command| shown.contains(&command))
+        };
+        let widths = (400..1600).rev().step_by(10);
+        let steps: Vec<[bool; 2]> = widths.map(shown).collect();
+        assert_eq!((steps[0], steps[steps.len() - 1]), ([true; 2], [false; 2]));
+        assert!(steps.contains(&[false, true]) && !steps.contains(&[true, false]));
+    }
+
+    #[test]
     fn go_to_is_lit_while_it_asks_for_a_line() {
         for asks_line in [false, true] {
             let toolbar = Toolbar::new(HWND::default(), State { kind: Kind::Plain, asks_line, ..state() });
@@ -1028,7 +1070,7 @@ mod tests {
     #[test]
     fn every_command_has_one_button() {
         for state in [state(), code("Rust"), plain()] {
-            let window = join(window_buttons(&state));
+            let window = join(window_buttons(&state, false));
             let all = [window, right_buttons(&state), second_row(&state), find_buttons(&state)];
             let mut commands: Vec<u16> = all.iter().flatten().map(|button| button.command).collect();
             let count = commands.len();
