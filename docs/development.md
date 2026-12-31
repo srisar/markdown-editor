@@ -6,7 +6,8 @@ There is no browser and no user interface framework in it.
 
 ## Build
 
-Needs Rust and the Visual Studio C++ build tools.
+Needs Rust and the Visual Studio C++ build tools. `rust-toolchain.toml` says which version of Rust, and `rustup` gets
+that one by itself. To move to a newer one, change it there and run the tests.
 
 ```bash
 cargo build --release

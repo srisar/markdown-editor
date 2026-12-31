@@ -24,6 +24,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Get the version of Rust in rust-toolchain.toml
+        run: rustup toolchain install
+
       - name: Read the version
         id: version
         run: |
