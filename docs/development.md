@@ -94,8 +94,9 @@ administrator rights. Its script is `installer/stryk.iss`.
 - Suggestions: `core/src/completion.rs` finds the words, `core/src/web.rs` has those of HTML and CSS and where they go,
   `src/app/completing.rs` says when, and `src/suggestions.rs` is
   the small list. It never takes the keyboard from the text.
-- The light bulb: `src/app/hints.rs` says where it appears and what its menu offers, `src/bulb.rs` is the small window
-  over the line number, and `core/src/bulb.rs` counts what is selected and finds web addresses.
+- The light bulb: `src/app/hints.rs` says where it appears and what its menu offers, and `src/bulb.rs` is the small
+  window with it. `core/src/bulb.rs` finds a corner of the selected text where no other text is, counts what is selected
+  and finds web addresses.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the small window that asks for a line, and lists the headings or the functions and classes.
   `core/src/outline.rs` finds those, with a few rules for each language that look at one line after the other.

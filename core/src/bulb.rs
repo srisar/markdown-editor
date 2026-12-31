@@ -75,3 +75,29 @@ pub fn address_at(line: &str, selected: Range<usize>) -> Option<Range<usize>> {
     let has_more = !WEB.iter().any(|web| address.len() <= web.len() && web.starts_with(address));
     (has_more && found.start <= selected.start && selected.end <= found.end).then_some(found)
 }
+
+/// Where the selected text is, or the caret. If there are more lines, it is the one with the caret.
+pub struct Spot {
+    pub left: i32,
+    pub right: i32,
+    pub top: i32,
+    pub bottom: i32,
+}
+
+/// The left and top of a bulb with this `side`, at a corner of the text and where no other text is, as `is_free` says.
+/// The upper right corner is the first choice, also if there is text everywhere.
+pub fn corner(
+    spot: &Spot, side: i32, across: Range<i32>, height: i32, is_free: impl Fn(i32, i32) -> bool,
+) -> (i32, i32) {
+    let (above, before) = (spot.top - side, spot.left - side);
+    let beside = spot.top + (spot.bottom - spot.top - side) / 2;
+    let places = [
+        (spot.right, above), (before, above), (spot.right, beside), (spot.right, spot.bottom), (before, spot.bottom),
+    ];
+    let fits = |(x, y): &(i32, i32)| *x >= across.start && x + side <= across.end && *y >= 0 && y + side <= height;
+    let found = places.iter().find(|place| fits(place) && is_free(place.0, place.1));
+    found.copied().unwrap_or_else(|| {
+        let left = spot.right.min(across.end - side).max(across.start);
+        (left, if above >= 0 { above } else { spot.bottom })
+    })
+}

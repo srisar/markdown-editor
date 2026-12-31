@@ -1,4 +1,4 @@
-use mdcore::bulb::{about, about_word, address_at, short};
+use mdcore::bulb::{Spot, about, about_word, address_at, corner, short};
 
 #[test]
 fn what_is_selected_is_counted() {
@@ -44,4 +44,42 @@ fn web_addresses_are_found_anywhere() {
     // Something else is selected as well.
     let line = "to https://a.example now";
     assert_eq!((address_at(line, 3..20), address_at(line, 0..8)), (Some(3..20), None));
+}
+
+/// Where the bulb goes if there is text in these parts: left, right, top and bottom.
+fn placed(spot: Spot, texts: &[[i32; 4]]) -> (i32, i32) {
+    corner(&spot, 20, 0..400, 200, |x, y| {
+        !texts.iter().any(|[left, right, top, bottom]| x < *right && x + 20 > *left && y < *bottom && y + 20 > *top)
+    })
+}
+
+#[test]
+fn the_bulb_is_at_a_corner_without_text() {
+    let spot = || Spot { left: 100, right: 150, top: 60, bottom: 90 };
+    assert_eq!(placed(spot(), &[]), (150, 40));
+    // The line above is longer, but begins further right.
+    let above = [100, 400, 30, 60];
+    assert_eq!(placed(spot(), &[above]), (80, 40));
+    // It is long enough, so the bulb goes behind the text, into the middle of the line.
+    let above = [0, 400, 30, 60];
+    assert_eq!(placed(spot(), &[above]), (150, 65));
+    let after = [150, 400, 60, 90];
+    assert_eq!(placed(spot(), &[above, after]), (150, 90));
+    assert_eq!(placed(spot(), &[above, after, [130, 400, 90, 120]]), (80, 90));
+    // There is text everywhere.
+    assert_eq!(placed(spot(), &[[0, 400, 0, 200]]), (150, 40));
+}
+
+#[test]
+fn the_bulb_stays_in_sight() {
+    let first = Spot { left: 100, right: 150, top: 0, bottom: 30 };
+    assert_eq!(placed(first, &[]), (150, 5));
+    let first = Spot { left: 100, right: 150, top: 0, bottom: 30 };
+    assert_eq!(placed(first, &[[0, 400, 0, 200]]), (150, 30));
+    let far = Spot { left: 100, right: 395, top: 60, bottom: 90 };
+    assert_eq!(placed(far, &[]), (80, 40));
+    let wide = Spot { left: 0, right: 700, top: 60, bottom: 90 };
+    assert_eq!(placed(wide, &[]), (380, 40));
+    let last = Spot { left: 100, right: 150, top: 170, bottom: 200 };
+    assert_eq!(placed(last, &[[0, 400, 0, 200]]), (150, 150));
 }

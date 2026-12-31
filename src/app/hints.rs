@@ -1,13 +1,13 @@
 //! What the light bulb offers: things that fit what is selected, or the place of the caret.
 use std::ops::Range;
 
-use mdcore::bulb::{about, about_word, address_at, short};
+use mdcore::bulb::{Spot, about, about_word, address_at, corner, short};
 use mdcore::insert::link_at;
 use mdcore::search::is_word;
 
 use super::searching::find_flags;
 use super::*;
-use crate::bulb::Bulb;
+use crate::bulb::{self, Bulb};
 use crate::find_bar::LIMIT;
 
 /// The timer that lights the bulb.
@@ -108,13 +108,8 @@ impl App {
         }
     }
 
-    /// Keeps the bulb beside its line. This is asked for with every change of what is seen.
-    pub(super) fn place_bulb(&self) {
-        let bulb = &self.hints.bulb;
-        if !bulb.is_lit() {
-            return;
-        }
-        let ask = |question, place: usize| self.sci.send(question, 0, place as isize) as i32;
+    /// Where the bulb belongs, within the editor.
+    fn bulb_spot(&self) -> Spot {
         let selected = self.sci.selection();
         let caret = self.sci_caret().1;
         // With whole lines selected, the caret is in the one below them.
@@ -122,24 +117,51 @@ impl App {
             && caret == selected.end
             && caret == self.sci.line_range(self.sci.line_at(caret)).start;
         let caret = if is_below { self.sci.line_range(self.sci.line_at(caret) - 1).end } else { caret };
-        let top = ask(SCI_POINTYFROMPOSITION, caret);
-        let bottom = top + self.sci.send(SCI_TEXTHEIGHT, 0, 0) as i32;
-        let margins = (0..=4).map(|margin| self.sci.send(SCI_GETMARGINWIDTHN, margin, 0) as i32);
-        let has_numbers = self.settings.borrow().line_numbers;
-        // In place of the number, or in the empty room between the margins and the text.
-        let (left, right) = if has_numbers {
-            (0, self.sci.send(SCI_GETMARGINWIDTHN, 0, 0) as i32)
-        } else {
-            let left: i32 = margins.sum();
-            (left, left + self.sci.send(SCI_GETMARGINLEFT, 0, 0) as i32)
+        let place = |at: usize| {
+            let ask = |question| self.sci.send(question, 0, at as isize) as i32;
+            (ask(SCI_POINTXFROMPOSITION), ask(SCI_POINTYFROMPOSITION))
         };
-        let mut client = RECT::default();
-        let mut area = RECT { left, top, right, bottom };
-        unsafe {
-            let _ = GetClientRect(self.sci.hwnd, &mut client);
-            MapWindowPoints(Some(self.sci.hwnd), Some(self.hwnd), std::slice::from_raw_parts_mut((&raw mut area).cast(), 2));
+        let (x, top) = place(caret);
+        let ends = [place(selected.start), place(selected.end)];
+        // A long line can go on in the next row.
+        let (left, right) = if ends.iter().all(|(_, y)| *y == top) { (ends[0].0, ends[1].0) } else { (x, x) };
+        Spot { left, right, top, bottom: top + self.sci.send(SCI_TEXTHEIGHT, 0, 0) as i32 }
+    }
+
+    /// Whether there is no text in a part of the editor.
+    fn is_without_text(&self, area: RECT) -> bool {
+        let middle = (area.top + area.bottom) / 2;
+        [area.left + 1, (area.left + area.right) / 2, area.right - 1].into_iter().all(|x| {
+            let at = self.sci.send(SCI_CHARPOSITIONFROMPOINTCLOSE, x as usize, middle as isize);
+            at < 0 || (self.sci.send(SCI_GETCHARAT, at as usize, 0) as u8).is_ascii_whitespace()
+        })
+    }
+
+    /// Keeps the bulb beside the text it is for. This is asked for with every change of what is seen.
+    pub(super) fn place_bulb(&self) {
+        let bulb = &self.hints.bulb;
+        if !bulb.is_lit() {
+            return;
         }
-        bulb.place((top >= 0 && bottom <= client.bottom).then_some(area));
+        let spot = self.bulb_spot();
+        let mut client = RECT::default();
+        let _ = unsafe { GetClientRect(self.sci.hwnd, &mut client) };
+        if spot.top < 0 || spot.bottom > client.bottom {
+            return bulb.place(None);
+        }
+        let margins: i32 = (0..=4).map(|margin| self.sci.send(SCI_GETMARGINWIDTHN, margin, 0) as i32).sum();
+        // It isn't higher than a line, so that it covers no more than one.
+        let side = self.scale(bulb::SIDE).min(spot.bottom - spot.top);
+        let square = |left, top| RECT { left, top, right: left + side, bottom: top + side };
+        let (left, top) = corner(&spot, side, margins..client.right, client.bottom, |left, top| {
+            self.is_without_text(square(left, top))
+        });
+        let mut area = square(left, top);
+        unsafe {
+            let corners = std::slice::from_raw_parts_mut((&raw mut area).cast(), 2);
+            MapWindowPoints(Some(self.sci.hwnd), Some(self.hwnd), corners);
+        }
+        bulb.place(Some(area));
     }
 
     /// What can be used at this place, if there is anything.
@@ -264,7 +286,11 @@ impl App {
                 let _ = PostMessageW(Some(self.hwnd), WM_KEYDOWN, WPARAM(VK_DOWN.0 as usize), LPARAM(1));
             }
         }
-        let chosen = menu.show(self.hwnd, place.left, place.bottom + self.scale(2), &self.menu_look());
+        // Below the text that it is about.
+        let mut line = POINT { x: 0, y: self.bulb_spot().bottom };
+        let _ = unsafe { ClientToScreen(self.sci.hwnd, &mut line) };
+        let top = place.bottom.max(line.y) + self.scale(2);
+        let chosen = menu.show(self.hwnd, place.left, top, &self.menu_look());
         bulb.set_open(false);
         self.hide_bulb();
         match chosen {

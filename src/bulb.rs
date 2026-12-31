@@ -17,8 +17,8 @@ use crate::tip::Tip;
 
 /// Tells the owner that the bulb was clicked.
 pub const WM_BULB: u32 = WM_APP + 47;
-/// The width and height, at 96 dots per inch. Where there is less room, it is smaller.
-const SIDE: i32 = 22;
+/// The width and height, at 96 dots per inch. In lines that are lower, it is smaller.
+pub const SIDE: i32 = 22;
 /// Below this, the icon is a small one.
 const SMALL: i32 = 20;
 
@@ -73,7 +73,7 @@ impl Bulb {
         }
     }
 
-    /// Puts it into a part of the owner and covers all of that, or hides it while its line is out of sight.
+    /// Puts it into a part of the owner, or hides it while its line is out of sight.
     pub fn place(&self, room: Option<RECT>) {
         if let Some(window) = self.lit() {
             window.place(room);
@@ -179,17 +179,18 @@ impl Window {
 
     unsafe fn draw(&self, dc: HDC, look: &Look, client: RECT) {
         let theme = look.theme();
-        // At the right, where the line number was.
-        let side = look.scale(SIDE).min(client.right).min(client.bottom);
-        let top = (client.bottom - side) / 2;
-        let mut area = RECT { left: client.right - side, top, right: client.right, bottom: top + side };
+        let mut area = client;
         let mut canvas = Canvas::new(client.right, client.bottom);
         canvas.fill(client, &[theme.editor]);
-        if self.is_hot.get() || self.is_open.get() {
-            canvas.shape(area, Round::all(look.scale(4)), &[mix(theme.editor, theme.text, 32)], 256);
-        }
+        // A small button, as there can be text around it.
+        let edge = look.scale(1).max(1);
+        let inner = RECT { left: edge, top: edge, right: client.right - edge, bottom: client.bottom - edge };
+        let is_hot = self.is_hot.get() || self.is_open.get();
+        let [line, back] = if is_hot { [96, 40] } else { [56, 14] };
+        canvas.shape(client, Round::all(look.scale(5)), &[mix(theme.editor, theme.text, line)], 256);
+        canvas.shape(inner, Round::all(look.scale(4)), &[mix(theme.editor, theme.text, back)], 256);
         canvas.show(dc);
-        let font = if side < look.scale(SMALL) { look.small_icons } else { look.icons };
+        let font = if client.bottom < look.scale(SMALL) { look.small_icons } else { look.icons };
         let colour = icons::colour(icons::ALERT, theme.dark).unwrap_or(theme.text);
         let mut units: Vec<u16> = icons::TIP.encode_utf16().collect();
         unsafe {

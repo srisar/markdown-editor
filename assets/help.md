@@ -108,8 +108,9 @@ word.
 
 ## The light bulb
 
-Select something, or click inside quotes or on a link, and a light bulb appears at the left edge of that line. A click on
-it, or **Ctrl+.**, shows how much is selected or how many places a word has, and what can be done with it:
+Select something, or click inside quotes or on a link, and a light bulb appears at a corner of it, where it covers no
+other text if it can. A click on it, or **Ctrl+.**, shows how much is selected or how many places a word has, and what
+can be done with it:
 
 - **A word in code:** go to its definition or its first line, find or replace it as a whole word, or find it in all files
   of the open folder.
