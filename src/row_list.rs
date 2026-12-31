@@ -25,6 +25,8 @@ pub struct RowList {
     told: Told,
     /// Whether nothing is drawn on the screen, as the rows are about to slide.
     is_held: Cell<bool>,
+    /// How it looks, while the whole list slides. Drawing the rows again for each frame would take longer.
+    still: RefCell<Option<Picture>>,
     /// The rows that slide in or out just now.
     folding: RefCell<Option<Folding>>,
 }
@@ -52,6 +54,7 @@ impl RowList {
                 wheel: Cell::default(),
                 told: Told::default(),
                 is_held: Cell::default(),
+                still: RefCell::default(),
                 folding: RefCell::default(),
             })
         }
@@ -63,6 +66,7 @@ impl RowList {
 
     /// Fills the list with this many rows, which can be others than before.
     pub fn fill(&self, count: usize, selected: Option<usize>, first: usize) {
+        self.still.take();
         self.hot.set(None);
         self.ask(WM_SETREDRAW, 0, 0);
         self.count.set(count);
@@ -109,8 +113,24 @@ impl RowList {
         }
     }
 
-    /// Answers `WM_PAINT` while rows are sliding.
+    /// Has the list look as it does now until its rows are others, or `end_still`.
+    pub fn keep_still(&self) {
+        if self.still.borrow().is_none() {
+            self.stop();
+            self.still.replace(Some(Picture::of(self.hwnd)));
+        }
+    }
+
+    pub fn end_still(&self) {
+        self.still.take();
+    }
+
+    /// Answers `WM_PAINT` while rows are sliding, or the whole list.
     pub fn paint_sliding(&self) -> bool {
+        if let Some(still) = self.still.borrow().as_ref() {
+            still.paint(self.hwnd);
+            return true;
+        }
         // Also if no frame came for a while, as in a window that is minimized.
         if self.is_done_sliding() {
             self.stop();

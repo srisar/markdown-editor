@@ -87,6 +87,8 @@ administrator rights. Its script is `installer/stryk.iss`.
   threads of their own, and `src/file_work.rs` changes files.
   `src/app/start_page.rs`: the hints while no file is open. `src/row_list.rs`: a list with drawn rows, for the explorer
   and the panel below the text. `src/motion.rs` lets the rows of a folder slide open and closed.
+- `src/app/sliding.rs`: the explorer and the panel slide in and out. While they do, the text keeps its size and only
+  moves, as wrapping the lines of a long text for each frame would take too long.
 - The panel below the text: `src/app/panel.rs` has the panel, which can get other pages later, and
   `src/app/searching.rs` its page for the search in all files. `src/hunt.rs` reads the files on threads of its own, and
   `core/src/folder_search.rs` finds the lines and has the list of them, with their ticks.

@@ -233,6 +233,10 @@ impl ScrollBar {
         self.state.redraw();
     }
 
+    pub fn window(&self) -> HWND {
+        self.state.hwnd
+    }
+
     /// Puts it into this area of its parent, or hides it.
     pub fn place(&self, area: Option<RECT>) {
         let RECT { left, top, right, bottom } = area.unwrap_or_default();

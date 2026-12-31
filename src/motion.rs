@@ -16,6 +16,8 @@ use windows::core::BOOL;
 pub const WM_FRAME: u32 = WM_APP + 49;
 
 const TIME: Duration = Duration::from_millis(160);
+/// Panels are larger and have a longer way.
+const PANEL_TIME: Duration = Duration::from_millis(200);
 
 /// Whether the user wants to see things move. It is a switch in the settings of Windows.
 pub fn is_wanted() -> bool {
@@ -56,6 +58,16 @@ impl Picture {
         }
     }
 
+    /// Answers `WM_PAINT` with it.
+    pub fn paint(&self, window: HWND) {
+        unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(window, &mut paint);
+            let _ = BitBlt(dc, 0, 0, self.size.0, self.size.1, Some(self.dc), 0, 0, SRCCOPY);
+            let _ = EndPaint(window, &paint);
+        }
+    }
+
     /// Draws what fits between two heights, from as much further down in the picture.
     fn show(&self, dc: HDC, width: i32, (top, bottom): (i32, i32), further: i32) {
         let top = top.max(-further);
@@ -93,14 +105,46 @@ fn size_of(window: HWND) -> (i32, i32) {
     (client.right, client.bottom)
 }
 
+/// Something that slides in or out.
+#[derive(Clone, Copy)]
+pub struct Slide {
+    is_open: bool,
+    /// How much of it was there at the start.
+    from: f64,
+    start: Instant,
+}
+
+impl Slide {
+    /// Somebody who clicks fast turns the one that is `running` around where it is.
+    pub fn new(is_open: bool, running: Option<Slide>) -> Slide {
+        let from = running.map_or(if is_open { 0.0 } else { 1.0 }, |running| running.part());
+        Slide { is_open, from, start: Instant::now() }
+    }
+
+    /// How much of it is there now, from 0 to 1.
+    fn part(&self) -> f64 {
+        let to = if self.is_open { 1.0 } else { 0.0 };
+        self.from + (to - self.from) * eased(self.start.elapsed().as_secs_f64() / PANEL_TIME.as_secs_f64())
+    }
+
+    /// The same of a size in pixels.
+    pub fn part_of(&self, size: i32) -> i32 {
+        (self.part() * size as f64).round() as i32
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.start.elapsed() >= PANEL_TIME
+    }
+}
+
 /// Asks a window for a frame each time that the screen is ready for one, until it is dropped.
-struct Ticker {
+pub struct Ticker {
     is_over: Arc<AtomicBool>,
     is_asked: Arc<AtomicBool>,
 }
 
 impl Ticker {
-    fn new(window: HWND) -> Ticker {
+    pub fn new(window: HWND) -> Ticker {
         let ticker = Ticker { is_over: Arc::default(), is_asked: Arc::default() };
         let (is_over, is_asked, window) = (ticker.is_over.clone(), ticker.is_asked.clone(), window.0 as usize);
         let run = move || {
@@ -122,6 +166,11 @@ impl Ticker {
         // Without it, the movement ends with the next thing that is drawn.
         let _ = thread::Builder::new().spawn(run);
         ticker
+    }
+
+    /// The window is about to show the frame that it was asked for, and can be asked for the next.
+    pub fn is_answered(&self) {
+        self.is_asked.store(false, Ordering::Relaxed);
     }
 }
 
@@ -193,7 +242,7 @@ impl Folding {
     }
 
     pub fn paint(&self, window: HWND) {
-        self.ticker.is_asked.store(false, Ordering::Relaxed);
+        self.ticker.is_answered();
         let (part, scrolled) = self.now();
         let scrolled = scrolled.round() as i32;
         let (dc, (width, bottom)) = (self.frame.dc, self.frame.size);

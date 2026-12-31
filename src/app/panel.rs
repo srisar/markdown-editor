@@ -96,6 +96,8 @@ pub(super) struct Panel {
     opener_tip: Tip,
     /// Whether it is wanted. There can be no room for it.
     is_shown: Cell<bool>,
+    /// How high it is once it is there.
+    height: Cell<i32>,
     hot: Cell<Option<Part>>,
     pressed: Cell<Option<Part>>,
     /// How far from the edge the mouse took it.
@@ -130,6 +132,7 @@ impl Panel {
                 tip: Tip::new(hwnd),
                 opener_tip: Tip::new(parent),
                 is_shown: Cell::default(),
+                height: Cell::default(),
                 hot: Cell::default(),
                 pressed: Cell::default(),
                 grip: Cell::default(),
@@ -185,12 +188,13 @@ impl Panel {
         back.is_some()
     }
 
+    /// With the part that can't be seen while it slides.
     fn size(&self) -> (i32, i32) {
         let mut client = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut client);
         }
-        (client.right, client.bottom)
+        (client.right, self.height.get())
     }
 }
 
@@ -306,9 +310,14 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 }
 
 impl App {
-    /// How high the panel is now, or 0 without one.
+    /// How high the panel is, or 0 without one. While it slides, this is where it goes.
     pub(super) fn panel_height(&self) -> i32 {
-        if !self.panel.is_shown.get() || self.shows_guide() {
+        if self.panel.is_shown.get() { self.high_panel() } else { 0 }
+    }
+
+    /// How high it would be, or 0 if there can't be one.
+    fn high_panel(&self) -> i32 {
+        if self.shows_guide() {
             return 0;
         }
         let room = self.client().bottom - self.scale(STATUS) - self.top();
@@ -326,7 +335,9 @@ impl App {
 
     /// Where the text ends, above the panel and the status bar.
     pub(super) fn text_bottom(&self) -> i32 {
-        self.client().bottom - self.scale(STATUS) - self.panel_height()
+        let slide = self.sliding.panel.get();
+        let panel = slide.map_or_else(|| self.panel_height(), |slide| slide.part_of(self.high_panel()));
+        self.client().bottom - self.scale(STATUS) - panel
     }
 
     pub(super) fn set_panel_look(&self) {
@@ -336,7 +347,9 @@ impl App {
 
     /// Returns false if there is no room for it.
     pub(super) fn show_panel(&self) -> bool {
-        self.panel.is_shown.set(true);
+        if !self.panel.is_shown.replace(true) {
+            self.start_sliding(&self.sliding.panel, true);
+        }
         self.arrange();
         let has_room = self.panel_height() > 0;
         if !has_room {
@@ -352,6 +365,7 @@ impl App {
         }
         self.stop_searching();
         self.drop_other_results();
+        self.start_sliding(&self.sliding.panel, false);
         self.arrange();
         self.look_up();
     }
@@ -439,23 +453,32 @@ impl App {
 
     /// Positions the panel below the text and what is in it.
     pub(super) fn arrange_panel(&self) {
-        let (panel, height) = (&self.panel, self.panel_height());
+        let (panel, height) = (&self.panel, self.high_panel());
+        let (is_wanted, is_moving) = (self.panel_height() > 0, self.sliding.panel.get().is_some());
         let is_full = self.settings.borrow().panel_full_width;
         let across = if is_full { 0..self.client().right } else { self.text_area() };
-        if height == 0 {
-            let had_focus = panel.has_focus();
+        let had_focus = !is_wanted && panel.has_focus();
+        if is_wanted || is_moving {
+            let (top, width) = (self.text_bottom(), across.end - across.start);
+            let seen = (self.client().bottom - self.scale(STATUS) - top).max(0);
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            let before = (panel.size().0, panel.height.replace(height));
+            unsafe {
+                let _ = SetWindowPos(panel.hwnd, None, across.start, top, width, seen, flags);
+            }
+            if self.sliding.is_frame.get() && before == (width, height) {
+                return;
+            }
+        } else {
             unsafe {
                 let _ = ShowWindow(panel.hwnd, SW_HIDE);
             }
-            if had_focus {
-                self.focus_document();
-            }
-            return;
         }
-        let (top, width) = (self.text_bottom(), across.end - across.start);
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        unsafe {
-            let _ = SetWindowPos(panel.hwnd, None, across.start, top, width, height, flags);
+        if had_focus {
+            self.focus_document();
+        }
+        if !is_wanted {
+            return;
         }
         let look = self.menu_look();
         let is_search = panel.page.get() == Page::Search;

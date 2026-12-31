@@ -194,8 +194,16 @@ impl App {
     /// How high the row is, or 0 without one. A single file only has a tab beside the explorer, and on the start page
     /// there is nothing to show in it.
     pub(super) fn tab_bar_height(&self) -> i32 {
-        let has_row = self.tabs.borrow().len() > 1 || self.explorer_width() > 0;
-        if has_row && !self.shows_guide() && !self.is_blank() { self.tab_row_height() } else { 0 }
+        if self.shows_guide() || self.is_blank() {
+            return 0;
+        }
+        let height = self.tab_row_height();
+        match self.sliding.explorer.get() {
+            _ if self.tabs.borrow().len() > 1 => height,
+            Some(slide) => slide.part_of(height),
+            None if self.explorer_width() > 0 => height,
+            None => 0,
+        }
     }
 
     /// The row of tabs is as high as the part of the explorer beside it, with the name of the folder.

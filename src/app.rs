@@ -51,6 +51,7 @@ mod preview_editing;
 mod replacing;
 mod review;
 mod searching;
+mod sliding;
 mod source;
 mod start_page;
 mod tab_bar;
@@ -59,6 +60,7 @@ mod tabs;
 
 use crate::about;
 use crate::bulb::WM_BULB;
+use crate::motion::WM_FRAME;
 use crate::clipboard::{self, Content};
 use crate::code_colours::{CHANGES, FOLD_MARGIN};
 use crate::commands as cmd;
@@ -235,6 +237,7 @@ pub struct App {
     is_splitter_hot: Cell<bool>,
     /// The toolbar button whose menu is open.
     open_menu: Cell<Option<u16>>,
+    sliding: sliding::Sliding,
     /// While this window shows the guide, the view for documents. Nothing can be typed then.
     guide: Cell<Option<View>>,
     /// The place in the text that goes to the top of the preview when that is ready.
@@ -404,6 +407,7 @@ pub fn run() -> Result<()> {
             panel: panel::Panel::new(hwnd, instance)?,
             no_file: Cell::new(true),
             start_page: Default::default(),
+            sliding: Default::default(),
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
@@ -519,6 +523,7 @@ impl App {
                 DragAcceptFiles(window, true);
             }
         }
+        self.stack_parts();
         self.tabs.borrow_mut().push(tabs::Tab::new(self.sci.text()));
         self.sci.send(SCI_SETEOLMODE, eol_mode(self.settings.borrow().new_eol) as usize, 0);
         self.apply_look();
@@ -598,13 +603,20 @@ impl App {
 
     /// From where to where the text and the tabs go, beside the files of a folder.
     fn text_area(&self) -> std::ops::Range<i32> {
-        let (panel, right) = (self.explorer_width(), self.client().right);
-        if self.is_explorer_right() { 0..right - panel } else { panel..right }
+        self.beside_explorer(self.explorer_room())
+    }
+
+    fn beside_explorer(&self, explorer: i32) -> std::ops::Range<i32> {
+        let right = self.client().right;
+        if self.is_explorer_right() { 0..right - explorer } else { explorer..right }
     }
 
     /// Left edge of the divider between editor and preview.
     fn splitter_x(&self) -> i32 {
-        let area = self.text_area();
+        self.splitter_in(&self.text_area())
+    }
+
+    fn splitter_in(&self, area: &std::ops::Range<i32>) -> i32 {
         let width = area.end - area.start;
         let least = self.scale(120).min(width / 2);
         area.start + ((width as f32 * self.settings.borrow().split) as i32).clamp(least, (width - least).max(least))
@@ -647,29 +659,37 @@ impl App {
         let (left, width) = (area.start, area.end - area.start);
         // The panel with the search can go below the explorer too.
         let is_full = self.settings.borrow().panel_full_width;
-        let bottom = if is_full { self.text_bottom() } else { client.bottom - self.scale(STATUS) };
-        self.arrange_explorer(top - tabs, bottom);
+        let lowest = client.bottom - self.scale(STATUS);
+        let is_covered = self.sliding.panel.get().is_some();
+        self.arrange_explorer(top - tabs, if is_full && !is_covered { self.text_bottom() } else { lowest });
         unsafe {
             let shown = if tabs > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let _ = SetWindowPos(
                 self.tab_bar.hwnd, None, left, top - tabs, width, tabs, SWP_NOZORDER | SWP_NOACTIVATE | shown,
             );
         }
-        if tabs > 0 {
+        if tabs > 0 && !(self.sliding.is_frame.get() && before == width) {
             self.place_row((before != width).then(|| self.tab.get()));
         }
         self.arrange_panel();
-        let height = (self.text_bottom() - top).max(0);
-        let (editor, preview) = match self.view() {
+        let seen = (self.text_bottom() - top).max(0);
+        // The panel covers the rest while it slides.
+        let height = if is_covered { (lowest - top).max(0) } else { seen };
+        let sides = |area: &std::ops::Range<i32>| match self.view() {
             _ if self.is_blank() => (None, None),
-            View::Editor => (Some((left, width)), None),
-            View::Preview => (None, Some((left, width))),
+            View::Editor => (Some((area.start, area.end - area.start)), None),
+            View::Preview => (None, Some((area.start, area.end - area.start))),
             View::Split => {
-                let divider = self.splitter_x();
+                let divider = self.splitter_in(area);
                 let right = divider + self.scale(SPLITTER);
-                (Some((left, divider - left)), Some((right, (area.end - right).max(0))))
+                (Some((area.start, divider - area.start)), Some((right, (area.end - right).max(0))))
             }
         };
+        let (editor, preview) = sides(&area);
+        // How wide they are, which is more than can be seen while the explorer slides.
+        let is_moving = self.sliding.explorer.get().is_some();
+        let (editor_size, preview_size) = if is_moving { sides(&self.beside_explorer(0)) } else { (editor, preview) };
+        let width_of = |size: Option<(i32, i32)>| size.map_or(0, |(_, width)| width);
         // Without wrapping, there is room for a bar below, even while all lines are short.
         let bar = self.scale(scroll_bar::ROOM);
         let below = if self.settings.borrow().wrap { 0 } else { bar };
@@ -692,7 +712,8 @@ impl App {
             let (top, bottom) = (top + above, top + height);
             bar.place(area.map(|(x, width)| RECT { left: x, top, right: x + width, bottom }));
         };
-        let map = editor.map_or(0, |(_, width)| self.give_map_room(width));
+        let (last, _) = sides(&self.beside_explorer(self.explorer_width()));
+        let map = last.map_or(0, |(_, width)| self.give_map_room(width));
         // The map has its own bar.
         let side = if map > 0 { map } else { bar };
         let [text, beside] = match editor {
@@ -703,13 +724,18 @@ impl App {
             }
             None => [None, None],
         };
-        place(self.sci.hwnd, text, above, below);
+        self.cut_editor(text.filter(|_| is_moving && preview.is_some()).map(|(_, width)| (width, height)));
+        place(self.sci.hwnd, text.map(|(x, _)| (x, (width_of(editor_size) - side).max(0))), above, below);
         place(self.map.hwnd, beside.filter(|_| map > 0), above, 0);
         place_bar(&self.bars[0], beside.filter(|_| map == 0), above);
-        place_bar(&self.bars[1], text.filter(|_| below > 0), (height - below).max(0));
+        let across = text.filter(|_| below > 0).map(|(x, width)| {
+            let bottom = top + seen;
+            RECT { left: x, top: (bottom - below).max(top), right: x + width, bottom }
+        });
+        self.bars[1].place(across);
         // Until there is something to show, the window's own background looks calmer.
         let preview = preview.filter(|_| self.viewer_ready.get());
-        place(self.viewer.hwnd, preview.map(|(x, width)| (x, (width - bar).max(0))), 0, 0);
+        place(self.viewer.hwnd, preview.map(|(x, _)| (x, (width_of(preview_size) - bar).max(0))), 0, 0);
         place_bar(&self.viewer.bar, preview.map(|(x, width)| (x + width - bar, bar)), 0);
     }
 
@@ -1171,6 +1197,9 @@ impl App {
             let bitmap = CreateCompatibleBitmap(screen, client.right.max(1), client.bottom.max(1));
             let before = SelectObject(dc, bitmap.into());
             SetBkMode(dc, TRANSPARENT);
+            let RECT { left, top, right, bottom } = paint.rcPaint;
+            // Nothing else is shown at the end, and it takes less time without it.
+            IntersectClipRect(dc, left, top, right, bottom);
             let fill = |area: RECT, colour: u32| {
                 let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
                 FillRect(dc, &area, brush);
@@ -3148,6 +3177,7 @@ impl App {
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
+            WM_FRAME => self.next_frame(),
             WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
             WM_GIT_DONE => self.git_done(*unsafe { Box::from_raw(lparam.0 as *mut git::Done) }),
             WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::Branches) }),

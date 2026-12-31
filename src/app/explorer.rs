@@ -298,9 +298,19 @@ extern "system" fn list_procedure(
 impl App {
     // ---- The panel
 
-    /// How wide the panel is now, or 0 without one.
+    /// How wide the panel is, or 0 without one. While it slides, this is where it goes.
     pub(super) fn explorer_width(&self) -> i32 {
-        if !self.explorer.is_shown.get() || self.shows_guide() {
+        if self.explorer.is_shown.get() { self.wide_explorer() } else { 0 }
+    }
+
+    /// How much of the panel can be seen now, as it may be on its way.
+    pub(super) fn explorer_room(&self) -> i32 {
+        self.sliding.explorer.get().map_or_else(|| self.explorer_width(), |slide| slide.part_of(self.wide_explorer()))
+    }
+
+    /// How wide it would be, or 0 if there can't be one.
+    fn wide_explorer(&self) -> i32 {
+        if self.shows_guide() {
             return 0;
         }
         let wanted = self.scale(self.settings.borrow().explorer_width);
@@ -351,23 +361,34 @@ impl App {
 
     /// Positions the panel and what is in it, between the toolbar and the status bar.
     pub(super) fn arrange_explorer(&self, top: i32, bottom: i32) {
-        let (panel, width) = (&self.explorer, self.explorer_width());
-        if width == 0 {
-            let had_focus = panel.has_focus();
-            unsafe {
+        let (panel, width) = (&self.explorer, self.wide_explorer());
+        let (is_wanted, is_moving) = (self.explorer_width() > 0, self.sliding.explorer.get().is_some());
+        let is_there = is_wanted || is_moving;
+        // The outer part of it is beyond the edge of the window while it slides.
+        let room = self.explorer_room();
+        let left = if self.is_explorer_right() { self.client().right - room } else { room - width };
+        let had_focus = !is_wanted && panel.has_focus();
+        unsafe {
+            if is_there {
+                let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                let _ = SetWindowPos(panel.hwnd, None, left, top, width, (bottom - top).max(0), flags);
+            } else {
                 let _ = ShowWindow(panel.hwnd, SW_HIDE);
             }
-            if had_focus {
-                self.focus_document();
-            }
-            return self.end_naming();
         }
-        let left = if self.is_explorer_right() { self.client().right - width } else { 0 };
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        unsafe {
-            let _ = SetWindowPos(panel.hwnd, None, left, top, width, (bottom - top).max(0), flags | SWP_SHOWWINDOW);
+        if had_focus {
+            self.focus_document();
         }
-        self.arrange_rows();
+        if !is_wanted {
+            self.end_naming();
+        }
+        if self.sliding.is_frame.get() {
+            return if is_moving { panel.list.keep_still() };
+        }
+        panel.list.end_still();
+        if is_there {
+            self.arrange_rows();
+        }
     }
 
     /// The rows have the whole width if all of them can be seen.
@@ -406,6 +427,7 @@ impl App {
             if is_shown {
                 let _ = name_window(self.explorer.list.hwnd, "Files");
             }
+            self.start_sliding(&self.sliding.explorer, is_shown);
             self.follow_start_page();
             if self.no_file.get() {
                 // What had the keyboard may be out of sight now.
@@ -493,6 +515,8 @@ impl App {
         self.set_tree(None);
         self.show_explorer(false);
         self.remove_tabs(None);
+        // Without a folder there is nothing to see that could slide out.
+        self.stop_sliding();
         // It was closed on purpose, so it doesn't come back.
         let mut settings = self.settings.borrow_mut();
         (settings.folder, settings.folders) = Default::default();
