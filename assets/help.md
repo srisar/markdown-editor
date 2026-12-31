@@ -85,6 +85,10 @@ save. **File > Settings > Files** switches both off.
 or folder, or take it away. In Windows 11 it is below **Show more options**. Shift and a right click shows that menu at
 once.
 
+The setup can also have Stryk open your markdown and text files, and your source code, with a double click. Files that
+Windows runs or shows in a browser, such as `.bat`, `.py` and `.html`, stay as they are. To pick Stryk for these too,
+use **Choose in Windows settings** on the same page.
+
 ## The minimap
 
 Without a preview beside it, the text has a small picture of itself at its right edge, in place of the scroll bar. The box

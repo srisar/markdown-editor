@@ -73,7 +73,7 @@ Needs Windows 10 (version 1703 or later) or Windows 11, 64-bit.
 It installs for you only, so it needs no administrator rights. To update, run a newer setup; your settings stay. To
 remove it, use **Settings > Apps** in Windows.
 
-To open `.md` and `.txt` files with a double click, tick that in the setup. Later, go to **File > Settings > Windows** and choose it there.
+To open `.md` and `.txt` files or source code with a double click, tick that in the setup. Files that Windows runs or shows in a browser, such as `.bat`, `.py` and `.html`, keep their program. Later, go to **File > Settings > Windows** and choose it there.
 
 Any other file, or a folder, opens with a right click and **Open with Stryk**. In Windows 11 that is below **Show more options**, or use Shift and a right click. A tick in the setup, or the same page of the settings, takes it out of the menu.
 

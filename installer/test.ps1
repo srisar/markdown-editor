@@ -84,7 +84,13 @@ Check 'update keeps both choices' ((Get-Opener .md) -eq 'MarkdownEditor.Document
 Invoke-Quietly $Setup '/TASKS=rightclick'
 Check 'files given back' ((Get-Opener .md) -eq 'Other.Document' -and -not (Get-Opener .txt))
 Check 'right-click menu with the tick' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $false)
-Invoke-Quietly $Setup '/TASKS=rightclick,openfiles'
+Set-Item 'HKCU:\Software\Classes\.css' Other.Sheet -Force
+Invoke-Quietly $Setup '/TASKS=rightclick,openfiles,opensources'
+Check 'opens source files with the tick' ((Get-Opener .rs) -eq 'Stryk.Source' -and (Get-Opener .css) -eq 'Stryk.Source')
+$kept = '.bat', '.cmd', '.ps1', '.py', '.html' | ForEach-Object { Get-Opener $_ }
+Check 'leaves what runs as it is' ($kept -notcontains 'Stryk.Source')
+$types = Get-Associations
+Check 'offered for source files' ($types.'.rs' -eq 'Stryk.Source' -and $types.'.py' -eq 'Stryk.Source')
 
 Copy-Item $exe $oldExe
 Copy-Item $shortcut $oldShortcut
@@ -107,6 +113,7 @@ for ($i = 0; $i -lt 50 -and (Test-Path $app); $i++) { Start-Sleep -Milliseconds 
 Check 'program removed' (-not (Test-Path $app))
 Check 'Start menu entry removed' (-not (Test-Path $shortcut))
 Check 'files given back at the end' ((Get-Opener .md) -eq 'Other.Document' -and -not (Get-Opener .txt))
+Check 'source files given back at the end' ((Get-Opener .css) -eq 'Other.Sheet' -and -not (Get-Opener .rs))
 Check 'file type removed' (-not (Test-Path $command) -and -not (Test-OpenWith))
 Check 'right-click menu removed' (
     (Test-Path -LiteralPath $menu, $folderMenu) -notcontains $true -and -not (Test-Path $anyFile))

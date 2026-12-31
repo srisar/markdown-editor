@@ -12,6 +12,12 @@
 ; From the old name. Windows keeps the user's choice under these, so another name would undo it.
 #define FileType "MarkdownEditor.Document"
 #define TextType "MarkdownEditor.Text"
+#define SourceType "Stryk.Source"
+; Every ending of the languages in core/src/languages.rs, in its order. A test in src/default_app.rs compares them.
+#define Sources ".bat .cmd .c .cs .csx .cpp .cc .cxx .h .hh .hpp .hxx .ino .inl .ipp .ixx .cmake .css .dart .diff .patch .dockerfile .glsl .vert .frag .comp .geom .tesc .tese .go .groovy .gradle .hs .hlsl .fx .hlsli .html .htm .xhtml .cshtml .jsp .aspx .ini .cfg .conf .properties .inf .reg .editorconfig .gitconfig .gitmodules .env .npmrc .flake8 .java .js .mjs .cjs .jsx .json5 .json .jsonc .geojson .webmanifest .ipynb .babelrc .eslintrc .prettierrc .jl .kt .kts .tex .sty .cls .ltx .less .lua .mk .mak .nim .nims .m .mm .pas .pp .dpr .lpr .dpk .pl .pm .php .phtml .php5 .ps1 .psm1 .psd1 .proto .py .pyw .pyi .pyx .r .rb .rake .gemspec .ru .rs .scala .sc .sbt .scss .sh .bash .zsh .ksh .bashrc .bash_profile .bash_aliases .bash_logout .profile .zshrc .zprofile .zshenv .sql .ddl .dml .svelte .swift .toml .ts .mts .cts .tsx .vb .vbs .bas .frm .vba .vue .xml .svg .xsd .xsl .xslt .xaml .axaml .csproj .vbproj .fsproj .vcxproj .props .targets .plist .resx .config .nuspec .rss .atom .kml .gpx .storyboard .xib .wsdl .manifest .yml .yaml .clang-format .clang-tidy .clangd .zig .zon"
+; Those of them that Windows runs, or that open in a browser or as something else than a text. The tick for source code
+; leaves these as they are, as a script that opens in an editor doesn't run any more.
+#define Kept ".bat .cmd .ps1 .reg .inf .py .pyw .pl .rb .lua .sh .bash .vbs .html .htm .xhtml .svg .rss .atom .kml .gpx .mts .ipynb .csproj .vbproj .fsproj .vcxproj"
 #define Capabilities "Software\Stryk\Capabilities"
 
 [Setup]
@@ -46,6 +52,7 @@ OutputBaseFilename=stryk-{#AppVersion}-setup
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: rightclick; Description: "Add ""Open with {#AppName}"" to the right-click menu of files and folders"; GroupDescription: "Files and folders:"
 Name: openfiles; Description: "Open .md, .markdown and .txt files with {#AppName}"; GroupDescription: "Files and folders:"; Flags: unchecked
+Name: opensources; Description: "Open source code files with {#AppName}, such as .rs, .css and .json. Files that run or open in the browser, such as .py and .html, stay as they are"; GroupDescription: "Files and folders:"; Flags: unchecked
 
 [Files]
 Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -68,7 +75,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: none; ValueName: "{#OldName}"; Flags: deletevalue
 Root: HKA; Subkey: "Software\MarkdownEditor"; ValueType: none; Flags: deletekey
 ; Offers the program under "Open with" and in Windows' default apps. Which program opens these files only changes
-; with the tick for it, see SetOpener. src/default_app.rs writes the same for a copy that isn't installed.
+; with the ticks for it, see SetOpener. src/default_app.rs writes the same for a copy that isn't installed.
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "{#Capabilities}"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Stryk"; Flags: uninsdeletekey
 Root: HKA; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
@@ -84,12 +91,27 @@ Root: HKA; Subkey: "Software\Classes\{#TextType}"; ValueType: string; ValueName:
 Root: HKA; Subkey: "Software\Classes\{#TextType}\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
 Root: HKA; Subkey: "Software\Classes\{#TextType}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"
 Root: HKA; Subkey: "Software\Classes\{#TextType}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\{#SourceType}"; ValueType: string; ValueData: "Source code"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#SourceType}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "Source code"
+Root: HKA; Subkey: "Software\Classes\{#SourceType}\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\{#SourceType}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"
+Root: HKA; Subkey: "Software\Classes\{#SourceType}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\{#SourceType}\ScriptEngine"; ValueType: string; ValueData: "JScript"
 Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".md"; ValueData: "{#FileType}"
 Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "{#FileType}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".markdown"; ValueData: "{#FileType}"
 Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "{#FileType}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".txt"; ValueData: "{#TextType}"
 Root: HKA; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: string; ValueName: "{#TextType}"; ValueData: ""; Flags: uninsdeletevalue
+; The same two for each ending of source code.
+#define Ending
+#define Rest
+#sub OfferSource
+  #expr Ending = Copy(Rest, 1, Pos(" ", Rest) - 1)
+Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: "{#Ending}"; ValueData: "{#SourceType}"
+Root: HKA; Subkey: "Software\Classes\{#Ending}\OpenWithProgids"; ValueType: string; ValueName: "{#SourceType}"; ValueData: ""; Flags: uninsdeletevalue
+#endsub
+#for {Rest = Sources + " "; Pos(" ", Rest) > 0; Rest = Copy(Rest, Pos(" ", Rest) + 1)} OfferSource
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
 ; The right-click menus of every file and folder. The first line of each removes it with the program, also if it was
@@ -115,7 +137,7 @@ Root: HKA; Subkey: "Software\Stryk"; ValueType: none; AfterInstall: SetOpeners
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 ; Only the user can change what was chosen in Windows before.
-Filename: "ms-settings:defaultapps?registeredAppUser={#AppName}"; Description: "Another program opens some of these files: choose {#AppName} in the settings of Windows"; Flags: shellexec nowait postinstall skipifsilent; Tasks: openfiles; Check: IsOtherChosen
+Filename: "ms-settings:defaultapps?registeredAppUser={#AppName}"; Description: "Another program opens some of these files: choose {#AppName} in the settings of Windows"; Flags: shellexec nowait postinstall skipifsilent; Tasks: openfiles or opensources; Check: IsOtherChosen
 
 [Code]
 const
@@ -145,7 +167,7 @@ begin
 end;
 
 // Has the program open the files with this ending, or gives them back to what opened them before.
-procedure SetOpener(Ending, Kind: String);
+procedure SetOpener(Ending, Kind, Task: String);
 var
   Now, Old: String;
   IsOurs: Boolean;
@@ -153,7 +175,7 @@ begin
   if not RegQueryStringValue(HKA, Classes + Ending, '', Now) then
     Now := '';
   IsOurs := CompareText(Now, Kind) = 0;
-  if not IsUninstaller and WizardIsTaskSelected('openfiles') then begin
+  if not IsUninstaller and WizardIsTaskSelected(Task) then begin
     if IsOurs then
       exit;
     RegWriteStringValue(HKA, Before, Ending, Now);
@@ -166,12 +188,37 @@ begin
   end;
 end;
 
-// The endings are those in src/default_app.rs.
-procedure SetOpeners;
+// The endings that the tick for source code is about.
+function SourceEndings: TStringList;
+var
+  Kept: TStringList;
+  I: Integer;
 begin
-  SetOpener('.md', '{#FileType}');
-  SetOpener('.markdown', '{#FileType}');
-  SetOpener('.txt', '{#TextType}');
+  Result := TStringList.Create;
+  Result.Delimiter := ' ';
+  Result.DelimitedText := '{#Sources}';
+  Kept := TStringList.Create;
+  Kept.Delimiter := ' ';
+  Kept.DelimitedText := '{#Kept}';
+  for I := Result.Count - 1 downto 0 do
+    if Kept.IndexOf(Result[I]) >= 0 then
+      Result.Delete(I);
+  Kept.Free;
+end;
+
+// The other endings are those in src/default_app.rs.
+procedure SetOpeners;
+var
+  Sources: TStringList;
+  I: Integer;
+begin
+  SetOpener('.md', '{#FileType}', 'openfiles');
+  SetOpener('.markdown', '{#FileType}', 'openfiles');
+  SetOpener('.txt', '{#TextType}', 'openfiles');
+  Sources := SourceEndings;
+  for I := 0 to Sources.Count - 1 do
+    SetOpener(Sources[I], '{#SourceType}', 'opensources');
+  Sources.Free;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
@@ -193,6 +240,16 @@ begin
 end;
 
 function IsOtherChosen: Boolean;
+var
+  Sources: TStringList;
+  I: Integer;
 begin
-  Result := IsChosen('.md', '{#FileType}') or IsChosen('.markdown', '{#FileType}') or IsChosen('.txt', '{#TextType}');
+  Result := WizardIsTaskSelected('openfiles') and (IsChosen('.md', '{#FileType}') or
+    IsChosen('.markdown', '{#FileType}') or IsChosen('.txt', '{#TextType}'));
+  if Result or not WizardIsTaskSelected('opensources') then
+    exit;
+  Sources := SourceEndings;
+  for I := 0 to Sources.Count - 1 do
+    Result := Result or IsChosen(Sources[I], '{#SourceType}');
+  Sources.Free;
 end;
