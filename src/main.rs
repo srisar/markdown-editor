@@ -10,6 +10,7 @@ mod code_colours;
 mod commands;
 mod default_app;
 mod dialog;
+mod file_changes;
 mod file_work;
 mod files;
 mod find_bar;

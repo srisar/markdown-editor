@@ -190,7 +190,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::SEARCH_FILES => SEARCH_FILES,
         cmd::FIND_NEXT => DOWN,
         cmd::FIND_PREVIOUS => UP,
-        cmd::REPLACE => REPLACE,
+        cmd::REPLACE | cmd::REPLACE_FILES => REPLACE,
         cmd::BOLD => BOLD,
         cmd::ITALIC => ITALIC,
         cmd::STRIKE => STRIKE,

@@ -27,6 +27,7 @@ pub mod outline;
 pub mod pages;
 pub mod pairs;
 pub mod quotes;
+pub mod replace;
 pub mod scripts;
 pub mod search;
 pub mod settings;

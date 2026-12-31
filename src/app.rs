@@ -48,6 +48,7 @@ mod minimap;
 mod panel;
 mod plain_text;
 mod preview_editing;
+mod replacing;
 mod review;
 mod searching;
 mod source;
@@ -62,6 +63,7 @@ use crate::clipboard::{self, Content};
 use crate::code_colours::{CHANGES, FOLD_MARGIN};
 use crate::commands as cmd;
 use crate::dialog::Dialog;
+use crate::file_changes;
 use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown, WM_FIELD_PAINTED};
 use crate::folder;
@@ -123,6 +125,8 @@ const WM_REVIEWED: u32 = WM_APP + 43;
 const WM_GIT_DONE: u32 = WM_APP + 44;
 /// `lparam` is a `Box<Vec<String>>`.
 const WM_BRANCHES: u32 = WM_APP + 45;
+/// `lparam` is a `Box<file_changes::Done>`.
+const WM_REPLACED: u32 = WM_APP + 48;
 // The next ones are those of the viewer and of scroll bars.
 /// Shows the tour for new users.
 const WM_SHOW_TOUR: u32 = WM_APP + 40;
@@ -510,7 +514,7 @@ impl App {
             for window in [
                 self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd, self.explorer.hwnd,
                 self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit, self.panel.review.list.hwnd,
-                self.panel.review.hwnd, self.panel.review.edit,
+                self.panel.review.hwnd, self.panel.review.edit, self.panel.replace.edit,
             ] {
                 DragAcceptFiles(window, true);
             }
@@ -2495,6 +2499,7 @@ impl App {
                 menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.item(cmd::SEARCH_FILES, "Find in files…\tCtrl+Shift+F", self.has_folder(), false);
+                menu.item(cmd::REPLACE_FILES, "Replace in files…\tCtrl+Shift+H", self.has_folder(), false);
                 menu.item(cmd::GO_TO, "Go to…\tCtrl+G", !self.is_blank(), false);
                 let has_changes = self.has_changes() && self.view() != View::Preview;
                 menu.item(cmd::NEXT_CHANGE, "Next change\tAlt+F5", has_changes, false);
@@ -2671,6 +2676,7 @@ impl App {
             cmd::EXPLORER_SIDE => self.switch_explorer_side(),
             cmd::FIND_FILE => self.start_finding(),
             cmd::SEARCH_FILES => self.search_files(),
+            cmd::REPLACE_FILES => self.ask_what_to_replace(),
             cmd::PANEL_FULL_WIDTH | cmd::PANEL_TEXT_WIDTH => {
                 self.set_panel_width(command == cmd::PANEL_FULL_WIDTH);
             }
@@ -3145,6 +3151,7 @@ impl App {
             WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
             WM_GIT_DONE => self.git_done(*unsafe { Box::from_raw(lparam.0 as *mut git::Done) }),
             WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::Branches) }),
+            WM_REPLACED => self.files_were_changed(*unsafe { Box::from_raw(lparam.0 as *mut file_changes::Done) }),
             WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
             WM_COMPARED => self.compared(*unsafe { Box::from_raw(lparam.0 as *mut changes::Compared) }),
             WM_SHOW_TOUR => self.show_tour(),
@@ -3190,7 +3197,11 @@ impl App {
                     }
                 }
             }
-            WM_DESTROY => unsafe { PostQuitMessage(0) },
+            WM_DESTROY => {
+                // No file is left out because the program ends.
+                self.panel.replace.wait();
+                unsafe { PostQuitMessage(0) }
+            }
             _ => return None,
         }
         Some(LRESULT(0))

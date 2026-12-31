@@ -245,6 +245,29 @@ its height. The button with the three dots has a menu to give it the full width,
 What a `.gitignore` file lists, such as folders with generated files, is left out too. **Leave out what .gitignore
 lists** in the menu with the three dots changes that.
 
+### Replace in all files
+
+**Edit > Replace in files**, or the small arrow beside **Search** in the panel, shows a second row for the new text.
+Each line then has a box to tick, and shows what goes and what comes. Take out the tick of a line that should stay as it
+is, or that of a file for all of its lines. The button says how many matches will be replaced.
+
+| To | Press |
+| --- | --- |
+| Replace in all files | Ctrl+Shift+H |
+| Take out or set the tick of a line or a file | Space in the list |
+| Go from one box to the next, and to the list | Tab |
+| Replace what is ticked | Ctrl+Enter |
+| Take it back | Ctrl+Z in the list, or **Undo** at the bottom |
+
+- A file that is open in a tab changes there and isn't saved yet, so you can look at it first.
+- All other files change right away, and keep their encoding.
+- **Undo** at the bottom of the panel takes back the last replacement in all files.
+- A file that was changed after the search, or that can't be written, stays as it is, and Stryk names it. The same is
+  true for Undo.
+- The new text goes in as you typed it. With **Aa** off, `City` and `city` both become `town`.
+
+### What is left out
+
 Files that the explorer doesn't show, files that aren't text, and those over 20 MB are left out. So are links to other
 places, and files of OneDrive that aren't on this computer yet. It stops after about 10,000 matches, or
 100,000 files and folders, and says so.

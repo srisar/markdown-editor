@@ -37,7 +37,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked in the text, the minimap and the scroll bar.
-- **Search in all files** of the folder, in a panel below the text that lists the lines while you type.
+- **Search in all files** of the folder, in a panel below the text that lists the lines while you type. Replace what you tick, see each line before it changes, and take it all back with one click.
 - **Source code too:** about 50 languages with colours, from Python and JavaScript to C++ and SQL, also in files of many megabytes. With matching brackets, folding, words that are suggested as you type, a light bulb with what can be done with the selected text, comments by shortcut and indentation that follows the file.
 - **A minimap:** a small picture of the text next to the scroll bar or in place of it, to see where you are and go anywhere with one click.
 - **A plain text editor as well:** `.txt` and other files open as they are, without markdown. Sort lines, change the case, go to a line, see spaces, and change the encoding or the line endings.
@@ -93,7 +93,7 @@ Press **F1** in the program for the [whole guide](assets/help.md). These shortcu
 | Find, or find and replace | Ctrl+F, Ctrl+H |
 | Show the editor, both, or the preview | Ctrl+Shift+1, 2 or 3 |
 | Open a folder, or find a file in it | Ctrl+Shift+O, Ctrl+Shift+P |
-| Search in all files of the folder | Ctrl+Shift+F |
+| Search in all files of the folder, or replace there | Ctrl+Shift+F, Ctrl+Shift+H |
 | Go to the next tab, or close one | Ctrl+Tab, Ctrl+W |
 
 Markdown that you type in the preview works as well: `# `, `- `, `1. `, `> ` or three backticks at the start of a

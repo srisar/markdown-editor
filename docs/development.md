@@ -83,7 +83,9 @@ administrator rights. Its script is `installer/stryk.iss`.
   and the panel below the text.
 - The panel below the text: `src/app/panel.rs` has the panel, which can get other pages later, and
   `src/app/searching.rs` its page for the search in all files. `src/hunt.rs` reads the files on threads of its own, and
-  `core/src/folder_search.rs` finds the lines and has the list of them.
+  `core/src/folder_search.rs` finds the lines and has the list of them, with their ticks.
+  `src/app/replacing.rs` replaces what is ticked: in tabs itself, and in other files with the threads of
+  `src/file_changes.rs`. `core/src/replace.rs` changes a text and knows how to take that back.
   `core/src/ignore.rs` has the rules of `.gitignore` files.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
 - Changes since the last commit: `src/git.rs` asks the Git that is installed, and `core/src/git.rs` reads its answers.

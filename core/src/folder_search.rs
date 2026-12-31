@@ -35,6 +35,8 @@ pub struct Line {
     /// The line without the space before it, or a part of it, and where the matches are in that.
     pub shown: String,
     pub marks: Vec<Range<usize>>,
+    /// How many matches there are, also in what isn't shown.
+    pub count: usize,
 }
 
 /// What was found in one file.
@@ -137,6 +139,17 @@ impl Query {
         }
         found
     }
+
+    /// The matches in the lines that aren't left out. `None` if the text isn't the one any more in which these lines
+    /// were found, when `most` matches were looked for.
+    pub fn chosen(&self, text: &str, lines: &[Line], left_out: &[bool], most: usize) -> Option<Vec<Range<usize>>> {
+        if self.lines(text, most).lines != lines {
+            return None;
+        }
+        let which = lines.iter().zip(left_out).flat_map(|(line, is_out)| std::iter::repeat_n(!is_out, line.count));
+        let places = self.places(text).zip(which);
+        Some(places.filter(|(_, is_chosen)| *is_chosen).map(|(place, _)| place).collect())
+    }
 }
 
 /// Greek has another small letter at the end of a word, for the same large one.
@@ -209,7 +222,7 @@ fn line(text: &str, number: usize, places: &[Range<usize>]) -> Line {
     let to = from + shown.len() - ahead;
     let marks = places.iter().filter(|place| place.end <= to);
     let marks = marks.map(|place| place.start - from + ahead..place.end - from + ahead).collect();
-    Line { number, at: first - start, shown, marks }
+    Line { number, at: first - start, shown, marks, count: places.len() }
 }
 
 /// A file with matches.
@@ -219,6 +232,55 @@ pub struct File {
     pub count: usize,
     /// Whether its lines are listed.
     pub is_open: bool,
+    /// Which lines stay as they are when all others are replaced.
+    pub left_out: Vec<bool>,
+}
+
+/// How many lines of a file are ticked, which are those that something is replaced in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ticks {
+    All,
+    Some,
+    None,
+}
+
+/// The lines of a file, and which of them were left out.
+pub struct LeftOut {
+    path: PathBuf,
+    lines: Vec<Line>,
+    left_out: Vec<bool>,
+}
+
+/// Which lines are left out in a text that is another one now.
+fn carry(before: &[Line], left_out: &[bool], now: &[Line]) -> Vec<bool> {
+    if !left_out.contains(&true) {
+        return vec![false; now.len()];
+    }
+    let is_same = |one: &Line, other: &Line| one.shown == other.shown;
+    let at_number = |line: &Line| {
+        let place = before.binary_search_by_key(&line.number, |line| line.number).ok()?;
+        is_same(&before[place], line).then_some(place)
+    };
+    // Some may be gone, and the others are where they were.
+    if let Some(places) = now.iter().map(at_number).collect::<Option<Vec<_>>>() {
+        return places.into_iter().map(|place| left_out[place]).collect();
+    }
+    let start = before.iter().zip(now).take_while(|(one, other)| is_same(one, other)).count();
+    let rest = before[start..].iter().rev().zip(now[start..].iter().rev());
+    let end = rest.take_while(|(one, other)| is_same(one, other)).count();
+    let (old, new) = (start..before.len() - end, start..now.len() - end);
+    let within = |line: usize| {
+        if old.len() == new.len() {
+            return left_out[line];
+        }
+        old.clone().any(|other| left_out[other] && is_same(&before[other], &now[line]))
+    };
+    let each = |line: usize| match line {
+        _ if line < start => left_out[line],
+        _ if line >= new.end => left_out[line + before.len() - now.len()],
+        _ => within(line),
+    };
+    (0..now.len()).map(each).collect()
 }
 
 /// A row of the list.
@@ -276,7 +338,8 @@ impl Results {
             return;
         }
         let Found { lines, count } = found;
-        self.files.push(File { path, lines, count, is_open: true });
+        let left_out = vec![false; lines.len()];
+        self.files.push(File { path, lines, count, is_open: true, left_out });
         self.list(self.files.len() - 1);
     }
 
@@ -318,7 +381,9 @@ impl Results {
         if found.lines.is_empty() {
             self.files.remove(file);
         } else {
-            (self.files[file].lines, self.files[file].count) = (found.lines, found.count);
+            let file = &mut self.files[file];
+            file.left_out = carry(&file.lines, &file.left_out, &found.lines);
+            (file.lines, file.count) = (found.lines, found.count);
         }
         self.list_all();
     }
@@ -374,6 +439,60 @@ impl Results {
         self.neighbour(Some(row.min(self.rows.len())), false)
     }
 
+    /// Leaves out a line of a file, or all of them, or takes them in again.
+    pub fn leave_out(&mut self, file: usize, line: Option<usize>, is_out: bool) {
+        let left_out = &mut self.files[file].left_out;
+        match line {
+            Some(line) => left_out[line] = is_out,
+            None => left_out.fill(is_out),
+        }
+    }
+
+    pub fn is_left_out(&self, file: usize, line: usize) -> bool {
+        self.files[file].left_out[line]
+    }
+
+    pub fn ticks(&self, file: usize) -> Ticks {
+        let left_out = &self.files[file].left_out;
+        match (left_out.contains(&false), left_out.contains(&true)) {
+            (true, false) => Ticks::All,
+            (true, true) => Ticks::Some,
+            _ => Ticks::None,
+        }
+    }
+
+    /// How many matches aren't left out, and in how many files.
+    pub fn chosen(&self) -> (usize, usize) {
+        let count = |file: &File| {
+            let lines = file.lines.iter().zip(&file.left_out);
+            lines.filter(|(_, is_out)| !**is_out).map(|(line, _)| line.count).sum::<usize>()
+        };
+        let counts = self.files.iter().map(count).filter(|count| *count > 0);
+        counts.fold((0, 0), |(matches, files), count| (matches + count, files + 1))
+    }
+
+    /// What is left out, to do that again after the next search.
+    pub fn left_out(&self) -> Vec<LeftOut> {
+        let files = self.files.iter().filter(|file| file.left_out.contains(&true));
+        files
+            .map(|file| LeftOut {
+                path: file.path.clone(),
+                lines: file.lines.clone(),
+                left_out: file.left_out.clone(),
+            })
+            .collect()
+    }
+
+    /// Does that with the files that are there already, and takes them out of `before`.
+    pub fn leave_out_again(&mut self, before: &mut Vec<LeftOut>) {
+        before.retain(|LeftOut { path, lines, left_out }| {
+            let Some(file) = self.file_at(path) else { return true };
+            let file = &mut self.files[file];
+            file.left_out = carry(lines, left_out, &file.lines);
+            false
+        });
+    }
+
     pub fn summary(&self) -> String {
         let (matches, files) = (self.matches(), self.files.len());
         let name = |count: usize, one: &str, more: &str| {
@@ -388,7 +507,7 @@ impl Results {
     }
 }
 
-fn with_commas(number: usize) -> String {
+pub fn with_commas(number: usize) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {
