@@ -25,6 +25,7 @@ pub mod model;
 pub mod outline;
 pub mod pages;
 pub mod pairs;
+pub mod quotes;
 pub mod scripts;
 pub mod search;
 pub mod settings;

@@ -35,6 +35,8 @@ pub const SHOW_CHANGES: u16 = 323;
 pub const BRANCHES: u16 = 324;
 /// Suggests words that go on from the one at the caret.
 pub const SUGGEST: u16 = 325;
+/// Selects the text in the quotation marks around the caret.
+pub const SELECT_QUOTED: u16 = 326;
 /// Shows or hides spaces, tabs and line ends.
 pub const SPACES: u16 = 70;
 /// What the document is shown as.
@@ -220,7 +222,7 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (a, VK_F5, NEXT_CHANGE), (a | s, VK_F5, PREVIOUS_CHANGE),
         (a, VK_H, HELP_MENU), (ACCEL_VIRT_FLAGS(0), VK_F1, HELP),
         (c, VK_OEM_2, COMMENT), (c, VK_DIVIDE, COMMENT), (c, VK_M, PARTNER),
-        (c, VK_SPACE, SUGGEST),
+        (c, VK_SPACE, SUGGEST), (c, VK_OEM_7, SELECT_QUOTED),
         (c | s, VK_OEM_4, FOLD), (c | s, VK_OEM_6, UNFOLD),
         (a, VK_UP, MOVE_UP), (a, VK_DOWN, MOVE_DOWN),
         (c, VK_OEM_PLUS, ZOOM_IN), (c, VK_ADD, ZOOM_IN), (c, VK_OEM_MINUS, ZOOM_OUT), (c, VK_SUBTRACT, ZOOM_OUT),

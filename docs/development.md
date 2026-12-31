@@ -97,6 +97,7 @@ administrator rights. Its script is `installer/stryk.iss`.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the small window that asks for a line, and lists the headings or the functions and classes.
   `core/src/outline.rs` finds those, with a few rules for each language that look at one line after the other.
+  `core/src/quotes.rs` finds the text in the quotes around the caret.
 - Source code: `core/src/languages.rs` has the languages, how to tell them from a file, and what the style numbers of
   Lexilla mean. `src/code_colours.rs` gives Scintilla the module and the colours, and `src/lexers.cxx` finds a module.
 - The minimap: `src/app/minimap.rs`, with where things are and lead in `core/src/minimap.rs`

@@ -1,6 +1,8 @@
 //! Being a text editor: documents that are plain text or code, tools for any text, and the status bar.
-use mdcore::languages::{Kind, LANGUAGES, kind_by_name, kind_of, search_words};
-use mdcore::lines;
+use std::ops::{Range, RangeInclusive};
+
+use mdcore::languages::{Kind, LANGUAGES, Language, Look, kind_by_name, kind_of, search_words};
+use mdcore::{lines, quotes};
 use mdcore::outline::{self, Place};
 use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
 
@@ -24,6 +26,8 @@ const PART_PAD: i32 = 8;
 /// How much code is coloured and searched for the names in it, in bytes.
 const COLOURED: usize = 1 << 20;
 const SEARCHED: usize = 32 << 20;
+/// How many lines above and below the caret can belong to a text in quotes.
+const FAR: usize = 1000;
 /// How many lines are above what was gone to.
 const ABOVE: isize = 2;
 
@@ -363,6 +367,7 @@ impl App {
             cmd::SHOW_CHANGES => self.show_changes(),
             cmd::BRANCHES => self.ask_for_branches(),
             cmd::SUGGEST => self.ask_for_words(),
+            cmd::SELECT_QUOTED => self.select_quoted(),
             cmd::GO_TO if !self.is_blank() => self.ask_where(),
             cmd::UPPER if can_change => self.change_case(SCI_UPPERCASE),
             cmd::LOWER if can_change => self.change_case(SCI_LOWERCASE),
@@ -406,6 +411,59 @@ impl App {
         menu.item(cmd::MARKDOWN, "Markdown", enabled, kind == Kind::Markdown);
         menu.item(cmd::PLAIN, "Plain text", enabled, kind == Kind::Plain);
         menu.item(cmd::MODE_MENU, "Language…", enabled, matches!(kind, Kind::Code(_)));
+    }
+
+    // ---- Text in quotes
+
+    /// The text in the quotation marks around the caret, or what is around that if it is selected already.
+    pub(super) fn quoted(&self) -> Option<Range<usize>> {
+        if self.is_blank() || self.shows_guide() || self.in_preview() || self.view() == View::Preview {
+            return None;
+        }
+        let selected = self.sci.selection();
+        let lines = self.sci.line_at(selected.start)..=self.sci.line_at(selected.end);
+        let look = |lines: &RangeInclusive<usize>, language: Option<&Language>| {
+            let range = self.sci.line_range(*lines.start()).start..self.sci.line_range(*lines.end()).end;
+            let text = self.sci.text_in(range.clone());
+            // Damaged text has other lengths, so that the places wouldn't fit.
+            let within = selected.start - range.start..selected.end - range.start;
+            let has_lone = language.is_some_and(Language::has_lone_quotes);
+            let is_whole = text.len() == range.len();
+            let found = is_whole.then(|| quotes::around(&text, within, language.is_some(), has_lone));
+            found.flatten().map(|found| found.start + range.start..found.end + range.start)
+        };
+        match self.kind() {
+            // The colours tell whether a line starts within quotes.
+            Kind::Code(language) => {
+                // These colour whole lines like that.
+                let is_plain = matches!(language.lexer, "diff" | "yaml" | "latex");
+                let goes_on = |line: usize| {
+                    let start = self.sci.line_range(line).start;
+                    !is_plain && start > 0 && self.sci.look_at(start - 1) == Look::Str
+                };
+                look(&self.more_lines(lines, goes_on), Some(language))
+            }
+            // What people write is wrapped at any place, but most of it is within a line.
+            _ => look(&lines, None).or_else(|| {
+                let is_empty = |line: usize| self.sci.text_in(self.sci.line_range(line)).trim().is_empty();
+                look(&self.more_lines(lines.clone(), |line| !is_empty(line - 1) && !is_empty(line)), None)
+            }),
+        }
+    }
+
+    /// Adds the lines above and below that belong together: `goes_on` says whether a line goes on from the one above.
+    fn more_lines(&self, lines: RangeInclusive<usize>, goes_on: impl Fn(usize) -> bool) -> RangeInclusive<usize> {
+        let count = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize;
+        let (first, last) = lines.into_inner();
+        let above = (1..=first).rev().take(FAR).take_while(|line| goes_on(*line)).count();
+        let below = (last + 1..count).take(FAR).take_while(|line| goes_on(*line)).count();
+        first - above..=last + below
+    }
+
+    fn select_quoted(&self) {
+        if let Some(range) = self.quoted() {
+            self.sci.select(range);
+        }
     }
 
     // ---- The status bar

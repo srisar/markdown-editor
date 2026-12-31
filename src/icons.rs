@@ -67,6 +67,7 @@ icons! {
     CUT = "\u{EA86}";
     PASTE = "\u{EA6F}";
     SELECT_ALL = "\u{F9F7}";
+    SELECT_TEXT = "\u{EE6D}";
     DUPLICATE = "\u{FDAE}";
     ARROW_UP = "\u{EA25}";
     ARROW_DOWN = "\u{EA16}";
@@ -171,6 +172,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::PASTE => PASTE,
         cmd::DELETE | cmd::TABLE_DELETE => DELETE,
         cmd::SELECT_ALL => SELECT_ALL,
+        cmd::SELECT_QUOTED => SELECT_TEXT,
         cmd::DUPLICATE => DUPLICATE,
         cmd::MOVE_UP => ARROW_UP,
         cmd::MOVE_DOWN => ARROW_DOWN,

@@ -2227,6 +2227,10 @@ impl App {
             menu.item(cmd::DELETE, "Delete\tDel", in_field || (editing && !self.sci.selection().is_empty()), false);
         }
         menu.item(cmd::SELECT_ALL, "Select all\tCtrl+A", true, false);
+        if !in_viewer {
+            let is_quoted = !in_field && self.quoted().is_some();
+            menu.item(cmd::SELECT_QUOTED, "Select text in quotes\tCtrl+'", is_quoted, false);
+        }
         menu.is_textless = is_textless;
         Ok(())
     }

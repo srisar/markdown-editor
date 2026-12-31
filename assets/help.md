@@ -254,6 +254,7 @@ window. **View > Always on top** does the same.
 | Go to a heading, a function or a line | Ctrl+G, or click the line in the status bar |
 | Make comments of lines of code, or turn them back | Ctrl+/ |
 | Go to the matching bracket in code | Ctrl+M |
+| Select the text in the quotes around the caret | Ctrl+' or a right click. Again: with the quotes |
 | Suggest words that start like the one at the caret | Ctrl+Space |
 | Collapse or expand a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
 | UPPER CASE, lower case | Ctrl+Shift+U, Ctrl+U |
