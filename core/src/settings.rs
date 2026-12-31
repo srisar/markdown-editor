@@ -238,6 +238,8 @@ pub struct Settings {
     pub git: bool,
     /// Whether words are suggested while something is written.
     pub suggest_words: bool,
+    /// Whether those of other tabs are among them.
+    pub suggest_from_tabs: bool,
     /// Whether a light bulb shows that something can be done with what is selected.
     pub light_bulb: bool,
     /// The folders with repositories that it may be used in, in small letters.
@@ -329,6 +331,7 @@ impl Default for Settings {
             keep_unsaved: true,
             git: true,
             suggest_words: true,
+            suggest_from_tabs: true,
             light_bulb: true,
             git_folders: Vec::new(),
             open: Vec::new(),
@@ -453,6 +456,7 @@ impl Settings {
                 ("reopen", _) => read_bool(value, &mut s.reopen),
                 ("git", _) => read_bool(value, &mut s.git),
                 ("suggest_words", _) => read_bool(value, &mut s.suggest_words),
+                ("suggest_from_tabs", _) => read_bool(value, &mut s.suggest_from_tabs),
                 ("light_bulb", _) => read_bool(value, &mut s.light_bulb),
                 ("git_folder", _) => s.git_folders.push(value.to_string()),
                 ("keep_unsaved", _) => read_bool(value, &mut s.keep_unsaved),
@@ -541,6 +545,7 @@ impl Settings {
             ("keep_unsaved", self.keep_unsaved),
             ("git", self.git),
             ("suggest_words", self.suggest_words),
+            ("suggest_from_tabs", self.suggest_from_tabs),
             ("light_bulb", self.light_bulb),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),

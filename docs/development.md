@@ -93,7 +93,8 @@ administrator rights. Its script is `installer/stryk.iss`.
   window with the old lines.
 - Suggestions: `core/src/completion.rs` finds the words, `core/src/web.rs` has those of HTML and CSS and where they go,
   `src/app/completing.rs` says when, and `src/suggestions.rs` is
-  the small list. It never takes the keyboard from the text.
+  the small list. It never takes the keyboard from the text. `src/tab_words.rs` collects the words of other tabs on a
+  thread, when they are needed for the first time after a tab was left.
 - `src/ui_font.rs`: the font of menus and buttons, and which installed fonts fit there.
 - The light bulb: `src/app/hints.rs` says where it appears and what its menu offers, and `src/bulb.rs` is the small
   window with it. `core/src/bulb.rs` finds a corner of the selected text where no other text is, counts what is selected

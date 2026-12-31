@@ -95,16 +95,18 @@ wider it is, the bigger is what it shows.
 ## Suggested words
 
 While you type, a list suggests words that start like that: those in the file, the nearest first, and in code also those
-of the language. **Enter** or **Tab** takes the chosen one, the arrows choose another, and **Esc** closes the list for this
-word.
+of the language. Words from your other tabs come last. **Enter** or **Tab** takes the chosen one, the arrows choose
+another, and **Esc** closes the list for this word.
 
 - In code, the list comes after two letters, but not in comments and quotes.
 - In CSS, SCSS and Less, it has the properties, and after a colon their values and the names of colours. In HTML, it has
   the tags after `<`, and their attributes within a tag. Styles and scripts in a page have words of their own.
 - In markdown and plain text, it comes after three letters.
-- **Ctrl+Space** shows the list anywhere, at once.
+- Code gets words from other tabs with code, those in the same language first. Markdown and plain text get them from
+  other tabs with such text. Words of fewer than four letters are left out.
+- **Ctrl+Space** shows the list anywhere, at once, with the words from all tabs.
 
-**File > Settings > Editor** can switch it off, except for **Ctrl+Space**.
+**File > Settings > Editor** can switch it off, except for **Ctrl+Space**, or only leave out the words from other tabs.
 
 ## The light bulb
 

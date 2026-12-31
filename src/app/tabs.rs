@@ -1,18 +1,27 @@
 //! Several documents in one window. `App` has the state of the one in use. That of the others waits in their tabs.
 use std::ffi::CString;
+use std::time::{Duration, Instant};
 
 use mdcore::explorer::moved;
 use mdcore::settings::Spot;
 use mdcore::tabs;
 use mdcore::unsaved::{Head, in_order};
 
+use super::completing::letters_of;
 use super::*;
+use crate::tab_words::{self, Job, Place, Words};
 use crate::unsaved::{self, Answer};
 use crate::viewer::Shown as Preview;
+
+/// How long the words of other tabs are waited for at most, the first time that they are needed: when somebody writes,
+/// and when somebody asks for them. Mostly they are there much sooner.
+const WAIT: [Duration; 2] = [Duration::from_millis(15), Duration::from_millis(150)];
 
 pub(super) struct Tab {
     text: Text,
     state: State,
+    /// Its words, for suggestions in others. They are only collected when they are needed.
+    words: Option<Words>,
 }
 
 enum State {
@@ -56,7 +65,7 @@ struct Away {
 
 impl Tab {
     pub fn new(text: Text) -> Tab {
-        Tab { text, state: State::InUse }
+        Tab { text, state: State::InUse, words: None }
     }
 }
 
@@ -292,7 +301,10 @@ impl App {
             parsed: is_parsed.then(|| self.syntax()),
             in_preview,
         };
-        self.tabs.borrow_mut()[self.tab.get()].state = State::Away(Box::new(away));
+        let tab = &mut self.tabs.borrow_mut()[self.tab.get()];
+        tab.state = State::Away(Box::new(away));
+        // They can be others now.
+        tab.words = None;
         // What is still being parsed belongs to this document.
         self.number.set(self.number.get() + 1);
         self.parsing.set(false);
@@ -515,7 +527,7 @@ impl App {
     fn drop_tab(&self, tab: usize) {
         let mut tabs = self.tabs.borrow_mut();
         let next = tabs::after_closing(self.tab.get(), tab, tabs.len());
-        let Tab { text, state } = tabs.remove(tab);
+        let Tab { text, state, .. } = tabs.remove(tab);
         self.sci.release(text);
         let kept = match state {
             State::Kept(_, file) => Some(file),
@@ -695,7 +707,7 @@ impl App {
                 Ok(file) => State::Unread(PathBuf::from(&files[file]), spots.get(file).copied().unwrap_or_default()),
                 Err(text) => State::Kept(Box::new(heads[text].clone()), texts[text].clone()),
             };
-            Tab { text: self.sci.new_text(), state }
+            Tab { text: self.sci.new_text(), state, words: None }
         };
         self.tabs.borrow_mut().extend(order.into_iter().map(new));
         self.tabs_changed();
@@ -889,6 +901,45 @@ impl App {
             _ => None,
         });
         own.into_iter().chain(others).collect()
+    }
+
+    /// The words of the other tabs, those of the same language first and then those of the nearest tabs. For code, they
+    /// are of code, and for markdown and plain text of such texts, or of all if `is_asked`. Those that aren't known
+    /// yet are collected.
+    pub(super) fn words_of_tabs(&self, is_asked: bool) -> Vec<Words> {
+        let (kind, own) = (self.kind(), self.tab.get());
+        let is_code = |kind: Kind| matches!(kind, Kind::Code(_));
+        let (mut found, mut jobs, mut fresh) = (Vec::new(), Vec::new(), Vec::new());
+        let mut tabs = self.tabs.borrow_mut();
+        for (index, tab) in tabs.iter().enumerate() {
+            let (other, place) = match &tab.state {
+                State::InUse => continue,
+                State::Away(away) => {
+                    let file = || away.path.clone().map(Place::File);
+                    (away.kind, away.unsaved.clone().map(Place::Unsaved).or_else(file))
+                }
+                State::Unread(path, _) => (kind_of(path, ""), Some(Place::File(path.clone()))),
+                State::Kept(head, file) => (head.kind, Some(Place::Kept(file.clone()))),
+            };
+            let Some(place) = place.filter(|_| is_asked || is_code(other) == is_code(kind)) else { continue };
+            let words = tab.words.clone().unwrap_or_default();
+            if tab.words.is_none() {
+                jobs.push(Job { place, letters: letters_of(other), words: words.clone() });
+                fresh.push((index, words.clone()));
+            }
+            found.push(((other != kind, index.abs_diff(own)), words));
+        }
+        if !jobs.is_empty() && tab_words::start(jobs) {
+            let end = Instant::now() + WAIT[is_asked as usize];
+            while fresh.iter().any(|(_, words)| words.get().is_none()) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for (index, words) in fresh {
+                tabs[index].words = Some(words);
+            }
+        }
+        found.sort_by_key(|(order, _)| *order);
+        found.into_iter().map(|(_, words)| words).collect()
     }
 
     fn unsaved_text(&self) -> Option<Arc<str>> {

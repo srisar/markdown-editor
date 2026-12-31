@@ -33,6 +33,7 @@ mod script_fonts;
 mod scroll_bar;
 mod settings_window;
 mod suggestions;
+mod tab_words;
 mod table_grid;
 mod theme;
 mod tip;
