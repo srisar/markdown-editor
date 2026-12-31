@@ -63,8 +63,8 @@ the last folder opens when Stryk starts. The width of the panel for the search i
 
 ## Tabs
 
-With more than one file open, or with the explorer, each has a tab above the text. A dot in front of the name means that
-it isn't saved.
+Each file has a tab above the text, with an icon for its type. A dot in front of it means that it isn't
+saved.
 
 | To | Press |
 | --- | --- |

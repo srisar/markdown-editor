@@ -32,6 +32,8 @@ const SEARCH: i32 = 44;
 const ROW: i32 = 32;
 const ROWS: i32 = 11;
 const PAD: i32 = 12;
+/// The room for an icon before a name.
+const ICON: i32 = 26;
 /// The space around the search box.
 const AROUND: i32 = 7;
 /// The thin bar for scrolling: the room for it, how wide it is, and its least height.
@@ -52,6 +54,8 @@ pub struct List {
     pub title: String,
     /// What each choice is called.
     pub names: Vec<String>,
+    /// An icon before each name, or none at all.
+    pub icons: Vec<&'static str>,
     /// The font to show each name in, for a list of fonts.
     pub fonts: Vec<String>,
     /// Written beside each name, in its font.
@@ -606,7 +610,7 @@ impl Picker<'_> {
             text: if selected { gloss.on_glass } else { theme.text },
         };
         if self.names.fonts.is_empty() {
-            return self.draw_plain_row(item, &self.name(index), row);
+            return self.draw_plain_row(item, &self.name(index), self.names.icons.get(index).copied(), row);
         }
         // Nothing useful can be done if a row can't be drawn; the others still can.
         let _ = self.drawing.row(item, &self.name(index), self.names.fonts.get(index), self.names.sample, row);
@@ -616,7 +620,7 @@ impl Picker<'_> {
 impl Picker<'_> {
     /// Writes a name as in the menus. Unlike DirectWrite, that also finds the letters of other languages where
     /// the font of Windows was replaced by one without them.
-    fn draw_plain_row(&self, item: &DRAWITEMSTRUCT, name: &str, row: Row) {
+    fn draw_plain_row(&self, item: &DRAWITEMSTRUCT, name: &str, icon: Option<&str>, row: Row) {
         let (dc, area) = (item.hDC, item.rcItem);
         let (width, height) = (area.right - area.left, area.bottom - area.top);
         let whole = RECT { left: 0, top: 0, right: width, bottom: height };
@@ -630,8 +634,19 @@ impl Picker<'_> {
         let mut words = RECT { left: area.left + pad, right: area.right - pad, ..area };
         let mut units: Vec<u16> = name.encode_utf16().collect();
         unsafe {
-            let before = SelectObject(dc, self.look.font().into());
             SetBkMode(dc, TRANSPARENT);
+            let before = SelectObject(dc, self.look.small_icons.into());
+            if let Some(icon) = icon {
+                let theme = self.look.theme();
+                let own = icons::colour(icon, theme.dark).filter(|_| self.look.coloured.get() && row.glass.is_none());
+                SetTextColor(dc, COLORREF(bgr(own.unwrap_or(row.text)) as u32));
+                let mut units: Vec<u16> = icon.encode_utf16().collect();
+                DrawTextW(dc, &mut units, &mut words, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            if !self.names.icons.is_empty() {
+                words.left += self.look.scale(ICON);
+            }
+            SelectObject(dc, self.look.font().into());
             SetTextColor(dc, COLORREF(bgr(row.text) as u32));
             DrawTextW(dc, &mut units, &mut words, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
             SelectObject(dc, before);

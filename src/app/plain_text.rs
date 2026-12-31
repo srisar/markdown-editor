@@ -68,6 +68,8 @@ impl App {
             self.leave_preview();
         }
         self.sci.set_kind(kind, self.theme.get());
+        // The icon on its tab.
+        self.tab_bar.redraw();
         self.size_margins();
         self.show_brackets();
         self.map_changed();
@@ -111,9 +113,10 @@ impl App {
         }
         let chosen = kinds.iter().position(|kind| *kind == self.kind());
         let Some(area) = self.status_place(cmd::MODE_MENU) else { return };
+        let icons = kinds.iter().map(|kind| icons::of_kind(*kind)).collect();
         let fonts = Vec::new();
         let title = "languages".into();
-        let list = List { title, names, fonts, sample: "", words, typed: None, can_search: true };
+        let list = List { title, names, icons, fonts, sample: "", words, typed: None, can_search: true };
         self.set_status_hot(Some(cmd::MODE_MENU));
         let picked = picker::pick(self.hwnd, area, &self.menu_look(), &list, chosen);
         self.set_status_hot(None);

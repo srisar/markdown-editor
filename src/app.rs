@@ -530,6 +530,7 @@ impl App {
         self.apply_editor_options();
         if let Some(view) = self.guide.take() {
             self.show_text(include_str!("../assets/help.md"), Encoding::Utf8, None);
+            self.set_kind(Kind::Markdown);
             self.sci.send(SCI_SETREADONLY, 1, 0);
             self.guide.set(Some(view));
             self.settings.borrow_mut().view = View::Preview;
@@ -545,6 +546,9 @@ impl App {
             if reopens && files.is_empty() {
                 self.reopen_folder();
                 self.update_status();
+            }
+            if self.is_untouched() {
+                self.set_kind(Kind::Plain);
             }
         }
         self.update_title();
@@ -1426,9 +1430,12 @@ impl App {
         self.leave_preview();
         // The text that was here is given up.
         self.forget_kept();
-        // A new document is of the kind that was there before, and a file that is only read again stays as it is.
-        let is_other = path.filter(|path| self.path.borrow().as_deref() != Some(path));
-        let kind = is_other.map_or(self.kind(), |path| kind_of(path, content));
+        let kind = match path {
+            None => Kind::Plain,
+            // It is only read again.
+            Some(path) if self.path.borrow().as_deref() == Some(path) => self.kind(),
+            Some(path) => kind_of(path, content),
+        };
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.keep_result(|| self.sci.load(content));
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
@@ -2700,6 +2707,7 @@ impl App {
                     self.add_tab();
                     self.show_text("", Encoding::Utf8, None);
                 }
+                self.set_kind(Kind::Plain);
                 self.set_no_file(false);
                 self.focus_document();
             }

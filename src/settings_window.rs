@@ -358,6 +358,7 @@ pub fn show(
         List {
             title: "fonts".into(),
             names: with(format!("Default ({default})")),
+            icons: Vec::new(),
             fonts: with(default.to_string()),
             sample: "",
             words: Vec::new(),
@@ -624,6 +625,7 @@ impl SettingsWindow<'_> {
         let mut fonts = names.clone();
         fonts[0].clear();
         let choices = List {
+            icons: Vec::new(),
             title: "fonts".into(),
             names,
             fonts,
@@ -664,6 +666,7 @@ impl SettingsWindow<'_> {
         let choices = List {
             title: "fonts".into(),
             names: with(format!("Default ({})", ui_font::DEFAULT)),
+            icons: Vec::new(),
             fonts: with(ui_font::DEFAULT.to_string()),
             sample: "",
             words: Vec::new(),

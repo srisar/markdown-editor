@@ -139,7 +139,7 @@ impl App {
     }
 
     /// Whether the document can give way to another. The guide does, too.
-    fn is_untouched(&self) -> bool {
+    pub(super) fn is_untouched(&self) -> bool {
         let is_empty = self.path.borrow().is_none() && !self.modified() && self.sci.len() == 0;
         self.shows_guide() || is_empty && self.sci.send(SCI_CANUNDO, 0, 0) == 0
     }
@@ -172,6 +172,16 @@ impl App {
         self.sci.send(SCI_SETTABWIDTH, self.settings.borrow().indent as usize, 0);
         // What was found is in the other one.
         self.look_up();
+    }
+
+    /// The icon on a tab, for the kind of document.
+    pub(super) fn tab_icon(&self, tab: usize) -> &'static str {
+        match &self.tabs.borrow()[tab].state {
+            State::InUse => icons::of_kind(self.kind()),
+            State::Away(away) => icons::of_kind(away.kind),
+            State::Unread(path, _) => explorer::file_icon(path),
+            State::Kept(head, _) => icons::of_kind(head.kind),
+        }
     }
 
     /// The names on the tabs.

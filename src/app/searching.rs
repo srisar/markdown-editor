@@ -1157,9 +1157,7 @@ impl App {
         let single = DT_VCENTER | DT_SINGLELINE;
         let state = if file.is_open { icons::DOWN } else { icons::RIGHT };
         let icon = file_icon(&file.path);
-        // In the toolbar, this one has no colour.
-        let kind = if icon == icons::CODE { icons::FILE_CODE } else { icon };
-        let colour = icons::colour(kind, theme.dark).filter(|_| look.coloured.get()).unwrap_or(theme.muted);
+        let colour = icons::colour(icon, theme.dark).filter(|_| look.coloured.get()).unwrap_or(theme.muted);
         unsafe {
             write(dc, state, look.small_icons, arrow, theme.muted, DT_CENTER | single);
             write(dc, icon, look.small_icons, picture, colour, DT_CENTER | single);

@@ -1055,6 +1055,7 @@ impl App {
         let chosen = names.iter().position(|name| Some(name) == current.as_ref());
         let list = List {
             title: "branches".into(),
+            icons: Vec::new(),
             fonts: Vec::new(),
             sample: "",
             words: Vec::new(),

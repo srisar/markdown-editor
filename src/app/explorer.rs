@@ -245,17 +245,7 @@ fn icon_of(row: &Row) -> &'static str {
 pub(super) fn file_icon(path: &Path) -> &'static str {
     match kind_by_name(path) {
         _ if insert::is_picture(path) => icons::PICTURE,
-        Some(Kind::Markdown) => icons::MARKDOWN,
-        Some(Kind::Plain) => icons::PLAIN,
-        Some(Kind::Code(language)) => match language.name {
-            "CSS" | "SCSS" | "Less" => icons::CSS,
-            "HTML" => icons::HTML,
-            "JavaScript" => icons::JAVASCRIPT,
-            "TypeScript" => icons::TYPESCRIPT,
-            "Python" => icons::PYTHON,
-            "JSON" => icons::CODE,
-            _ => icons::FILE_CODE,
-        },
+        Some(kind) => icons::of_kind(kind),
         None => icons::NEW,
     }
 }
@@ -1327,9 +1317,7 @@ impl App {
         let letter = state.map(|(_, letter)| letter).filter(|_| !row.is_folder);
         let quiet = if is_current { gloss.on_glass } else { theme.muted };
         let icon = icon_of(row);
-        // In the toolbar, this one has no colour.
-        let kind = if icon == icons::CODE { icons::FILE_CODE } else { icon };
-        let colour = icons::colour(kind, theme.dark).filter(|_| look.coloured.get() && !is_current).unwrap_or(quiet);
+        let colour = icons::colour(icon, theme.dark).filter(|_| look.coloured.get() && !is_current).unwrap_or(quiet);
         let line = DT_VCENTER | DT_SINGLELINE;
         let left = look.scale(EDGE + STEP * row.depth as i32);
         // Only files are found, and those have no arrow.
