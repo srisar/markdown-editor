@@ -25,6 +25,26 @@ pub const UNIQUE: u16 = 66;
 pub const NO_EMPTY: u16 = 67;
 pub const TRIM: u16 = 68;
 pub const DATE: u16 = 69;
+pub const NEXT_CHANGE: u16 = 320;
+pub const PREVIOUS_CHANGE: u16 = 321;
+/// Use Git in this folder.
+pub const TRUST_GIT: u16 = 322;
+/// The page of the panel with all files that changed.
+pub const SHOW_CHANGES: u16 = 323;
+/// The branches to go to.
+pub const BRANCHES: u16 = 324;
+/// Suggests words that go on from the one at the caret.
+pub const SUGGEST: u16 = 325;
+/// Selects the text in the quotation marks around the caret.
+pub const SELECT_QUOTED: u16 = 326;
+/// The menu of the light bulb, and what only that has. The first place of a word can be where it is defined.
+pub const BULB: u16 = 327;
+pub const WORD_FIRST: u16 = 328;
+pub const WORD_FIND: u16 = 329;
+pub const WORD_REPLACE: u16 = 330;
+pub const COPY_QUOTED: u16 = 331;
+pub const OPEN_LINK: u16 = 332;
+pub const COPY_LINK: u16 = 333;
 /// Shows or hides spaces, tabs and line ends.
 pub const SPACES: u16 = 70;
 /// What the document is shown as.
@@ -171,7 +191,7 @@ pub const TAB: u16 = 300;
 
 /// Whether a command writes in the document. Its shortcut does nothing while the keyboard is somewhere else.
 pub fn writes(command: u16) -> bool {
-    matches!(command, MOVE_UP | MOVE_DOWN | BOLD..=IMAGE | NUMBERS..=TABLE_SIZE | UPPER..=DATE | COMMENT)
+    matches!(command, MOVE_UP | MOVE_DOWN | BOLD..=IMAGE | NUMBERS..=TABLE_SIZE | UPPER..=DATE | COMMENT | SUGGEST)
         || (HEADING..=HEADING + 6).contains(&command)
 }
 
@@ -207,8 +227,10 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (a, VK_Z, WRAP), (a, VK_F, FILE_MENU), (a, VK_E, EDIT_MENU), (a, VK_I, INSERT_MENU), (a, VK_V, VIEW_MENU),
         (a, VK_A, APPEARANCE_MENU),
         (c, VK_P, PRINT), (c, VK_G, GO_TO), (c | s, VK_U, UPPER), (c, VK_U, LOWER), (ACCEL_VIRT_FLAGS(0), VK_F5, DATE),
+        (a, VK_F5, NEXT_CHANGE), (a | s, VK_F5, PREVIOUS_CHANGE),
         (a, VK_H, HELP_MENU), (ACCEL_VIRT_FLAGS(0), VK_F1, HELP),
         (c, VK_OEM_2, COMMENT), (c, VK_DIVIDE, COMMENT), (c, VK_M, PARTNER),
+        (c, VK_SPACE, SUGGEST), (c, VK_OEM_7, SELECT_QUOTED), (c, VK_OEM_PERIOD, BULB),
         (c | s, VK_OEM_4, FOLD), (c | s, VK_OEM_6, UNFOLD),
         (a, VK_UP, MOVE_UP), (a, VK_DOWN, MOVE_DOWN),
         (c, VK_OEM_PLUS, ZOOM_IN), (c, VK_ADD, ZOOM_IN), (c, VK_OEM_MINUS, ZOOM_OUT), (c, VK_SUBTRACT, ZOOM_OUT),
@@ -216,7 +238,8 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (c, VK_TAB, TAB_NEXT), (c | s, VK_TAB, TAB_PREVIOUS), (c, VK_NEXT, TAB_NEXT), (c, VK_PRIOR, TAB_PREVIOUS),
         (c, VK_W, TAB_CLOSE), (c, VK_F4, TAB_CLOSE),
         (c | s, VK_B, EXPLORER), (c | s, VK_O, OPEN_FOLDER), (c | s, VK_P, FIND_FILE),
-        (c | s, VK_F, SEARCH_FILES), (ACCEL_VIRT_FLAGS(0), VK_F4, RESULT_NEXT), (s, VK_F4, RESULT_PREVIOUS),
+        (c | s, VK_F, SEARCH_FILES), (c | s, VK_G, SHOW_CHANGES),
+        (ACCEL_VIRT_FLAGS(0), VK_F4, RESULT_NEXT), (s, VK_F4, RESULT_PREVIOUS),
     ];
     for level in 1..=6 {
         table.push((c, VIRTUAL_KEY(VK_0.0 + level), HEADING + level));

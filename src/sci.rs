@@ -57,6 +57,25 @@ const FOUND: usize = INDICATOR_CONTAINER as usize;
 const FOUND_MORE: usize = FOUND + 3;
 const CURRENT: usize = FOUND + 4;
 const CURRENT_TEXT: usize = FOUND + 5;
+/// For the other places with a word that is selected.
+const SAME: usize = FOUND + 6;
+
+/// The parts of markdown: their colour, and whether they are bold or slanted. All others look like the text.
+pub fn markdown_looks(theme: &Theme) -> [(Tok, u32, bool, bool); 11] {
+    [
+        (Tok::Mark, theme.faint, false, false),
+        (Tok::Heading, theme.heading, true, false),
+        (Tok::Bold, theme.text, true, false),
+        (Tok::Italic, theme.text, false, true),
+        (Tok::BoldItalic, theme.text, true, true),
+        (Tok::Strike, theme.muted, false, false),
+        (Tok::Code, theme.string, false, false),
+        (Tok::Link, theme.accent, false, false),
+        (Tok::Url, theme.muted, false, false),
+        (Tok::Bullet, theme.keyword, true, false),
+        (Tok::Html, theme.muted, false, false),
+    ]
+}
 
 pub struct Sci {
     pub hwnd: HWND,
@@ -151,6 +170,7 @@ impl Sci {
         }
         set(CURRENT, INDIC_STRAIGHTBOX, theme.current, 255, 255);
         set(CURRENT_TEXT, INDIC_TEXTFORE, theme.on_found, 0, 0);
+        set(SAME, INDIC_STRAIGHTBOX, theme.text, 30, 80);
     }
 
     /// What Scintilla forgets when it shows another document.
@@ -209,19 +229,7 @@ impl Sci {
         if self.kind.get() != Kind::Markdown {
             return;
         }
-        for (tok, colour, bold, italic) in [
-            (Tok::Mark, theme.faint, false, false),
-            (Tok::Heading, theme.heading, true, false),
-            (Tok::Bold, theme.text, true, false),
-            (Tok::Italic, theme.text, false, true),
-            (Tok::BoldItalic, theme.text, true, true),
-            (Tok::Strike, theme.muted, false, false),
-            (Tok::Code, theme.string, false, false),
-            (Tok::Link, theme.accent, false, false),
-            (Tok::Url, theme.muted, false, false),
-            (Tok::Bullet, theme.keyword, true, false),
-            (Tok::Html, theme.muted, false, false),
-        ] {
+        for (tok, colour, bold, italic) in markdown_looks(theme) {
             self.send(SCI_STYLESETFORE, tok as usize, bgr(colour));
             self.send(SCI_STYLESETBOLD, tok as usize, bold as isize);
             self.send(SCI_STYLESETITALIC, tok as usize, italic as isize);
@@ -336,6 +344,11 @@ impl Sci {
         self.put_marks(&[FOUND, FOUND_MORE], SCI_INDICATORFILLRANGE, range);
     }
 
+    /// Marks a place that has the word which is selected.
+    pub fn mark_same(&self, range: Range<usize>) {
+        self.put_marks(&[SAME], SCI_INDICATORFILLRANGE, range);
+    }
+
     /// Marks the one of them that is selected.
     pub fn mark_current(&self, range: Range<usize>) {
         self.unmark(range.clone());
@@ -343,7 +356,7 @@ impl Sci {
     }
 
     pub fn unmark(&self, range: Range<usize>) {
-        self.put_marks(&[FOUND, FOUND_MORE, CURRENT, CURRENT_TEXT], SCI_INDICATORCLEARRANGE, range);
+        self.put_marks(&[FOUND, FOUND_MORE, CURRENT, CURRENT_TEXT, SAME], SCI_INDICATORCLEARRANGE, range);
     }
 
     fn put_marks(&self, marks: &[usize], message: u32, range: Range<usize>) {

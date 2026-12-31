@@ -149,7 +149,8 @@ impl App {
         });
         let fonts = Vec::new();
         let title = "languages".into();
-        let list = List { title, names, fonts, sample: "", words, can_type: true, can_search: true };
+        let typed = Some(("Search, or type another name", "Use"));
+        let list = List { title, names, fonts, sample: "", words, typed, can_search: true };
         let picked = picker::pick(self.viewer.hwnd, place.unwrap_or_default(), &self.menu_look(), &list, chosen);
         self.focus_document();
         let tag = match picked {

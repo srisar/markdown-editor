@@ -21,10 +21,17 @@ use crate::default_app;
 use crate::icons;
 use crate::picker::{self, Drawing, List, Picked};
 use crate::theme;
+use crate::ui_font;
 use crate::viewer;
 
 const WIDTH: i32 = 640;
-const HEIGHT: i32 = 520;
+/// As high as the highest page needs. On a small screen, it is less, and the pages scroll.
+const HEIGHT: i32 = 560;
+/// The names of the pages need this much.
+const LEAST_HEIGHT: i32 = 410;
+/// Below the buttons at the bottom, and above them, where the page ends.
+const BELOW: i32 = 12;
+const ABOVE: i32 = 9;
 const SIDE: i32 = 156;
 const PAD: i32 = 20;
 const ROW: i32 = 40;
@@ -86,12 +93,11 @@ const SCRIPT_FONT: i32 = 49;
 const IN_MENU: i32 = 83;
 const FILES_IN: i32 = 84;
 const FOLDERS_IN: i32 = 85;
+const UI_FONT: i32 = 89;
 const FOUND: i32 = 86;
 const PANEL_WIDTH: i32 = 87;
 /// Closes the settings, and shows the tour for new users.
 const TOUR: i32 = 88;
-/// Where the buttons at the bottom are.
-const BOTTOM: i32 = HEIGHT - 12 - FIELD;
 const PLACES: [&str; 2] = ["The window I used last", "A new window"];
 /// Not next to the others, which are followed by `CHECKS`.
 const SCRIPT_TABLE: i32 = 29;
@@ -143,7 +149,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 21] = [
+const CHECKS: [(&str, Get<bool>); 26] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -161,10 +167,15 @@ const CHECKS: [(&str, Get<bool>); 21] = [
     ("Show the row with tools below the menus", |settings| &mut settings.toolbar),
     ("Show the minimap", |settings| &mut settings.minimap),
     ("Show a scroll bar beside the minimap", |settings| &mut settings.minimap_bar),
-    ("Open the files from last time", |settings| &mut settings.reopen),
+    ("Open the files from last time, where I was in them", |settings| &mut settings.reopen),
     ("Show hidden files, .git and node_modules", |settings| &mut settings.explorer_hidden),
     ("Open the last folder", |settings| &mut settings.explorer_reopen),
     ("Scroll past the last line", |settings| &mut settings.scroll_past_end),
+    ("Mark the same word", |settings| &mut settings.same_word),
+    ("Keep text that isn't saved, and don't ask when closing", |settings| &mut settings.keep_unsaved),
+    ("Show what changed since the last commit", |settings| &mut settings.git),
+    ("Suggest words as I type", |settings| &mut settings.suggest_words),
+    ("Show the light bulb", |settings| &mut settings.light_bulb),
 ];
 /// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap,
 /// files, the explorer and the editor again.
@@ -177,6 +188,11 @@ const REOPEN: usize = 17;
 const HIDDEN: usize = 18;
 const LAST_FOLDER: usize = 19;
 const PAST_END: usize = 20;
+const SAME_WORD: usize = 21;
+const KEEP: usize = 22;
+const GIT: usize = 23;
+const SUGGEST: usize = 24;
+const BULB: usize = 25;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -191,6 +207,7 @@ struct SettingsWindow<'a> {
     drawing: Option<Drawing>,
     /// Where the table of languages starts.
     table_top: i32,
+    height: i32,
     page: Cell<usize>,
     wants_tour: Cell<bool>,
     /// What is written for each choice of a language.
@@ -299,7 +316,9 @@ pub fn show(
     owner: HWND, look: Look, settings: &Settings, families: &[String], defaults: [&str; 3],
     script: Option<usize>, page: usize, apply: &dyn Fn(&Settings),
 ) -> Result<bool> {
-    let dialog = Dialog::new(owner, look, "Settings", WIDTH, HEIGHT)?;
+    let height = HEIGHT.min(Dialog::room(owner, &look)).max(LEAST_HEIGHT);
+    let bottom = height - BELOW - FIELD;
+    let dialog = Dialog::new(owner, look, "Settings", WIDTH, height)?;
     let mut settings = settings.clone();
     let mut first = HWND::default();
     for (index, (name, _)) in PAGES.iter().enumerate() {
@@ -308,7 +327,8 @@ pub fn show(
             first = button;
         }
     }
-    dialog.button(TOUR, "Welcome tour", 10, BOTTOM, SIDE - 20)?;
+    dialog.button(TOUR, "Welcome tour", 10, bottom, SIDE - 20)?;
+    dialog.start_body(SIDE, WIDTH - SIDE, bottom - ABOVE)?;
 
     let mut looks = Page::new();
     looks.section(&dialog, icons::LIGHT, "Look", "Light or dark, and the style of the buttons and menus.")?;
@@ -322,13 +342,14 @@ pub fn show(
         let area = [LEFT + index as i32 * SAMPLE_WIDTH, looks.top, SAMPLE_WIDTH, SAMPLE_HEIGHT];
         looks.controls.push(dialog.sample(SAMPLE + index as i32, name, area)?);
     }
+    looks.top += SAMPLE_HEIGHT;
 
     let mut toolbar = Page::new();
     toolbar.section(&dialog, icons::TOOLBAR, "Buttons", "The tools beside the menus and in the row below them.")?;
     toolbar.checks(&dialog, TOOLBAR, &mut settings)?;
 
     let mut fonts = Page::new();
-    fonts.section(&dialog, icons::TEXT_TOOLS, "Text", "A font and its size in points for each part.")?;
+    fonts.section(&dialog, icons::TEXT_TOOLS, "Text", "The font for each part, and the size of text in points.")?;
     let mut sizes = [const { Vec::new() }; 3];
     let choices = defaults.map(|default| {
         let with = |first: String| std::iter::once(first).chain(families.iter().cloned()).collect();
@@ -338,7 +359,7 @@ pub fn show(
             fonts: with(default.to_string()),
             sample: "",
             words: Vec::new(),
-            can_type: false,
+            typed: None,
             can_search: true,
         }
     });
@@ -356,6 +377,11 @@ pub fn show(
         fonts.controls.push(dialog.list(id + 1, &points, size, size_left, top, 66)?);
     }
 
+    let usual = format!("Default ({})", ui_font::DEFAULT);
+    let family = if settings.ui_font.is_empty() { &usual } else { &settings.ui_font };
+    let top = fonts.row(&dialog, "Menus and buttons")?;
+    fonts.controls.push(dialog.button(UI_FONT, family, LEFT + NAME, top, INNER - NAME)?);
+
     let first_chosen = || settings.script_fonts.first().and_then(|(key, _)| scripts::find(key));
     let script = script.or_else(first_chosen).unwrap_or(0);
     let names = SCRIPTS.each_ref().map(|script| format!("{}   {}", script.name, script.sample));
@@ -368,6 +394,7 @@ pub fn show(
     let area = [LEFT + 2, table_top + HEADER, INNER - 4, TABLE_ROWS * TABLE_ROW];
     let empty = "No fonts chosen: Windows finds one for each language.";
     fonts.controls.push(dialog.table(SCRIPT_TABLE, empty, area, TABLE_ROW)?);
+    fonts.top = table_top + HEADER + TABLE_ROWS * TABLE_ROW + APART;
 
     let mut editor = Page::new();
     let widths = INDENTS.map(|width| format!("{width} space{}", if width == 1 { "" } else { "s" }));
@@ -382,10 +409,16 @@ pub fn show(
     editor.two_lists(&dialog, [indent, ends])?;
     editor.section(&dialog, icons::KEYBOARD, "While writing", "What Stryk does for you as you type and copy.")?;
     editor.checks(&dialog, EDITOR, &mut settings)?;
-    editor.checks(&dialog, PAST_END..PAST_END + 1, &mut settings)?;
-    editor.section(&dialog, icons::FIND, "Find", "How the places with what you look for stand out in the text.")?;
+    // Side by side, so that the page isn't higher than the others.
+    editor.check(&dialog, SUGGEST, LEFT, COLUMN, &mut settings)?;
+    editor.top -= CHECK_ROW;
+    editor.check(&dialog, PAST_END, LEFT + INNER - COLUMN, COLUMN, &mut settings)?;
+    editor.section(&dialog, icons::FIND, "Find and select", "How your matches stand out, and help with selected text.")?;
     let chosen = FoundStyle::ALL.iter().position(|(_, style)| *style == settings.found_style).unwrap_or(0);
     editor.list(&dialog, FOUND, "Mark them with", &FOUND_STYLES, chosen)?;
+    editor.check(&dialog, SAME_WORD, LEFT, COLUMN, &mut settings)?;
+    editor.top -= CHECK_ROW;
+    editor.check(&dialog, BULB, LEFT + INNER - COLUMN, COLUMN, &mut settings)?;
 
     let mut markdown = Page::new();
     let ListStyle { bullet, number } = settings.lists;
@@ -450,10 +483,14 @@ pub fn show(
     let mut files = Page::new();
     files.section(&dialog, icons::HISTORY, "When Stryk starts", "The tabs you had open when you closed it.")?;
     files.checks(&dialog, REOPEN..REOPEN + 1, &mut settings)?;
-    let help = "With a double click or a right click. An empty window is used before a new one.";
+    files.checks(&dialog, KEEP..KEEP + 1, &mut settings)?;
+    let help = "With a double or right click. An empty window is used first.";
     files.section(&dialog, icons::NEW_WINDOW, "When you open something in Windows", help)?;
     files.list(&dialog, FILES_IN, "Show files in", &PLACES, settings.files_in_new_window as usize)?;
     files.list(&dialog, FOLDERS_IN, "Show folders in", &PLACES, settings.folders_in_new_window as usize)?;
+    let help = "Beside the lines, in the explorer and in the status bar.";
+    files.section(&dialog, icons::BRANCH, "Git", help)?;
+    files.checks(&dialog, GIT..GIT + 1, &mut settings)?;
 
     let (mut system, mut openers) = (Page::new(), Vec::new());
     let help = "What Windows uses when you double click a file.";
@@ -468,14 +505,16 @@ pub fn show(
     system.section(&dialog, icons::SETTINGS, "Open them with Stryk", help)?;
     system.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, system.top, 220)?);
     system.top += ROW;
-    let help = "For files and folders. In Windows 11, use Show more options or Shift + right click.";
+    let help = "For files and folders. In Windows 11, below Show more options.";
     system.section(&dialog, icons::MOUSE, "Right-click menu in Windows", help)?;
     let (name, on) = ("Open with Stryk", default_app::in_menu());
     system.controls.push(dialog.check_box(IN_MENU, name, on, LEFT - 6, system.top, INNER + 6)?);
+    system.top += CHECK_ROW;
     for id in [SCRIPT, LANGUAGE] {
         dialog.add_search(id, "languages");
     }
-    dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, BOTTOM, 96)?;
+    dialog.end_body();
+    dialog.button(IDCANCEL.0, "Close", WIDTH - PAD - 96, bottom, 96)?;
 
     let window = SettingsWindow {
         settings: RefCell::new(settings),
@@ -486,6 +525,7 @@ pub fn show(
         script: Cell::new(script),
         drawing: Drawing::new(&dialog.look).ok(),
         table_top,
+        height,
         page: Cell::new(0),
         wants_tour: Cell::new(false),
         languages,
@@ -503,6 +543,7 @@ pub fn show(
 impl SettingsWindow<'_> {
     fn show_page(&self, dialog: &Dialog, page: usize) {
         self.page.set(page);
+        dialog.show_body(self.pages[page].top);
         for (index, Page { controls, .. }) in self.pages.iter().enumerate() {
             for control in controls {
                 unsafe {
@@ -585,7 +626,7 @@ impl SettingsWindow<'_> {
             fonts,
             sample: script.sample,
             words: Vec::new(),
-            can_type: false,
+            typed: None,
             can_search: true,
         };
         let chosen = match self.script_font() {
@@ -607,20 +648,46 @@ impl SettingsWindow<'_> {
     }
 
     fn choose_font(&self, dialog: &Dialog, index: usize) {
-        let field = dialog.control(FONT + 2 * index as i32);
-        let choices = &self.choices[index];
         let name = FONTS[index].1(&mut self.settings.borrow_mut()).name.clone();
-        let chosen = match name.as_str() {
+        if let Some(name) = self.pick_font(dialog, FONT + 2 * index as i32, &self.choices[index], &name) {
+            self.change(|settings| FONTS[index].1(settings).name = name);
+        }
+    }
+
+    fn choose_ui_font(&self, dialog: &Dialog) {
+        // The first one is the default of the editor.
+        let families = ui_font::families(&self.choices[0].names[1..]);
+        let with = |first: String| std::iter::once(first).chain(families.iter().cloned()).collect();
+        let choices = List {
+            title: "fonts".into(),
+            names: with(format!("Default ({})", ui_font::DEFAULT)),
+            fonts: with(ui_font::DEFAULT.to_string()),
+            sample: "",
+            words: Vec::new(),
+            typed: None,
+            can_search: true,
+        };
+        let name = self.settings.borrow().ui_font.clone();
+        if let Some(name) = self.pick_font(dialog, UI_FONT, &choices, &name) {
+            // First here, as the other window lets go of the font that this one still has.
+            dialog.set_font(&name);
+            self.change(|settings| settings.ui_font = name);
+        }
+    }
+
+    /// Lets the user choose one instead of `name`, which is empty for the default.
+    fn pick_font(&self, dialog: &Dialog, id: i32, choices: &List, name: &str) -> Option<String> {
+        let field = dialog.control(id);
+        let chosen = match name {
             "" => Some(0),
             name => choices.names.iter().position(|other| other.eq_ignore_ascii_case(name)),
         };
-        let Some(picked) = pick(dialog, FONT + 2 * index as i32, choices, chosen) else { return };
+        let picked = pick(dialog, id, choices, chosen)?;
         unsafe {
             let _ = SetWindowTextW(field, &HSTRING::from(&choices.names[picked]));
             let _ = InvalidateRect(Some(field), None, false);
         }
-        let name = if picked == 0 { String::new() } else { choices.names[picked].clone() };
-        self.change(|settings| FONTS[index].1(settings).name = name);
+        Some(if picked == 0 { String::new() } else { choices.names[picked].clone() })
     }
 
     fn change(&self, change: impl FnOnce(&mut Settings)) {
@@ -664,14 +731,14 @@ impl SettingsWindow<'_> {
         dialog.fill(dc, RECT { left, top: header.bottom - line, right, ..header }, theme.border);
         for (name, left) in ["Language", "Font", "Sample"].iter().zip(COLUMNS) {
             let area = RECT { left: scale(LEFT + 2 + left), ..header };
-            dialog.write(dc, name, area, dialog.look.text, theme.muted, DT_LEFT);
+            dialog.write(dc, name, area, dialog.look.font(), theme.muted, DT_LEFT);
         }
     }
 }
 
 impl Content for SettingsWindow<'_> {
     fn paint(&self, dialog: &Dialog, dc: HDC) {
-        let (side, height) = (dialog.look.scale(SIDE), dialog.look.scale(HEIGHT));
+        let (side, height) = (dialog.look.scale(SIDE), dialog.look.scale(self.height));
         let line = dialog.look.scale(1).max(1);
         if dialog.look.glossy.get() {
             dialog.look.gloss().surface(side, height, 0, height).show(dc);
@@ -682,9 +749,17 @@ impl Content for SettingsWindow<'_> {
         dialog.fill(dc, edge, dialog.look.theme().border);
         let scale = |size| dialog.look.scale(size);
         // The tour is no page like those above it.
-        let top = scale(BOTTOM - 9);
+        let top = scale(self.height - BELOW - FIELD - ABOVE);
         let apart = RECT { left: scale(10), top, right: scale(SIDE - 10), bottom: top + line };
         dialog.fill(dc, apart, dialog.look.theme().border);
+        if dialog.is_body_cut() {
+            let cut = RECT { left: scale(LEFT), right: scale(LEFT + INNER), ..apart };
+            dialog.fill(dc, cut, dialog.look.theme().border);
+        }
+    }
+
+    fn paint_body(&self, dialog: &Dialog, dc: HDC) {
+        let (scale, line) = (|size| dialog.look.scale(size), dialog.look.scale(1).max(1));
         for (icon, top) in &self.pages[self.page.get()].sections {
             let left = scale(LEFT);
             let (top, bottom) = (scale(*top), scale(top + TITLE));
@@ -715,8 +790,8 @@ impl Content for SettingsWindow<'_> {
         let remove = RECT { left: row.right - scale(REMOVE_WIDTH), ..row };
         let [language, family, sample] = COLUMNS.map(|left| row.left + scale(left));
         let words = |left, right| RECT { left, right: right - scale(8), ..row };
-        dialog.write(dc, script.name, words(language, family), dialog.look.text, theme.text, DT_LEFT);
-        dialog.write(dc, font, words(family, sample), dialog.look.text, theme.text, DT_LEFT);
+        dialog.write(dc, script.name, words(language, family), dialog.look.font(), theme.text, DT_LEFT);
+        dialog.write(dc, font, words(family, sample), dialog.look.font(), theme.text, DT_LEFT);
         let is_hot = dialog.is_removing(item.hwndItem, item.itemID as usize);
         if is_hot {
             let size = scale(REMOVE_TILE);
@@ -747,7 +822,7 @@ impl Content for SettingsWindow<'_> {
                 Role::Sample { accent, name: ACCENTS[index], shown: accent == self.settings.borrow().accent() }
             }
             _ if id == TOUR => Role::Page { shown: false, icon: icons::TIP },
-            _ if id == SCRIPT_FONT => Role::Field,
+            _ if id == SCRIPT_FONT || id == UI_FONT => Role::Field,
             _ if (0..FONTS.len() as i32).any(|index| id == FONT + 2 * index) => Role::Field,
             _ => Role::Normal,
         }
@@ -794,6 +869,8 @@ impl Content for SettingsWindow<'_> {
             }
         } else if id == SCRIPT_FONT {
             self.choose_script_font(dialog);
+        } else if id == UI_FONT {
+            self.choose_ui_font(dialog);
         } else if let (SCRIPT, Some(chosen)) = (id, chosen()) {
             self.script.set(chosen);
             self.show_script(dialog);

@@ -1,14 +1,18 @@
 //! Colours for source code in the editor. Lexilla finds the pieces, inside of Scintilla.
 use std::ffi::{CString, c_char, c_void};
+use std::path::Path;
 
+use mdcore::changes::Change;
 use mdcore::folds;
-use mdcore::languages::{Kind, Language, Look, look};
+use mdcore::languages::{Kind, Language, Look, kind_of, look};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
 
 use crate::icons;
 use crate::sci::*;
-use crate::theme::{Theme, bgr};
+use crate::theme::{DARK, Theme, bgr};
 
 unsafe extern "C" {
     /// In `lexers.cxx`. Null if there is no module with that name.
@@ -36,7 +40,11 @@ extern "C" fn fold_end(
 
 /// Scintilla has uses of its own for these styles.
 const RESERVED: std::ops::RangeInclusive<usize> = 32..=39;
-pub const FOLD_MARGIN: usize = 1;
+pub const FOLD_MARGIN: usize = 2;
+/// Between the numbers of the lines and the arrows, the marks for what changed: lines that are other or new, and
+/// deleted ones above a line or below the last one.
+pub const CHANGES: usize = 1;
+const CHANGE_MARKS: [u32; 4] = [1, 2, 3, 4];
 /// The indicators for brackets. The one below them is for what was found, as are some above them, see `sci`.
 const PARTNERS: usize = INDICATOR_CONTAINER as usize + 1;
 const ALONE: usize = PARTNERS + 1;
@@ -51,6 +59,8 @@ const FOLDING: &[(&str, &str)] = &[
     ("fold.preprocessor", "1"),
     ("lexer.rust.fold.at.else", "1"),
 ];
+/// A longer text beside the editor has no colours, in bytes.
+const MOST_BESIDE: usize = 4 << 20;
 /// The highest style that a module uses.
 const LAST: usize = 127;
 
@@ -125,6 +135,11 @@ impl Sci {
 
     /// The margin with the arrows for folding, and the boxes around brackets.
     pub fn configure_code(&self) {
+        self.send(SCI_SETMARGINTYPEN, CHANGES, SC_MARGIN_SYMBOL as isize);
+        let mask: u32 = CHANGE_MARKS.iter().map(|mark| 1 << mark).sum();
+        self.send(SCI_SETMARGINMASKN, CHANGES, mask as isize);
+        self.send(SCI_SETMARGINSENSITIVEN, CHANGES, 1);
+        self.send(SCI_SETMARGINCURSORN, CHANGES, SC_CURSORARROW as isize);
         self.send(SCI_SETMARGINTYPEN, FOLD_MARGIN, SC_MARGIN_SYMBOL as isize);
         self.send(SCI_SETMARGINMASKN, FOLD_MARGIN, SC_MASK_FOLDERS as i32 as isize);
         self.send(SCI_SETMARGINSENSITIVEN, FOLD_MARGIN, 1);
@@ -169,6 +184,56 @@ impl Sci {
         self.send(SCI_STYLESETFORE, STYLE_FOLDDISPLAYTEXT as usize, bgr(theme.faint));
         self.send(SCI_INDICSETFORE, PARTNERS, bgr(theme.accent));
         self.send(SCI_INDICSETFORE, ALONE, bgr(theme.bad));
+    }
+
+    /// The marks for what changed, for lines of this height.
+    pub fn set_change_look(&self, theme: &Theme, width: i32) {
+        for (mark, colour) in CHANGE_MARKS.into_iter().zip(&theme.changes[..2]) {
+            self.send(SCI_MARKERDEFINE, mark as usize, SC_MARK_BAR as isize);
+            self.send(SCI_MARKERSETFORE, mark as usize, bgr(*colour));
+            self.send(SCI_MARKERSETBACK, mark as usize, bgr(*colour));
+        }
+        for mark in CHANGE_MARKS {
+            // Without a margin for them, Scintilla would paint whole lines in their colour.
+            self.send(SCI_MARKERSETALPHA, mark as usize, SC_ALPHA_TRANSPARENT as isize);
+        }
+        let height = self.send(SCI_TEXTHEIGHT, 0, 0) as i32;
+        self.send(SCI_RGBAIMAGESETWIDTH, width as usize, 0);
+        self.send(SCI_RGBAIMAGESETHEIGHT, height as usize, 0);
+        let colour = theme.changes[2];
+        let thick = (width / 4).max(2);
+        for (mark, top) in CHANGE_MARKS[2..].iter().zip([0, height - thick]) {
+            let shown = |y: i32| if (top..top + thick).contains(&y) { 255 } else { 0 };
+            let pixel = |y: i32| [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8, shown(y)];
+            let image: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |_| pixel(y))).collect();
+            self.send(SCI_MARKERDEFINERGBAIMAGE, *mark as usize, image.as_ptr() as isize);
+        }
+    }
+
+    /// Whether some line has a mark for a change.
+    pub fn has_change_marks(&self) -> bool {
+        let mask: u32 = CHANGE_MARKS.iter().map(|mark| 1 << mark).sum();
+        self.send(SCI_MARKERNEXT, 0, mask as isize) >= 0
+    }
+
+    /// Marks these changes, and no others.
+    pub fn mark_changes(&self, changes: &[Change]) {
+        for mark in CHANGE_MARKS {
+            self.send(SCI_MARKERDELETEALL, mark as usize, 0);
+        }
+        let last = self.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
+        let [other, new, above, below] = CHANGE_MARKS;
+        for change in changes {
+            if change.new.is_empty() {
+                let mark = if change.new.start > last { below } else { above };
+                self.send(SCI_MARKERADD, change.new.start.min(last), mark as isize);
+                continue;
+            }
+            let mark = if change.old.is_empty() { new } else { other };
+            for line in change.new.clone() {
+                self.send(SCI_MARKERADD, line, mark as isize);
+            }
+        }
     }
 
     /// Hides the lines of the block that starts at `line`.
@@ -272,15 +337,44 @@ fn colour(theme: &Theme, look: Look) -> u32 {
     }
 }
 
+/// The styles of a text, one for each byte, as the editor would give them to a file with this name. For a text beside the
+/// editor, on any thread. `None` if it has no colours.
+pub fn styles_of(path: &Path, text: &str) -> Option<(Kind, Vec<u8>)> {
+    let kind = kind_of(path, text);
+    if kind == Kind::Plain || text.is_empty() || text.len() > MOST_BESIDE {
+        return None;
+    }
+    let sci = Sci::new(HWND_MESSAGE, unsafe { GetModuleHandleW(None) }.ok()?.into()).ok()?;
+    sci.load(text);
+    // The colours themselves come later, as the theme can change.
+    sci.set_kind(kind, &DARK);
+    if kind == Kind::Markdown { sci.style_to(sci.len()) } else { sci.colour_to(sci.len()) }
+    let is_whole = sci.len() == text.len();
+    let styles = (0..text.len()).map(|at| sci.send(SCI_GETSTYLEINDEXAT, at, 0) as u8).collect();
+    unsafe {
+        let _ = DestroyWindow(sci.hwnd);
+    }
+    is_whole.then_some((kind, styles))
+}
+
+/// The colour of one of these styles.
+pub fn colour_of(theme: &Theme, kind: Kind, style: u8) -> u32 {
+    match kind {
+        Kind::Code(language) => colour(theme, look(language.lexer, style)),
+        _ => {
+            let looks = markdown_looks(theme);
+            looks.iter().find(|(tok, ..)| *tok as u8 == style).map_or(theme.text, |(_, colour, ..)| *colour)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{DARK, LIGHT};
+    use crate::theme::LIGHT;
     use mdcore::comments;
     use mdcore::languages::{LANGUAGES, named};
     use mdcore::style::Tok;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
 
     fn with_editor<R>(run: impl FnOnce(&Sci) -> R) -> R {
         unsafe {
@@ -684,5 +778,34 @@ mod tests {
                 assert!(contrast >= 4.5, "{look:?} has only {contrast:.2}, dark {}", theme.dark);
             }
         }
+    }
+
+    #[test]
+    fn a_text_beside_the_editor_has_the_same_colours() {
+        let text = "// é\nfn a() -> u8 { \"x\"; 12 }\r\n";
+        let (kind, styles) = styles_of(Path::new("a.rs"), text).unwrap();
+        let of = |part: &str| colour_of(&DARK, kind, styles[text.find(part).unwrap()]);
+        assert_eq!(styles.len(), text.len());
+        assert_eq!([of("//"), of("fn"), of("\"x"), of("12"), of("{")], [
+            DARK.comment, DARK.keyword, DARK.string, DARK.number, DARK.text,
+        ]);
+        let text = "# Title\n\ntext `code`\n";
+        let (kind, styles) = styles_of(Path::new("a.md"), text).unwrap();
+        let of = |part: &str| colour_of(&LIGHT, kind, styles[text.find(part).unwrap()]);
+        assert_eq!([of("Title"), of("text"), of("code")], [LIGHT.heading, LIGHT.text, LIGHT.string]);
+        assert!(styles_of(Path::new("a.txt"), "fn a() {}").is_none() && styles_of(Path::new("a.rs"), "").is_none());
+    }
+
+    #[test]
+    fn colours_come_on_several_threads_at_once() {
+        std::thread::scope(|scope| {
+            for name in ["a.rs", "a.py", "a.md", "a.ts", "a.html", "a.css"] {
+                scope.spawn(move || {
+                    for _ in 0..10 {
+                        assert!(styles_of(Path::new(name), &"def a(): # x\n".repeat(50)).is_some());
+                    }
+                });
+            }
+        });
     }
 }

@@ -6,12 +6,13 @@ use mdcore::folder_search::{File, Line, Near, Query, Results, Row};
 use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
 
 use super::explorer::{file_icon, track_leaving, write};
-use super::panel::{ICON, hover_colour};
+use super::panel::{ICON, Page, hover_colour};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
 use crate::folder::Walk;
 use crate::gloss::{EDGE, ROUND};
 use crate::hunt::{self, Catch, Job, LIMIT};
+use crate::menu::text_size;
 use crate::picker::{keep_steady, name_window, paint_cue};
 
 /// Sizes at 96 dots per inch: a row, the room for the arrow and for the icon of a file, and the letters of a line.
@@ -163,7 +164,7 @@ impl Search {
         unsafe {
             let before = self.font.replace(CreateFontIndirectW(&font));
             let _ = DeleteObject(before.into());
-            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1)));
+            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(look.font().0 as usize)), Some(LPARAM(1)));
         }
     }
 
@@ -291,6 +292,7 @@ impl App {
                 }
             }
         }
+        self.set_panel_page(Page::Search);
         if self.show_panel() {
             search.focus(true);
             self.run_search();
@@ -371,7 +373,7 @@ impl App {
         self.list_results(None, 0);
         if !self.has_folder() {
             self.hide_panel();
-        } else if self.is_panel_shown() {
+        } else if self.is_page_shown(Page::Search) {
             self.run_search();
         }
     }
@@ -492,7 +494,7 @@ impl App {
     /// Whether what was typed isn't found yet, or the line where the user was. Then it goes on when that is there.
     fn waits_for_results(&self, go: Go) -> bool {
         let search = &self.panel.search;
-        if self.is_panel_shown() && search.asked() != *search.query.borrow() {
+        if self.is_page_shown(Page::Search) && search.asked() != *search.query.borrow() {
             // It was typed just now.
             self.run_search();
         }
@@ -564,7 +566,7 @@ impl App {
     /// The text of the document in use is different, and so is what was found in it.
     fn search_text_again(&self) {
         let search = &self.panel.search;
-        if !self.is_panel_shown() {
+        if !self.is_page_shown(Page::Search) {
             return;
         }
         if search.walk.borrow().is_some() {
@@ -623,7 +625,7 @@ impl App {
 
     /// What to look for in the texts while the panel is open, and how.
     pub(super) fn searched_in_files(&self) -> Option<(String, bool, bool)> {
-        self.panel.search.query.borrow().clone().filter(|_| self.is_panel_shown())
+        self.panel.search.query.borrow().clone().filter(|_| self.is_page_shown(Page::Search))
     }
 
     // ---- The list
@@ -650,7 +652,8 @@ impl App {
         let is_long = count as i32 * self.scale(ROW) > height;
         let bar = RECT { left: room.right - self.scale(scroll_bar::ROOM), ..room };
         let right = if is_long { bar.left } else { room.right };
-        let shown = if count > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+        let is_shown = count > 0 && self.panel.page.get() == Page::Search;
+        let shown = if is_shown { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
         unsafe {
             let had_focus = GetFocus() == list.hwnd;
             let flags = SWP_NOZORDER | SWP_NOACTIVATE | shown;
@@ -662,7 +665,7 @@ impl App {
                 }
             }
         }
-        list.bar.place(is_long.then_some(bar));
+        list.bar.place((is_long && is_shown).then_some(bar));
         // In a higher panel, more of the first rows can be seen.
         list.scroll_to(list.scroll().first);
     }
@@ -1044,11 +1047,11 @@ impl App {
         unsafe {
             write(dc, state, look.small_icons, arrow, theme.muted, DT_CENTER | single);
             write(dc, icon, look.small_icons, picture, colour, DT_CENTER | single);
-            write(dc, &name, look.text, name_area, theme.text, single | DT_END_ELLIPSIS);
+            write(dc, &name, look.font(), name_area, theme.text, single | DT_END_ELLIPSIS);
             if shows_folder {
-                write(dc, &folder, look.text, folder_area, theme.muted, single | DT_PATH_ELLIPSIS);
+                write(dc, &folder, look.font(), folder_area, theme.muted, single | DT_PATH_ELLIPSIS);
             }
-            write(dc, &count, look.text, badge, theme.muted, DT_CENTER | single);
+            write(dc, &count, look.font(), badge, theme.muted, DT_CENTER | single);
         }
     }
 
@@ -1071,7 +1074,7 @@ impl App {
             let area = RECT { left: guide + look.scale(5), right: width - look.scale(EDGE), ..whole };
             canvas.shape(area, Round::all(look.scale(ROUND)), &[behind], 256);
         }
-        let (extent, letters) = (|text: &str| width_of(dc, font, text), &line.shown);
+        let (extent, letters) = (|text: &str| text_size(dc, font, text).cx, &line.shown);
         let left = guide + look.scale(INDENT);
         let number = RECT { left, right: left + extent(&"9".repeat(digits.max(3))), ..whole };
         let right = width - look.scale(EDGE + 6);
@@ -1093,17 +1096,6 @@ impl App {
             write(dc, letters, font, text, theme.text, single);
         }
     }
-}
-
-fn width_of(dc: HDC, font: HFONT, text: &str) -> i32 {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let mut size = SIZE::default();
-    unsafe {
-        let before = SelectObject(dc, font.into());
-        let _ = GetTextExtentPoint32W(dc, &units, &mut size);
-        SelectObject(dc, before);
-    }
-    size.cx
 }
 
 /// What the editor is asked to look for with these options.

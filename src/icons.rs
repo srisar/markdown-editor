@@ -67,6 +67,9 @@ icons! {
     CUT = "\u{EA86}";
     PASTE = "\u{EA6F}";
     SELECT_ALL = "\u{F9F7}";
+    SELECT_TEXT = "\u{EE6D}";
+    OPEN_LINK = "\u{EA99}";
+    TO_TOP = "\u{EC8B}";
     DUPLICATE = "\u{FDAE}";
     ARROW_UP = "\u{EA25}";
     ARROW_DOWN = "\u{EA16}";
@@ -133,6 +136,7 @@ icons! {
     FOLDER_OPEN = "\u{FAF7}";
     EXPLORER = "\u{EADA}";
     PIN = "\u{EC9C}";
+    BRANCH = "\u{EAB2}";
     FILE_CODE = "\u{EBD0}";
     CSS = "\u{ED6B}";
     HTML = "\u{ED6C}";
@@ -170,6 +174,13 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::PASTE => PASTE,
         cmd::DELETE | cmd::TABLE_DELETE => DELETE,
         cmd::SELECT_ALL => SELECT_ALL,
+        cmd::SELECT_QUOTED => SELECT_TEXT,
+        cmd::COPY_QUOTED | cmd::COPY_LINK => COPY,
+        cmd::OPEN_LINK => OPEN_LINK,
+        cmd::WORD_FIRST => TO_TOP,
+        cmd::WORD_FIND => FIND,
+        cmd::WORD_REPLACE => REPLACE,
+        cmd::BULB => TIP,
         cmd::DUPLICATE => DUPLICATE,
         cmd::MOVE_UP => ARROW_UP,
         cmd::MOVE_DOWN => ARROW_DOWN,
@@ -275,6 +286,8 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         WINDOW | MOUSE => [0x6A37C2, 0xC3A2FF],
         FIND | REPLACE | SEARCH_FILES | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
         ROW_ABOVE | ROW_BELOW | COLUMN_BEFORE | COLUMN_AFTER => [0x0B6E63, 0x5CCFB4],
+        OPEN_LINK => [0x0A55B8, 0x6CAEFF],
+        TO_TOP => [0x6A37C2, 0xC3A2FF],
         UPDATES | BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],
         HELP | QUOTE | CODE_BLOCK | FOOTNOTE | DARK | COLOURS | IMPORTANT => [0x6A37C2, 0xC3A2FF],
         EDITOR => [0xB3421B, 0xFF9D7A],

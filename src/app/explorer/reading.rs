@@ -150,6 +150,7 @@ impl App {
         if changed.number != panel.number.get() {
             return;
         }
+        self.ask_git_later();
         // The search finds hidden files, too, if they are shown.
         let shows_hidden = self.settings.borrow().explorer_hidden;
         if changed.changes.as_ref().is_some_and(|changes| changes.is_all || changes.is_seen || shows_hidden) {

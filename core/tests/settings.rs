@@ -17,6 +17,7 @@ fn settings_round_trip() {
         editor_font: Font { name: "Fira Code = é".into(), size: 14 },
         preview_font: Font { name: "Georgia".into(), size: 13 },
         code_font: Font { name: String::new(), size: 9 },
+        ui_font: "Trebuchet MS".into(),
         indent: 2,
         new_eol: Eol::Lf,
         close_brackets: false,
@@ -25,6 +26,7 @@ fn settings_round_trip() {
         copy_line: true,
         typewriter: true,
         scroll_past_end: false,
+        same_word: false,
         syntax: Syntax { links: false, subscript: true, superscript: true, highlight: true, alerts: false, smart: true },
         lists: ListStyle { bullet: '+', number: ')' },
         code_numbers: true,
@@ -50,11 +52,18 @@ fn settings_round_trip() {
         files_in_new_window: true,
         folders_in_new_window: false,
         reopen: true,
+        keep_unsaved: false,
+        git: false,
+        suggest_words: false,
+        light_bulb: false,
+        git_folders: vec![r"d:\a=b".into(), "d:/x".into()],
         open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
         front: 1,
+        spots: vec![Spot { line: 4, column: 12, top: 2 }, Spot::default()],
         explorer: false,
         explorer_width: 300,
         panel_height: 180,
+        changes_width: 333,
         panel_full_width: false,
         search_ignored: true,
         explorer_side: Side::Right,
@@ -142,6 +151,7 @@ fn the_explorer_has_limits() {
     assert_eq!((s.explorer_width, s.explorer_side, s.explorer_one_click), (140, Side::Left, false));
     assert_eq!(Settings::parse("explorer_width=99999").explorer_width, 2000);
     assert_eq!(Settings::parse("panel_height=1").panel_height, 90);
+    assert_eq!(Settings::parse("changes_width=1").changes_width, 120);
 }
 
 #[test]
@@ -230,15 +240,26 @@ fn only_known_scripts_have_a_font() {
 
 #[test]
 fn without_reopening_no_open_files_are_kept() {
-    let s = Settings { open: vec!["D:/secret.md".into()], front: 1, ..Settings::default() };
+    let s = Settings { reopen: false, open: vec!["D:/secret.md".into()], front: 1, ..Settings::default() };
     assert!(!s.serialize().contains("secret"));
     assert_eq!(Settings::parse("open=a.md\nreopen=0\n").open, Vec::<String>::new());
 }
 
 #[test]
+fn files_open_again_where_they_were() {
+    // Nobody has to switch it on.
+    let s = Settings::parse("open=a.md\nopen=b.md\nopen_at=7:3:5\nopen_at=x\n");
+    assert_eq!((s.reopen, s.open.len()), (true, 2));
+    assert_eq!(s.spots, [Spot { line: 7, column: 3, top: 5 }, Spot::default()]);
+    // An older version wrote only the files, or left the places of others.
+    assert_eq!(Settings::parse("open=a.md\nopen=b.md\nopen_at=7:3:5\n").spots, [Spot::default(); 2]);
+}
+
+#[test]
 fn what_another_window_saved_stays() {
     let before = Settings { theme: Theme::Light, split: 0.5, recent: vec!["a".into()], ..Settings::default() };
-    let theirs = Settings { theme: Theme::Dark, reopen: true, open: vec!["b".into()], ..before.clone() };
+    let (open, spots) = (vec!["b".into()], vec![Spot::default()]);
+    let theirs = Settings { theme: Theme::Dark, reopen: true, open, spots, ..before.clone() };
     let own = Settings { split: 0.3, recent: vec!["c".into(), "a".into()], ..before.clone() };
     let all = own.merged(&before, &theirs);
     assert_eq!((all.theme, all.split, all.reopen), (Theme::Dark, 0.3, true));

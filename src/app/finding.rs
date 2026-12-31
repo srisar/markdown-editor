@@ -1,6 +1,8 @@
 //! Find and Replace: what the bar's fields, buttons and keys do.
 use std::ops::Range;
 
+use mdcore::search::is_word;
+
 use super::searching::find_flags;
 use super::*;
 use crate::find_bar::{LIMIT, Shown};
@@ -8,6 +10,10 @@ use crate::find_bar::{LIMIT, Shown};
 /// The timer that looks up the matches again after a change to the text.
 pub(super) const LOOK_UP: usize = 1;
 const PAUSE: u32 = 150;
+/// In a longer text, a word that is selected is only looked for after the pause, in bytes.
+const AT_ONCE: usize = 4 << 20;
+/// Something longer is no word that anyone looks for, in bytes.
+const LONGEST_WORD: usize = 200;
 /// A longer selection isn't what somebody wants to look for.
 const LONGEST: usize = 500;
 
@@ -35,6 +41,7 @@ impl App {
     pub(super) fn hide_find(&self) {
         let had_focus = self.find.focused().is_some();
         self.find.shown.set(Shown::Closed);
+        self.forget_whole_word();
         self.look_up();
         self.arrange();
         if had_focus {
@@ -42,9 +49,8 @@ impl App {
         }
     }
 
-    /// What has marks in the text, and how to look for it: what the bar is about, or else the open panel with matches in
-    /// all files.
-    fn marked(&self) -> Option<(String, u32)> {
+    /// What was searched for, and how: what the bar is about, or else the open panel with matches in all files.
+    fn searched(&self) -> Option<(String, u32)> {
         if self.find.is_open() {
             return Some((self.find.text(), self.search_flags())).filter(|(needle, _)| !needle.is_empty());
         }
@@ -52,14 +58,51 @@ impl App {
         Some((needle, find_flags(has_case, is_word)))
     }
 
+    /// What has marks in the text, and how to look for it. Without a search, that is the word that is selected.
+    fn marked(&self) -> Option<(String, u32)> {
+        self.searched().or_else(|| self.find.same.borrow().clone().map(|word| (word, find_flags(true, true))))
+    }
+
+    /// The word that is selected, if its other places are to have marks.
+    fn selected_word(&self) -> Option<String> {
+        let ask = |question, start, end| self.sci.send(question, start, end);
+        let selection = self.sci.selection();
+        let is_possible = (1..=LONGEST_WORD).contains(&selection.len())
+            && self.settings.borrow().same_word
+            && self.view() != View::Preview
+            && !self.find.is_open()
+            && self.searched_in_files().is_none()
+            && ask(SCI_GETSELECTIONS, 0, 0) == 1
+            && ask(SCI_ISRANGEWORD, selection.start, selection.end as isize) != 0;
+        is_possible.then(|| self.sci.text_in(selection)).filter(|word| is_word(word))
+    }
+
+    /// Another place in the text is selected, or none.
+    pub(super) fn selection_changed(&self) {
+        if self.selected_word() == *self.find.same.borrow() {
+            return;
+        }
+        if self.sci.len() <= AT_ONCE {
+            self.mark_matches();
+        } else {
+            unsafe { SetTimer(Some(self.hwnd), LOOK_UP, PAUSE, None) };
+        }
+    }
+
     /// Finds and marks all matches, if the bar or the panel is open.
     pub(super) fn look_up(&self) {
+        self.mark_matches();
+        self.show_count();
+    }
+
+    fn mark_matches(&self) {
         let bar = &self.find;
         unsafe {
             let _ = KillTimer(Some(self.hwnd), LOOK_UP);
         }
         bar.stale.set(false);
         bar.current.set(None);
+        bar.same.replace(self.selected_word());
         self.sci.unmark(0..self.sci.len());
         let mut matches = Vec::new();
         if let Some((needle, search)) = self.marked() {
@@ -72,19 +115,24 @@ impl App {
                 matches.push(range);
             }
         }
+        let is_same = bar.same.borrow().is_some();
+        if is_same && matches.len() == 1 {
+            // It is only where it is selected.
+            matches.clear();
+        }
         for range in matches.iter().take(LIMIT) {
-            self.sci.mark(range.clone());
+            if is_same { self.sci.mark_same(range.clone()) } else { self.sci.mark(range.clone()) };
         }
         bar.matches.replace(matches);
         self.place_marks();
         self.show_current();
-        self.show_count();
     }
 
     /// Gives the match that is selected another mark than the others.
     pub(super) fn show_current(&self) {
         let bar = &self.find;
-        if bar.stale.get() || bar.matches.borrow().is_empty() && !bar.is_open() {
+        let has_none = bar.matches.borrow().is_empty() && !bar.is_open();
+        if bar.stale.get() || has_none || bar.same.borrow().is_some() {
             return;
         }
         let selection = self.sci.selection();
@@ -165,7 +213,8 @@ impl App {
 
     pub(super) fn find_next(&self, down: bool) {
         let last = || Some((self.find.text(), self.search_flags())).filter(|(needle, _)| !needle.is_empty());
-        let Some((needle, search)) = self.marked().or_else(last) else { return self.show_find(false) };
+        let wanted = self.searched().or_else(last).or_else(|| self.marked());
+        let Some((needle, search)) = wanted else { return self.show_find(false) };
         if self.view() == View::Preview && !self.in_preview() {
             self.set_view(View::Split);
         }
@@ -194,7 +243,8 @@ impl App {
     fn neighbour(&self, needle: &str, search: u32, down: bool) -> Option<Range<usize>> {
         let selection = self.sci.selection();
         let matches = self.find.matches.borrow();
-        if self.marked().is_some() && matches.len() <= LIMIT {
+        let is_marked = self.marked().is_some_and(|(marked, how)| marked == needle && how == search);
+        if is_marked && !matches.is_empty() && matches.len() <= LIMIT {
             // Searching backwards could find others: `aa` is twice in `aaa`, but counts once.
             let found = if down {
                 matches.get(matches.partition_point(|range| range.start < selection.end)).or(matches.first())
@@ -291,7 +341,8 @@ impl App {
         let focus = unsafe { GetFocus() };
         let [finder, name] = self.explorer.text_boxes();
         let is_it = |edit: &HWND| *edit == focus && !edit.is_invalid();
-        self.find.focused().or_else(|| [finder, name, self.panel.search.edit].into_iter().find(is_it))
+        let others = [finder, name, self.panel.search.edit, self.panel.review.edit];
+        self.find.focused().or_else(|| others.into_iter().find(is_it))
     }
 
     /// Does a command of the Edit menu in the text box with the keyboard. Returns true if it did.

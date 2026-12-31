@@ -15,7 +15,7 @@ use crate::default_app;
 use crate::dialog::{Content, Dialog, FIELD, Role};
 use crate::gloss;
 use crate::icons;
-use crate::menu::Look;
+use crate::menu::{Look, text_size};
 use crate::picker::name_window;
 use crate::settings_window::{ACCENTS, STYLES, THEMES};
 use crate::theme::{self, Theme};
@@ -142,7 +142,7 @@ struct Fonts {
 impl Fonts {
     fn new(look: &Look, code: &str) -> Fonts {
         let mut plain = LOGFONTW::default();
-        unsafe { GetObjectW(look.text.into(), size_of::<LOGFONTW>() as i32, Some((&raw mut plain).cast())) };
+        unsafe { GetObjectW(look.font().into(), size_of::<LOGFONTW>() as i32, Some((&raw mut plain).cast())) };
         let font = |percent: i32, weight: FONT_WEIGHT, name: Option<&str>| {
             let mut font = LOGFONTW { lfHeight: plain.lfHeight * percent / 100, lfWeight: weight.0 as i32, ..plain };
             if let Some(name) = name {
@@ -302,7 +302,7 @@ impl Tour<'_> {
             }
             LOOKS => {
                 for (name, top) in ["Theme", "Style", "Colour"].into_iter().zip(ROWS) {
-                    scene.write(&[(name, dialog.look.text, scene.theme.muted)], NAMES, top, FIELD, CHOICES);
+                    scene.write(&[(name, dialog.look.font(), scene.theme.muted)], NAMES, top, FIELD, CHOICES);
                 }
             }
             2 => scene.draw_markdown(),
@@ -453,14 +453,7 @@ impl Scene<'_> {
     }
 
     fn width(&self, text: &str, font: HFONT) -> i32 {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let mut size = SIZE::default();
-        unsafe {
-            let before = SelectObject(self.dc, font.into());
-            let _ = GetTextExtentPoint32W(self.dc, &units, &mut size);
-            SelectObject(self.dc, before);
-        }
-        size.cx
+        text_size(self.dc, font, text).cx
     }
 
     /// Writes words after each other, up to `right`.
@@ -480,7 +473,7 @@ impl Scene<'_> {
     fn draw_markdown(&self) {
         const RIGHT: i32 = 308;
         const PANE: i32 = 272;
-        let (theme, fonts, text) = (self.theme, self.fonts, self.dialog.look.text);
+        let (theme, fonts, text) = (self.theme, self.fonts, self.dialog.look.font());
         self.frame(self.area(20, TOP, PANE, TALL));
         self.frame(self.area(RIGHT, TOP, PANE, TALL));
 
@@ -568,7 +561,7 @@ impl Scene<'_> {
     /// The files of a folder, and what was found in them.
     fn draw_folder(&self) {
         const LEFT: i32 = 236;
-        let (theme, text) = (self.theme, self.dialog.look.text);
+        let (theme, text) = (self.theme, self.dialog.look.font());
         self.frame(self.area(20, TOP, 204, TALL));
         self.frame(self.area(LEFT, TOP, 344, TALL));
 

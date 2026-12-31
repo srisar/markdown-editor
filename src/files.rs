@@ -60,21 +60,24 @@ pub fn is_gone(path: &Path) -> bool {
     path.try_exists().is_ok_and(|exists| !exists) && path.ancestors().last().is_some_and(Path::is_dir)
 }
 
-/// For which of these files something is true, such as that they are gone. If another computer doesn't tell soon, it
-/// isn't.
-pub fn ask_all(paths: Vec<Option<PathBuf>>, is_so: fn(&Path) -> bool) -> Vec<bool> {
-    let mut answers = vec![false; paths.len()];
+/// What is asked about these files, such as whether they are gone. If another computer doesn't tell soon, the answer is
+/// no, or none.
+pub fn ask_all<T>(paths: Vec<Option<PathBuf>>, ask: fn(&Path) -> T) -> Vec<T>
+where
+    T: Default + Send + 'static,
+{
+    let mut answers: Vec<T> = paths.iter().map(|_| T::default()).collect();
     let (tell, told) = mpsc::channel();
     let mut waiting = 0;
     for (index, path) in paths.into_iter().enumerate() {
         let Some(path) = path else { continue };
         if !is_far(&path) {
-            answers[index] = is_so(&path);
+            answers[index] = ask(&path);
             continue;
         }
         let tell = tell.clone();
         let look = move || {
-            let _ = tell.send((index, is_so(&path)));
+            let _ = tell.send((index, ask(&path)));
         };
         waiting += std::thread::Builder::new().spawn(look).is_ok() as usize;
     }
@@ -86,6 +89,11 @@ pub fn ask_all(paths: Vec<Option<PathBuf>>, is_so: fn(&Path) -> bool) -> Vec<boo
     answers
 }
 
+/// The same for one file.
+pub fn soon<T: Default + Send + 'static>(path: &Path, ask: fn(&Path) -> T) -> T {
+    ask_all(vec![Some(path.to_path_buf())], ask).pop().unwrap_or_default()
+}
+
 /// Writes to a temporary file next to the target, then swaps it in.
 pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Follow links, so that a linked file is updated rather than replaced by a copy.
@@ -95,17 +103,23 @@ pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
         // Fail early, before writing anything, if the file is read-only or locked.
         std::fs::OpenOptions::new().write(true).open(&target)?;
     }
-    let temporary = temporary_name(&target);
+    let written = swap(&target, bytes);
+    if written.is_err() && exists {
+        // Some folders allow changing files but not creating them, and some
+        // network drives can't swap files. Writing in place still works there.
+        return std::fs::write(&target, bytes);
+    }
+    written
+}
+
+/// The same, but leaves the file as it is if that isn't possible.
+pub fn swap(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = temporary_name(target);
     let written = write_new(&temporary, bytes).and_then(|()| {
-        if exists { replace(&target, &temporary) } else { std::fs::rename(&temporary, &target) }
+        if target.exists() { replace(target, &temporary) } else { std::fs::rename(&temporary, target) }
     });
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
-        if exists {
-            // Some folders allow changing files but not creating them, and some
-            // network drives can't swap files. Writing in place still works there.
-            return std::fs::write(&target, bytes);
-        }
     }
     written
 }

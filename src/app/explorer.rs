@@ -6,6 +6,8 @@ use mdcore::languages::kind_by_name;
 use mdcore::minimap::Scroll;
 use windows::Win32::UI::Controls::ODS_SELECTED;
 
+use super::changes::look_of;
+use super::panel::Page;
 use super::tab_bar::{Skin, dot_colour, draw_row, show_in_folder};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
@@ -140,7 +142,7 @@ impl Explorer {
         self.list.bar.set_look(look.theme(), back(look));
         self.list.set_row_height(look.scale(ROW));
         for edit in [self.name.edit, self.finder.edit] {
-            unsafe { SendMessageW(edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1))) };
+            unsafe { SendMessageW(edit, WM_SETFONT, Some(WPARAM(look.font().0 as usize)), Some(LPARAM(1))) };
         }
         self.redraw();
     }
@@ -154,6 +156,11 @@ impl Explorer {
 
     pub fn has_focus(&self) -> bool {
         self.is_part(unsafe { GetFocus() })
+    }
+
+    /// The folder that is shown.
+    pub fn root(&self) -> Option<PathBuf> {
+        self.tree.borrow().as_ref().map(|tree| tree.root().to_path_buf())
     }
 
     /// The boxes for the name of a file to find, and for the new name of one.
@@ -361,11 +368,12 @@ impl App {
         let is_empty = panel.rows.borrow().is_empty();
         let gap = self.scale(EDGE);
         let top = self.tab_row_height() + gap + self.place_find_box();
-        let pixel = self.scale(1).max(1);
-        // The line along the text stays free. Between it and the scroll bar, the edge can be dragged.
+        // The line along the text stays free, also when it is thicker because the mouse has it. Between it and the scroll
+        // bar, the edge can be dragged.
+        let edge = self.menu_look().held_edge();
         let is_right = self.is_explorer_right();
-        let (left, right) = if is_right { (pixel, width) } else { (0, width - pixel) };
-        panel.list.bar.leave_free(if is_right { 0 } else { self.scale(GRIP) - pixel });
+        let (left, right) = if is_right { (edge, width) } else { (0, width - edge) };
+        panel.list.bar.leave_free(if is_right { 0 } else { self.scale(GRIP) - edge });
         let height = (height - top - gap).max(0);
         let shown = if is_empty { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
         let place = |right: i32| unsafe {
@@ -527,7 +535,7 @@ impl App {
         self.list_rows(None);
         self.read_new(unread);
         self.find_again();
-        if self.is_panel_shown() {
+        if self.is_page_shown(Page::Search) {
             self.run_search();
         }
     }
@@ -923,6 +931,8 @@ impl App {
                 }
                 if pressed == Some(Part::Edge) {
                     self.sync_viewer();
+                    // The mouse can be somewhere else, if the edge couldn't follow it.
+                    self.set_hot_part(self.explorer_part_at(x, y));
                 }
                 match pressed.filter(|_| self.explorer_part_at(x, y) == pressed) {
                     Some(Part::Open) => self.choose_folder(),
@@ -958,8 +968,11 @@ impl App {
         if before == part {
             return;
         }
-        // Only the buttons look different below the mouse.
-        if [before, part].iter().any(|part| matches!(part, Some(Part::New | Part::Find | Part::More | Part::Open))) {
+        // Only the buttons and the edge look different below the mouse.
+        let is_drawn = |part: &Option<Part>| {
+            matches!(part, Some(Part::New | Part::Find | Part::More | Part::Open | Part::Edge))
+        };
+        if [before, part].iter().any(is_drawn) {
             unsafe {
                 let _ = InvalidateRect(Some(panel.hwnd), None, false);
             }
@@ -1156,6 +1169,11 @@ impl App {
                 look.draw_box(&mut canvas, self.find_frame(), panel.has_focus().then_some(gloss.accent));
             }
         }
+        if [panel.hot.get(), panel.pressed.get()].contains(&Some(Part::Edge)) {
+            let wide = look.held_edge();
+            let edge = if is_right { RECT { right: wide, ..whole } } else { RECT { left: width - wide, ..whole } };
+            canvas.fill(edge, &[look.accent()]);
+        }
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let screen = BeginPaint(panel.hwnd, &mut paint);
@@ -1174,14 +1192,14 @@ impl App {
                 let area = RECT { left: side, right: width - side, top: icon.bottom + look.scale(8), bottom: open.top };
                 let trouble = panel.trouble.borrow();
                 let text = if trouble.is_empty() { "Drop a folder here to see its files" } else { trouble.as_str() };
-                write(dc, text, look.text, area, theme.muted, middle);
-                write(dc, OPEN_LABEL, look.text, open, theme.text, DT_CENTER | line);
+                write(dc, text, look.font(), area, theme.muted, middle);
+                write(dc, OPEN_LABEL, look.font(), open, theme.text, DT_CENTER | line);
             } else if let Some(tree) = panel.tree.borrow().as_ref() {
                 let room = self.tab_room();
                 let area = RECT { left: side, top: room.start, right: find.left - look.scale(4), bottom: room.end };
                 let root = tree.root();
                 let name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy();
-                write(dc, &name, look.text, area, theme.text, line);
+                write(dc, &name, look.font(), area, theme.text, line);
                 let colour = if is_finding { theme.text } else { theme.muted };
                 write(dc, icons::FIND, look.small_icons, find, colour, DT_CENTER | line);
                 write(dc, icons::NEW_FILE, look.small_icons, new, theme.muted, DT_CENTER | line);
@@ -1197,7 +1215,7 @@ impl App {
                 if is_empty {
                     let area = RECT { left: side, right: width - side, top: top + look.scale(28), ..whole };
                     let text = if is_finding { panel.finder.message() } else { "This folder is empty" };
-                    write(dc, text, look.text, area, theme.muted, middle);
+                    write(dc, text, look.font(), area, theme.muted, middle);
                 }
             }
             let _ = BitBlt(screen, 0, 0, width, height, Some(dc), 0, 0, SRCCOPY);
@@ -1244,6 +1262,9 @@ impl App {
             canvas.shape(inner, round, &[mix(behind, gloss.accent, strength)], 256);
         }
         let text = if is_current { gloss.on_glass } else { theme.text };
+        let state = self.state_of(&path, row.is_folder).map(look_of);
+        let of_state = state.map(|(kind, _)| theme.changes[kind]).filter(|_| !is_current);
+        let letter = state.map(|(_, letter)| letter).filter(|_| !row.is_folder);
         let quiet = if is_current { gloss.on_glass } else { theme.muted };
         let icon = icon_of(row);
         // In the toolbar, this one has no colour.
@@ -1256,7 +1277,8 @@ impl App {
         let arrow = RECT { left, right: left + look.scale(if is_finding { 3 } else { ARROW }), ..whole };
         let picture = RECT { left: arrow.right, right: arrow.right + look.scale(ICON), ..whole };
         let is_unsaved = panel.unsaved.borrow().contains(&path);
-        let right = width - look.scale(if is_unsaved { 28 } else { 10 });
+        let edge = width - look.scale(if is_unsaved { 28 } else { 10 });
+        let right = edge - if letter.is_some() { look.scale(18) } else { 0 };
         if is_unsaved {
             let (size, right) = (look.scale(8), width - look.scale(14));
             let top = (height - size) / 2;
@@ -1277,13 +1299,17 @@ impl App {
             write(dc, icon, look.small_icons, picture, colour, line | DT_CENTER);
             let name = RECT { left: picture.right + look.scale(GAP), right, ..whole };
             if !is_naming {
-                write(dc, &row.name(), look.text, name, text, line | DT_END_ELLIPSIS);
+                write(dc, &row.name(), look.font(), name, of_state.unwrap_or(text), line | DT_END_ELLIPSIS);
+            }
+            if let Some(letter) = letter.filter(|_| !is_naming) {
+                let area = RECT { left: right, right: edge, ..whole };
+                write(dc, letter, look.font(), area, of_state.unwrap_or(quiet), line | DT_RIGHT);
             }
             if is_finding && let Some(folder) = self.folder_in_tree(&row.path) {
                 let area = RECT { left: name.left + look.text_width(&row.name()) + look.scale(8), ..name };
                 // Less than this only has dots in it.
                 if area.right - area.left > look.scale(24) {
-                    write(dc, &folder, look.text, area, quiet, line | DT_PATH_ELLIPSIS);
+                    write(dc, &folder, look.font(), area, quiet, line | DT_PATH_ELLIPSIS);
                 }
             }
             let _ = BitBlt(item.hDC, area.left, area.top, width, height, Some(dc), 0, 0, SRCCOPY);

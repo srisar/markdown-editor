@@ -1,5 +1,5 @@
 //! Dialog windows in the program's own font and colours, and the controls inside them.
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::time::Instant;
 
 use mdcore::minimap::Scroll;
@@ -22,6 +22,7 @@ use crate::menu::{self, Look};
 use crate::picker::{self, List, Picked};
 use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED};
 use crate::theme::{Theme, bgr};
+use crate::ui_font;
 
 /// Height of a text field, list or button at 96 dots per inch.
 pub const FIELD: i32 = 30;
@@ -35,6 +36,11 @@ const SAMPLE: [i32; 2] = [42, 28];
 pub const REMOVE_WIDTH: i32 = 34;
 /// What a table reports for that.
 pub const REMOVE: u32 = 0x1000;
+/// Of a dialog's window.
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
+const EXTENDED: WINDOW_EX_STYLE = WINDOW_EX_STYLE(WS_EX_DLGMODALFRAME.0 | WS_EX_CONTROLPARENT.0);
+/// How far the wheel scrolls with each of its lines.
+const WHEEL_LINE: i32 = 16;
 /// Sent to a list, to open it.
 const OPEN_LIST: u32 = WM_APP;
 
@@ -61,6 +67,8 @@ pub enum Role {
 pub trait Content {
     /// Draws anything besides the controls.
     fn paint(&self, _dialog: &Dialog, _dc: HDC) {}
+    /// The same for the part that scrolls, as if it were there from its top.
+    fn paint_body(&self, _dialog: &Dialog, _dc: HDC) {}
     fn role(&self, _id: i32) -> Role {
         Role::Normal
     }
@@ -84,7 +92,10 @@ pub struct Dialog {
     window: HWND,
     instance: HINSTANCE,
     /// For headings.
-    bold: HFONT,
+    bold: Cell<HFONT>,
+    /// The font that was chosen while the dialog is open. The other one isn't its own.
+    own_font: Cell<Option<HFONT>>,
+    headings: RefCell<Vec<HWND>>,
     background: Cell<HBRUSH>,
     /// The lists with a search box, and what is searched in them.
     searched: RefCell<Vec<(i32, &'static str)>>,
@@ -107,6 +118,21 @@ pub struct Dialog {
     /// The control that had the keyboard when another window was last active.
     back: Cell<HWND>,
     done: Cell<bool>,
+    body: OnceCell<Body>,
+    /// Whether new controls go there.
+    is_in_body: Cell<bool>,
+}
+
+/// A part of a dialog that scrolls if its controls don't fit into it.
+struct Body {
+    window: HWND,
+    /// Where it is in the dialog.
+    left: i32,
+    bar: ScrollBar,
+    /// How high everything in it is.
+    whole: Cell<i32>,
+    /// How far it is scrolled.
+    first: Cell<i32>,
 }
 
 /// What the window procedure needs; the window points to it while the dialog runs.
@@ -138,10 +164,8 @@ impl Dialog {
             // Fails harmlessly when the class is already there.
             RegisterClassExW(&class);
 
-            let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-            let extended = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
             let mut outer = RECT { left: 0, top: 0, right: look.scale(width), bottom: look.scale(height) };
-            AdjustWindowRectExForDpi(&mut outer, style, false, extended, look.dpi as u32)?;
+            AdjustWindowRectExForDpi(&mut outer, STYLE, false, EXTENDED, look.dpi as u32)?;
             let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
             let mut around = RECT::default();
             GetWindowRect(owner, &mut around)?;
@@ -151,7 +175,7 @@ impl Dialog {
             let left = middle((around.left, around.right), width, (screen.left, screen.right));
             let top = middle((around.top, around.bottom), height, (screen.top, screen.bottom));
             let window = CreateWindowExW(
-                extended, w!("StrykDialog"), &HSTRING::from(title), style,
+                EXTENDED, w!("StrykDialog"), &HSTRING::from(title), STYLE,
                 left, top, width, height,
                 Some(owner), None, Some(instance), None,
             )?;
@@ -165,7 +189,9 @@ impl Dialog {
                 mouse: Cell::default(),
                 removing: Cell::default(),
                 removed: Cell::default(),
-                bold: bold(look.text),
+                bold: Cell::new(bold(look.font())),
+                own_font: Cell::default(),
+                headings: RefCell::default(),
                 look,
                 owner,
                 window,
@@ -174,6 +200,8 @@ impl Dialog {
                 hot: Cell::default(),
                 back: Cell::default(),
                 done: Cell::new(false),
+                body: OnceCell::new(),
+                is_in_body: Cell::new(false),
             };
             dialog.set_theme(theme);
             Ok(dialog)
@@ -193,7 +221,133 @@ impl Dialog {
         for (_, _, bar) in self.tables.borrow().iter() {
             bar.set_look(theme, theme.editor);
         }
+        if let Some(body) = self.body.get() {
+            body.bar.set_look(theme, theme.editor);
+        }
         self.redraw();
+    }
+
+    /// The height there is on the screen for a dialog.
+    pub fn room(owner: HWND, look: &Look) -> i32 {
+        let mut outer = RECT::default();
+        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            let _ = AdjustWindowRectExForDpi(&mut outer, STYLE, false, EXTENDED, look.dpi as u32);
+            let _ = GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut monitor);
+        }
+        let screen = monitor.rcWork.bottom - monitor.rcWork.top;
+        (screen - (outer.bottom - outer.top)) * 96 / look.dpi
+    }
+
+    /// From here on, controls go into a part of the dialog that scrolls. Their places are still those in the dialog. On
+    /// its right is the room for its bar.
+    pub fn start_body(&self, left: i32, width: i32, height: i32) -> Result<()> {
+        let area = self.area(left, 0, width - scroll_bar::ROOM, height);
+        unsafe {
+            let window = CreateWindowExW(
+                WS_EX_CONTROLPARENT, w!("StrykDialog"), w!(""), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                area.left, area.top, area.right - area.left, area.bottom - area.top,
+                Some(self.window), None, Some(self.instance), None,
+            )?;
+            let bar = ScrollBar::new(self.window, window, window, false)?;
+            bar.set_look(self.look.theme(), self.look.theme().editor);
+            let _ = self.body.set(Body { window, left: area.left, bar, whole: Cell::default(), first: Cell::default() });
+        }
+        self.is_in_body.set(true);
+        Ok(())
+    }
+
+    /// Controls go into the dialog itself again.
+    pub fn end_body(&self) {
+        self.is_in_body.set(false);
+    }
+
+    /// Shows the part that scrolls from its top, with controls that are this high together.
+    pub fn show_body(&self, height: i32) {
+        let Some(body) = self.body.get() else { return };
+        self.scroll_body(0);
+        body.whole.set(self.look.scale(height));
+        let scroll = self.body_scroll(body);
+        let (mut area, bar) = (RECT::default(), self.look.scale(scroll_bar::ROOM));
+        unsafe {
+            let _ = GetClientRect(body.window, &mut area);
+        }
+        let left = body.left + area.right;
+        body.bar.place(scroll.moves().then_some(RECT { left, right: left + bar, ..area }));
+        body.bar.follow(scroll);
+    }
+
+    /// Whether there is more in the part that scrolls than it has room for.
+    pub fn is_body_cut(&self) -> bool {
+        self.body.get().is_some_and(|body| self.body_scroll(body).moves())
+    }
+
+    /// In pixels.
+    fn body_scroll(&self, body: &Body) -> Scroll {
+        let mut area = RECT::default();
+        unsafe {
+            let _ = GetClientRect(body.window, &mut area);
+        }
+        let (lines, first) = (body.whole.get() as usize, body.first.get() as usize);
+        Scroll { lines, first, page: area.bottom as usize, rows: 0 }
+    }
+
+    fn scroll_body(&self, first: i32) {
+        let Some(body) = self.body.get() else { return };
+        let first = first.clamp(0, self.body_scroll(body).most() as i32);
+        let by = body.first.replace(first) - first;
+        if by == 0 {
+            return;
+        }
+        unsafe {
+            let mut children = Vec::new();
+            let mut next = GetWindow(body.window, GW_CHILD).ok();
+            while let Some(child) = next {
+                children.push(child);
+                next = GetWindow(child, GW_HWNDNEXT).ok();
+            }
+            // All at once, also those of the other pages.
+            let Ok(mut moving) = BeginDeferWindowPos(children.len() as i32) else { return };
+            for child in children {
+                let mut area = RECT::default();
+                let _ = GetWindowRect(child, &mut area);
+                let mut at = POINT { x: area.left, y: area.top };
+                let _ = ScreenToClient(body.window, &mut at);
+                let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                let Ok(next) = DeferWindowPos(moving, child, None, at.x, at.y + by, 0, 0, flags) else { return };
+                moving = next;
+            }
+            let _ = EndDeferWindowPos(moving);
+            // What isn't a control is painted by the part itself.
+            let _ = InvalidateRect(Some(body.window), None, false);
+            let _ = UpdateWindow(body.window);
+        }
+        body.bar.follow(self.body_scroll(body));
+    }
+
+    /// Scrolls to a control that the keyboard came to. With the mouse, it is in sight, and has to stay there.
+    fn reveal(&self, control: HWND) {
+        let Some(body) = self.body.get() else { return };
+        let scroll = self.body_scroll(body);
+        if !scroll.moves() || unsafe { GetKeyState(VK_LBUTTON.0 as i32) } < 0 {
+            return;
+        }
+        let mut area = RECT::default();
+        unsafe {
+            if GetParent(control).ok() != Some(body.window) {
+                return;
+            }
+            let _ = GetWindowRect(control, &mut area);
+            MapWindowPoints(None, Some(body.window), std::slice::from_raw_parts_mut((&raw mut area).cast(), 2));
+        }
+        let (first, room) = (body.first.get(), self.look.scale(8));
+        if area.top < room {
+            // With the title of the first section, if that is what is above.
+            let top = first + area.top - room;
+            self.scroll_body(if top < self.look.scale(80) { 0 } else { top });
+        } else if area.bottom + room > scroll.page as i32 {
+            self.scroll_body(first + area.bottom + room - scroll.page as i32);
+        }
     }
 
     /// Shows how far a table is scrolled.
@@ -211,8 +365,18 @@ impl Dialog {
         scroll
     }
 
-    /// Scrolls the table on the page that is shown, if it has one.
-    fn turn_wheel(&self, wparam: WPARAM) {
+    /// Scrolls the page if it doesn't fit, or else the table on it. With the mouse on a table, that comes first.
+    fn turn_wheel(&self, wparam: WPARAM, table: Option<HWND>) {
+        let has_more = table.is_some_and(|table| self.follow_table(table).moves());
+        if let Some(body) = self.body.get().filter(|_| !has_more && self.is_body_cut()) {
+            let line = self.look.scale(WHEEL_LINE);
+            // `turned` counts lines, and there are enough of them on both sides.
+            let (middle, page) = (1 << 20, self.body_scroll(body).page / line as usize);
+            let lines = Scroll { lines: 2 * middle, first: middle, page, rows: 0 };
+            let by = scroll_bar::turned(lines, &self.wheel, wparam) as i32 - middle as i32;
+            self.scroll_body(body.first.get() + by * line);
+            return;
+        }
         let tables = self.tables.borrow();
         let shown = tables.iter().find(|(table, ..)| unsafe { IsWindowVisible(*table) }.as_bool());
         let Some(table) = shown.map(|(table, ..)| *table) else { return };
@@ -263,19 +427,24 @@ impl Dialog {
         let has_bar = self.follow_table(table).moves();
         let tables = self.tables.borrow();
         let Some((_, area, bar)) = tables.iter().find(|(window, ..)| *window == table) else { return };
+        let up = self.body.get().map_or(0, |body| body.first.get());
         let edge = area.right - if has_bar { self.look.scale(scroll_bar::ROOM) } else { 0 };
         unsafe {
             let (width, height) = (edge - area.left, area.bottom - area.top);
             let _ = SetWindowPos(table, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        bar.place((has_bar && is_shown).then_some(RECT { left: edge, ..*area }));
+        let beside = RECT { left: edge, top: area.top - up, right: area.right, bottom: area.bottom - up };
+        bar.place((has_bar && is_shown).then_some(beside));
     }
 
     /// Shows the dialog and waits until it is closed.
     pub fn run(&self, content: &dyn Content, first: HWND) {
         let running = Running { dialog: self, content };
         unsafe {
-            SetWindowLongPtrW(self.window, GWLP_USERDATA, &raw const running as isize);
+            let windows = [Some(self.window), self.body.get().map(|body| body.window)];
+            for window in windows.into_iter().flatten() {
+                SetWindowLongPtrW(window, GWLP_USERDATA, &raw const running as isize);
+            }
             let _ = EnableWindow(self.owner, false);
             let _ = ShowWindow(self.window, SW_SHOW);
             let _ = SetFocus(Some(first));
@@ -291,7 +460,9 @@ impl Dialog {
                     DispatchMessageW(&message);
                 }
             }
-            SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
+            for window in windows.into_iter().flatten() {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            }
         }
     }
 
@@ -306,8 +477,19 @@ impl Dialog {
     // ---- Controls
 
     fn area(&self, left: i32, top: i32, width: i32, height: i32) -> RECT {
-        let scale = |size| self.look.scale(size);
-        RECT { left: scale(left), top: scale(top), right: scale(left + width), bottom: scale(top + height) }
+        let (scale, from) = (|size| self.look.scale(size), self.parent().1);
+        RECT {
+            left: scale(left) - from,
+            top: scale(top),
+            right: scale(left + width) - from,
+            bottom: scale(top + height),
+        }
+    }
+
+    /// Where controls go, and how far that is from the left of the dialog.
+    fn parent(&self) -> (HWND, i32) {
+        let body = self.body.get().filter(|_| self.is_in_body.get());
+        body.map_or((self.window, 0), |body| (body.window, body.left))
     }
 
     fn child(&self, class: PCWSTR, text: &str, style: i32, id: i32, area: RECT) -> Result<HWND> {
@@ -316,9 +498,9 @@ impl Dialog {
                 WINDOW_EX_STYLE(0), class, &HSTRING::from(text),
                 WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style as u32),
                 area.left, area.top, area.right - area.left, area.bottom - area.top,
-                Some(self.window), Some(HMENU(id as usize as _)), Some(self.instance), None,
+                Some(self.parent().0), Some(HMENU(id as usize as _)), Some(self.instance), None,
             )?;
-            SendMessageW(child, WM_SETFONT, Some(WPARAM(self.look.text.0 as usize)), None);
+            SendMessageW(child, WM_SETFONT, Some(WPARAM(self.look.font().0 as usize)), None);
             Ok(child)
         }
     }
@@ -332,13 +514,15 @@ impl Dialog {
     /// The title of a part of the dialog.
     pub fn heading(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
         let heading = self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, height))?;
-        unsafe { SendMessageW(heading, WM_SETFONT, Some(WPARAM(self.bold.0 as usize)), None) };
+        unsafe { SendMessageW(heading, WM_SETFONT, Some(WPARAM(self.bold.get().0 as usize)), None) };
+        self.headings.borrow_mut().push(heading);
         Ok(heading)
     }
 
     /// A quiet line that says what a part of the dialog is for.
     pub fn help(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
-        self.child(w!("STATIC"), text, 0x200 | 0x80, HELP, self.area(left, top, width, height))
+        // SS_ENDELLIPSIS: with a wide font, it can be too long.
+        self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x4000, HELP, self.area(left, top, width, height))
     }
 
     /// The same, up to the right edge.
@@ -354,7 +538,7 @@ impl Dialog {
         let area = self.area(left, top, width, height);
         let table = self.child(w!("LISTBOX"), empty, style, id, area)?;
         scroll_bar::hide_windows_bars(table);
-        let bar = ScrollBar::new(self.window, table, table, false)?;
+        let bar = ScrollBar::new(self.parent().0, table, table, false)?;
         bar.set_look(self.look.theme(), self.look.theme().editor);
         self.tables.borrow_mut().push((table, area, bar));
         unsafe {
@@ -488,7 +672,7 @@ impl Dialog {
                 fonts: Vec::new(),
                 sample: "",
                 words: Vec::new(),
-                can_type: false,
+                typed: None,
                 can_search: title.is_some(),
             };
             let (chosen, mut field) = (self.chosen(id), RECT::default());
@@ -503,6 +687,28 @@ impl Dialog {
                 SendMessageW(self.window, WM_COMMAND, Some(what), Some(LPARAM(list.0 as isize)));
             }
         }
+    }
+
+    /// Shows everything in another font.
+    pub fn set_font(&self, name: &str) {
+        let font = ui_font::create(name, self.look.dpi);
+        self.look.text.set(font);
+        let old = [Some(self.bold.replace(bold(font))), self.own_font.replace(Some(font))];
+        let headings = self.headings.borrow();
+        for parent in std::iter::once(self.window).chain(self.body.get().map(|body| body.window)) {
+            let mut next = unsafe { GetWindow(parent, GW_CHILD) }.ok();
+            while let Some(child) = next {
+                let font = if headings.contains(&child) { self.bold.get() } else { font };
+                unsafe {
+                    SendMessageW(child, WM_SETFONT, Some(WPARAM(font.0 as usize)), None);
+                    next = GetWindow(child, GW_HWNDNEXT).ok();
+                }
+            }
+        }
+        for font in old.into_iter().flatten() {
+            let _ = unsafe { DeleteObject(font.into()) };
+        }
+        self.redraw();
     }
 
     pub fn set_glossy(&self, glossy: bool) {
@@ -531,6 +737,8 @@ impl Dialog {
         let hot = match message {
             WM_MOUSEMOVE => control,
             WM_MOUSELEAVE => HWND::default(),
+            // Every control with the keyboard comes by here, except for tables.
+            WM_SETFOCUS => return self.reveal(control),
             _ => return,
         };
         if self.hot.get() == hot || message == WM_MOUSELEAVE && self.hot.get() != control {
@@ -557,7 +765,8 @@ impl Dialog {
     }
 
     pub fn control(&self, id: i32) -> HWND {
-        unsafe { GetDlgItem(Some(self.window), id) }.unwrap_or_default()
+        let find = |window| unsafe { GetDlgItem(Some(window), id) }.ok();
+        find(self.window).or_else(|| find(self.body.get()?.window)).unwrap_or_default()
     }
 
     pub fn set_checked(&self, id: i32, on: bool) {
@@ -609,6 +818,21 @@ impl Dialog {
             let format = align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
             DrawTextW(dc, &mut units, &mut area, format);
             SelectObject(dc, before);
+        }
+    }
+
+    /// Paints the part that scrolls.
+    unsafe fn paint_body(&self, body: &Body, content: &dyn Content) {
+        unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(body.window, &mut paint);
+            in_one_go(dc, paint.rcPaint, |dc| {
+                FillRect(dc, &paint.rcPaint, self.background.get());
+                let _ = OffsetViewportOrgEx(dc, -body.left, -body.first.get(), None);
+                content.paint_body(self, dc);
+                let _ = OffsetViewportOrgEx(dc, body.left, body.first.get(), None);
+            });
+            let _ = EndPaint(body.window, &paint);
         }
     }
 
@@ -686,11 +910,11 @@ impl Dialog {
             self.icon(item.hDC, icon, self.page_icon(area));
             words.left += self.look.scale(PAGE_TEXT);
             words.right -= self.look.scale(12);
-            self.write(item.hDC, keys, words, self.look.text, gloss.muted, DT_RIGHT);
+            self.write(item.hDC, keys, words, self.look.font(), gloss.muted, DT_RIGHT);
             align = DT_LEFT;
         }
         let colour = if is_glass { gloss.on_glass } else { theme.text };
-        self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.text, colour, align);
+        self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.font(), colour, align);
     }
 
     fn draw_link(&self, item: &DRAWITEMSTRUCT, has_line: bool) {
@@ -704,7 +928,7 @@ impl Dialog {
             canvas.fill(below, &[theme.accent]);
         }
         canvas.show(item.hDC);
-        self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.text, theme.accent, DT_LEFT);
+        self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.font(), theme.accent, DT_LEFT);
     }
 
     fn draw_sample(&self, item: &DRAWITEMSTRUCT, accent: Accent, name: &str, shown: bool, behind: u32) {
@@ -734,7 +958,7 @@ impl Dialog {
         }
         let colour = if shown || is_hot { theme.text } else { theme.muted };
         let below = RECT { top: button.bottom + margin, ..all };
-        self.write(item.hDC, name, below, self.look.text, colour, DT_CENTER);
+        self.write(item.hDC, name, below, self.look.font(), colour, DT_CENTER);
     }
 
     /// How round buttons are.
@@ -780,7 +1004,7 @@ impl Dialog {
             self.write(dc, icons::CHECK, square, self.look.small_icons, gloss.on_glass, DT_CENTER);
         }
         let words = RECT { left: square.right + self.look.scale(9), ..area };
-        self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.text, theme.text, DT_LEFT);
+        self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.font(), theme.text, DT_LEFT);
     }
 
     /// Draws a list's closed field.
@@ -813,7 +1037,7 @@ impl Dialog {
         area.right -= self.look.scale(9);
         self.write(dc, icons::DOWN, area, self.look.small_icons, theme.muted, DT_RIGHT);
         area.right -= self.look.scale(14);
-        self.write(dc, &Self::text_of(control), area, self.look.text, theme.text, DT_LEFT);
+        self.write(dc, &Self::text_of(control), area, self.look.font(), theme.text, DT_LEFT);
     }
 }
 
@@ -823,7 +1047,10 @@ impl Drop for Dialog {
             // Enable the owner first, or Windows brings another program to the front.
             let _ = EnableWindow(self.owner, true);
             let _ = DestroyWindow(self.window);
-            let _ = DeleteObject(self.bold.into());
+            let _ = DeleteObject(self.bold.get().into());
+            if let Some(font) = self.own_font.get() {
+                let _ = DeleteObject(font.into());
+            }
             let _ = DeleteObject(self.background.get().into());
         }
     }
@@ -860,7 +1087,11 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             return DefWindowProcW(window, message, wparam, lparam);
         };
         match message {
-            WM_PAINT => dialog.paint(*content),
+            WM_PAINT => match dialog.body.get().filter(|body| body.window == window) {
+                Some(body) => dialog.paint_body(body, *content),
+                None => dialog.paint(*content),
+            },
+            WM_BAR_MOVED => dialog.scroll_body(wparam.0 as i32),
             WM_ERASEBKGND => return LRESULT(1),
             WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let dc = HDC(wparam.0 as _);
@@ -931,8 +1162,8 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 let id = if is_button { GetDlgCtrlID(focus) } else { content.default_button() };
                 return LRESULT(((DC_HASDEFID << 16) | id as u32) as isize);
             }
-            // Controls that don't use it pass it on. A page only has one thing that can be scrolled.
-            WM_MOUSEWHEEL => dialog.turn_wheel(wparam),
+            // Controls that don't use it pass it on.
+            WM_MOUSEWHEEL => dialog.turn_wheel(wparam, None),
             WM_CLOSE => dialog.close(),
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => {
                 let focus = GetFocus();
@@ -968,7 +1199,7 @@ fn in_one_go(dc: HDC, area: RECT, draw: impl FnOnce(HDC)) {
 }
 
 /// Lets Windows tell when the mouse leaves a control.
-fn track_leaving(control: HWND) {
+pub fn track_leaving(control: HWND) {
     let mut track = TRACKMOUSEEVENT {
         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
         dwFlags: TME_LEAVE,
@@ -1066,9 +1297,10 @@ extern "system" fn table_procedure(
                 dialog.follow_mouse();
             }
             WM_MOUSEWHEEL => {
-                dialog.turn_wheel(wparam);
+                dialog.turn_wheel(wparam, Some(table));
                 return LRESULT(0);
             }
+            WM_SETFOCUS => dialog.reveal(table),
             WM_KEYDOWN if wparam.0 == VK_DELETE.0 as usize => {
                 remove();
                 return LRESULT(0);
@@ -1079,7 +1311,8 @@ extern "system" fn table_procedure(
                 let mut area = RECT::default();
                 let _ = GetClientRect(table, &mut area);
                 dialog.fill(dc, area, dialog.look.theme().editor);
-                dialog.write(dc, &Dialog::text_of(table), area, dialog.look.text, dialog.look.theme().muted, DT_CENTER);
+                let (font, colour) = (dialog.look.font(), dialog.look.theme().muted);
+                dialog.write(dc, &Dialog::text_of(table), area, font, colour, DT_CENTER);
                 let _ = EndPaint(table, &paint);
                 return LRESULT(0);
             }
@@ -1128,7 +1361,7 @@ extern "system" fn list_procedure(
             (WM_MOUSEMOVE | WM_MOUSELEAVE, _) => return LRESULT(0),
             // It would choose something else, which nobody expects of a closed list.
             (WM_MOUSEWHEEL, Some(dialog)) => {
-                dialog.turn_wheel(wparam);
+                dialog.turn_wheel(wparam, None);
                 return LRESULT(0);
             }
             (OPEN_LIST, Some(dialog)) => {

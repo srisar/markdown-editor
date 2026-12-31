@@ -77,7 +77,9 @@ Files that you open in Windows get a tab in the window that has their folder, or
 get a window of their own. **File > Settings > Files** can change both. **File > New window** opens another window.
 If there are more tabs than fit, turn the mouse wheel over them, or click the arrow at the end for a list.
 
-**File > Settings > Files** has a setting to open the files from last time when Stryk starts.
+When Stryk starts, it opens the files from last time, each where you were in it. Text that you haven't saved comes back
+too, also in new documents, so closing the last window doesn't ask about it. The files themselves only change when you
+save. **File > Settings > Files** switches both off.
 
 **File > Settings > Windows** can add **Open with Stryk** to the menu that Windows shows when you right click on a file
 or folder, or take it away. In Windows 11 it is below **Show more options**. Shift and a right click shows that menu at
@@ -89,6 +91,35 @@ Without a preview beside it, the text has a small picture of itself at its right
 in it is what you see now. Drag the box to scroll, or click where you want to go. **View > Minimap** switches it off.
 **File > Settings > Minimap** has its width, side, colour and background, and can hide the thin scroll bar beside it. The
 wider it is, the bigger is what it shows.
+
+## Suggested words
+
+While you type, a list suggests words that start like that: those in the file, the nearest first, and in code also those
+of the language. **Enter** or **Tab** takes the chosen one, the arrows choose another, and **Esc** closes the list for this
+word.
+
+- In code, the list comes after two letters, but not in comments and quotes.
+- In CSS, SCSS and Less, it has the properties, and after a colon their values and the names of colours. In HTML, it has
+  the tags after `<`, and their attributes within a tag. Styles and scripts in a page have words of their own.
+- In markdown and plain text, it comes after three letters.
+- **Ctrl+Space** shows the list anywhere, at once.
+
+**File > Settings > Editor** can switch it off, except for **Ctrl+Space**.
+
+## The light bulb
+
+Select something, or click inside quotes or on a link, and a light bulb appears at a corner of it, where it covers no
+other text if it can. A click on it, or **Ctrl+.**, shows how much is selected or how many places a word has, and what
+can be done with it:
+
+- **A word in code:** go to its definition or its first line, find or replace it as a whole word, or find it in all files
+  of the open folder.
+- **Quotes:** select or copy the text in them.
+- **Several lines:** make them comments, sort them, or remove the duplicates. In markdown, also make a list or a quote.
+- **Words in markdown:** bold, italic or a link.
+- **A link:** open it, copy its address, or change it.
+
+**File > Settings > Editor** can switch the bulb off. **Ctrl+.** works without it too.
 
 ## Plain text and source code
 
@@ -238,6 +269,9 @@ window. **View > Always on top** does the same.
 | Go to a heading, a function or a line | Ctrl+G, or click the line in the status bar |
 | Make comments of lines of code, or turn them back | Ctrl+/ |
 | Go to the matching bracket in code | Ctrl+M |
+| Select the text in the quotes around the caret | Ctrl+' or a right click. Again: with the quotes |
+| Suggest words that start like the one at the caret | Ctrl+Space |
+| See what can be done with the selected text, quotes or link | Ctrl+. or the light bulb |
 | Collapse or expand a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
 | UPPER CASE, lower case | Ctrl+Shift+U, Ctrl+U |
 | Write the time and the date | F5 |
@@ -245,9 +279,33 @@ window. **View > Always on top** does the same.
 | Make everything larger or smaller | Ctrl++, Ctrl+- |
 | Go back to the normal size | Ctrl+0 |
 
+**In a Git repository**, marks beside the lines show what changed since the last commit: yellow for other lines, green for
+new ones and red where some were deleted. Click a mark to see what was there before. **Restore** brings it back, and the
+arrows go to the next change. Alt+F5 and Shift+Alt+F5 do that from the text. The explorer shows changed and new files in
+the same colours, and the status bar has the branch. This needs Git on the computer.
+
+**Ctrl+Shift+G**, or a click on the number of changed files in the status bar, lists them. The last commit and the text
+now are beside each other, also while you type. Drag the edge between the list and the texts to make the list wider or
+narrower; a double click on it brings the first width back. The arrows go from change to change, and a double click on a
+file or Enter opens it there.
+
+**To commit**, tick the files, write what you changed and click **Commit**, or press Ctrl+Enter. Only the ticked files are
+in the commit. A right click on a file has **Discard changes**, which brings back the last commit. The file as it was goes
+to the Recycle Bin.
+
+**A click on the branch** in the status bar lists all branches. Choose one to go there, or type a new name to make a branch
+from where you are. If that would overwrite something that isn't committed, nothing happens and Stryk says why.
+
+The first time in each repository, click **Show Git changes** in the status bar and say yes. Only do that for folders you
+trust, as Git follows what is in them. **File > Settings > Files** switches
+it off.
+
 **Go to** lists the headings of markdown, or the functions, classes and other named parts of code. Type a few letters and
 press Enter, or choose one with the arrow keys or the mouse. A number goes to that line, and 12:5 also to the column. If
 only the preview is shown, it scrolls to the heading.
+
+**Double-click a word** to mark all its places in the file, also beside the text. F3 goes to the next one, if nothing was
+searched for. **File > Settings > Editor** switches the marks off.
 
 **Edit > Change text** also sorts lines, and removes duplicate lines, empty lines and spaces at the ends of lines. It
 changes the selected lines, or all of them if nothing is selected.
@@ -269,6 +327,9 @@ keeps its own colour.
 fonts with the letters of that language. The table shows what you have chosen: click a row to change its font, or its
 × to take it out. English and other text keeps its own font. If two languages share
 letters, such as Chinese and Japanese, the one you chose a font for first gets them.
+
+**Settings > Fonts > Menus and buttons:** the font of everything around the text, such as menus, tabs and the
+explorer. The list only has fonts that fit there. Messages from Windows keep the font of Windows.
 
 ## Menus
 

@@ -134,6 +134,32 @@ impl Font {
     }
 }
 
+/// Where somebody was in a file: the line and the place in it of the caret, and the first line on the screen. All count
+/// from 0, and the place in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spot {
+    pub line: usize,
+    pub column: usize,
+    pub top: usize,
+}
+
+impl std::fmt::Display for Spot {
+    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(out, "{}:{}:{}", self.line, self.column, self.top)
+    }
+}
+
+impl Spot {
+    pub fn read(text: &str) -> Spot {
+        let mut numbers = text.split(':').map(|part| part.trim().parse().unwrap_or(0));
+        let mut next = || numbers.next().unwrap_or(0);
+        Spot { line: next(), column: next(), top: next() }
+    }
+}
+
+/// How wide the list of files that changed is at first.
+pub const CHANGES_WIDTH: i32 = 250;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub view: View,
@@ -169,6 +195,8 @@ pub struct Settings {
     pub preview_font: Font,
     /// For code in the preview.
     pub code_font: Font,
+    /// For menus, buttons and the like. Empty for the usual one.
+    pub ui_font: String,
     /// The names of the fonts for other scripts, by the keys in `scripts`.
     pub script_fonts: Vec<(String, String)>,
     /// Spaces per level.
@@ -185,6 +213,8 @@ pub struct Settings {
     pub typewriter: bool,
     /// Let the text be scrolled until its last line is at the top.
     pub scroll_past_end: bool,
+    /// Mark the other places with a word that is selected.
+    pub same_word: bool,
     pub syntax: Syntax,
     pub lists: ListStyle,
     /// Number the lines of code in the preview.
@@ -204,14 +234,28 @@ pub struct Settings {
     pub folders_in_new_window: bool,
     /// Open the files again that were open the last time.
     pub reopen: bool,
+    /// Show what changed since the last commit, if there is Git.
+    pub git: bool,
+    /// Whether words are suggested while something is written.
+    pub suggest_words: bool,
+    /// Whether a light bulb shows that something can be done with what is selected.
+    pub light_bulb: bool,
+    /// The folders with repositories that it may be used in, in small letters.
+    pub git_folders: Vec<String>,
+    /// Keep text that isn't saved until the next time, and don't ask when the last window is closed.
+    pub keep_unsaved: bool,
     /// These files, in their order, and which of them was in front.
     pub open: Vec<String>,
     pub front: usize,
+    /// Where they were, in the same order.
+    pub spots: Vec<Spot>,
     /// Whether the panel with the last folder was shown.
     pub explorer: bool,
     pub explorer_width: i32,
     /// How high the panel below the text is.
     pub panel_height: i32,
+    /// How wide the list of files that changed is.
+    pub changes_width: i32,
     /// Whether it goes below the explorer too.
     pub panel_full_width: bool,
     /// Whether the search in all files also looks into what a `.gitignore` leaves out.
@@ -260,6 +304,7 @@ impl Default for Settings {
             editor_font: Font::default(11),
             preview_font: Font::default(11),
             code_font: Font::default(10),
+            ui_font: String::new(),
             script_fonts: Vec::new(),
             indent: 4,
             new_eol: Eol::CrLf,
@@ -269,6 +314,7 @@ impl Default for Settings {
             copy_line: false,
             typewriter: false,
             scroll_past_end: true,
+            same_word: true,
             syntax: Syntax::default(),
             lists: ListStyle::default(),
             code_numbers: false,
@@ -279,12 +325,19 @@ impl Default for Settings {
             recent_folders: Vec::new(),
             files_in_new_window: false,
             folders_in_new_window: true,
-            reopen: false,
+            reopen: true,
+            keep_unsaved: true,
+            git: true,
+            suggest_words: true,
+            light_bulb: true,
+            git_folders: Vec::new(),
             open: Vec::new(),
             front: 0,
+            spots: Vec::new(),
             explorer: true,
             explorer_width: 240,
             panel_height: 220,
+            changes_width: CHANGES_WIDTH,
             panel_full_width: true,
             search_ignored: false,
             explorer_side: Side::Left,
@@ -346,6 +399,7 @@ impl Settings {
                 ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
                 ("preview_font", _) => s.preview_font.name = value.trim().to_string(),
                 ("code_font", _) => s.code_font.name = value.trim().to_string(),
+                ("ui_font", _) => s.ui_font = value.trim().to_string(),
                 (key, name) if key.starts_with("font_for_") => {
                     let (key, name) = (&key["font_for_".len()..], name.trim());
                     let is_new = s.script_fonts.iter().all(|(other, _)| other != key);
@@ -365,6 +419,7 @@ impl Settings {
                 ("copy_line", _) => read_bool(value, &mut s.copy_line),
                 ("typewriter", _) => read_bool(value, &mut s.typewriter),
                 ("scroll_past_end", _) => read_bool(value, &mut s.scroll_past_end),
+                ("same_word", _) => read_bool(value, &mut s.same_word),
                 ("links", _) => read_bool(value, &mut s.syntax.links),
                 ("subscript", _) => read_bool(value, &mut s.syntax.subscript),
                 ("superscript", _) => read_bool(value, &mut s.syntax.superscript),
@@ -396,10 +451,17 @@ impl Settings {
                 ("files_in_new_window", _) => read_bool(value, &mut s.files_in_new_window),
                 ("folders_in_new_window", _) => read_bool(value, &mut s.folders_in_new_window),
                 ("reopen", _) => read_bool(value, &mut s.reopen),
+                ("git", _) => read_bool(value, &mut s.git),
+                ("suggest_words", _) => read_bool(value, &mut s.suggest_words),
+                ("light_bulb", _) => read_bool(value, &mut s.light_bulb),
+                ("git_folder", _) => s.git_folders.push(value.to_string()),
+                ("keep_unsaved", _) => read_bool(value, &mut s.keep_unsaved),
                 ("open", _) => s.open.push(value.to_string()),
+                ("open_at", _) => s.spots.push(Spot::read(value)),
                 ("front", _) => s.front = value.parse().unwrap_or(0),
                 ("explorer", _) => read_bool(value, &mut s.explorer),
                 ("explorer_width", _) => read_number(value, 140, 2000, &mut s.explorer_width),
+                ("changes_width", _) => read_number(value, 120, 2000, &mut s.changes_width),
                 ("panel_height", _) => read_number(value, 90, 2000, &mut s.panel_height),
                 ("explorer_side", "left") => s.explorer_side = Side::Left,
                 ("explorer_side", "right") => s.explorer_side = Side::Right,
@@ -418,6 +480,10 @@ impl Settings {
         }
         if !s.reopen {
             (s.open, s.front) = (Vec::new(), 0);
+        }
+        // An older version only knows the files.
+        if s.spots.len() != s.open.len() {
+            s.spots = vec![Spot::default(); s.open.len()];
         }
         if !s.explorer_reopen {
             (s.folder, s.folders) = (String::new(), Vec::new());
@@ -445,6 +511,7 @@ impl Settings {
         {
             out += &format!("{key}_font={}\n{key}_size={}\n", font.name, font.size);
         }
+        out += &format!("ui_font={}\n", self.ui_font);
         for (key, name) in &self.script_fonts {
             out += &format!("font_for_{key}={name}\n");
         }
@@ -469,6 +536,12 @@ impl Settings {
             ("code_numbers", self.code_numbers),
             ("code_wrap", self.code_wrap),
             ("scroll_past_end", self.scroll_past_end),
+            ("same_word", self.same_word),
+            ("reopen", self.reopen),
+            ("keep_unsaved", self.keep_unsaved),
+            ("git", self.git),
+            ("suggest_words", self.suggest_words),
+            ("light_bulb", self.light_bulb),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
             ("minimap", self.minimap),
@@ -503,7 +576,7 @@ impl Settings {
         );
         let side = side_name(self.explorer_side);
         out += &format!("explorer_width={}\nexplorer_side={side}\n", self.explorer_width);
-        out += &format!("panel_height={}\n", self.panel_height);
+        out += &format!("panel_height={}\nchanges_width={}\n", self.panel_height, self.changes_width);
         out += &format!(
             "bullet={}\nnumber={}\ncode_indent={}\ncode_language={}\n",
             self.lists.bullet, self.lists.number, self.code_indent, self.code_language,
@@ -514,6 +587,9 @@ impl Settings {
         for path in &self.recent {
             out += &format!("recent={path}\n");
         }
+        for path in &self.git_folders {
+            out += &format!("git_folder={path}\n");
+        }
         for path in &self.recent_folders {
             out += &format!("recent_folder={path}\n");
         }
@@ -522,7 +598,10 @@ impl Settings {
             for path in &self.open {
                 out += &format!("open={path}\n");
             }
-            out += &format!("reopen=1\nfront={}\n", self.front);
+            for spot in &self.spots {
+                out += &format!("open_at={spot}\n");
+            }
+            out += &format!("front={}\n", self.front);
         }
         if self.explorer_reopen && !self.folder.is_empty() {
             out += &format!("folder={}\n", self.folder);

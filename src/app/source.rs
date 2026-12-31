@@ -242,6 +242,9 @@ impl App {
     /// After a click beside the line numbers.
     pub(super) fn margin_clicked(&self, margin: i32, position: usize) {
         let line = self.sci.line_at(position);
+        if margin as usize == CHANGES {
+            return self.change_clicked(line);
+        }
         if margin as usize == FOLD_MARGIN && self.is_fold(line) {
             if self.is_folded(line) {
                 self.sci.send(SCI_FOLDLINE, line, SC_FOLDACTION_EXPAND as isize);

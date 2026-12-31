@@ -71,7 +71,9 @@ administrator rights. Its script is `installer/stryk.iss`.
   Find and Replace; `src/app/finding.rs` has what it does.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
 - Tabs: `src/app/tabs.rs` keeps the documents that aren't in use, and `src/app/tab_bar.rs` has the row, with the rules for
-  both in `core/src/tabs.rs`. `src/unsaved.rs` asks about several unsaved files. `src/instance.rs` hands files over to a
+  both in `core/src/tabs.rs`. `src/unsaved.rs` asks about several unsaved files. When the last
+  window closes, unsaved texts go to the folder `unsaved` beside the settings instead, in the form that
+  `core/src/unsaved.rs` has. `src/instance.rs` hands files over to a
   window that is open; windows with different settings folders (`STRYK_CONFIG`) don't know each other.
 - The explorer: `src/app/explorer.rs` has the panel, `src/app/explorer/reading.rs` what it knows of the drive,
   `src/app/explorer/changing.rs` new, renamed and deleted files, and `src/app/explorer/finder.rs` the search. The rules
@@ -84,9 +86,22 @@ administrator rights. Its script is `installer/stryk.iss`.
   `core/src/folder_search.rs` finds the lines and has the list of them.
   `core/src/ignore.rs` has the rules of `.gitignore` files.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
+- Changes since the last commit: `src/git.rs` asks the Git that is installed, and `core/src/git.rs` reads its answers.
+  It does that only for folders that somebody said yes to, as a repository can make Git start programs or open files on
+  other computers. `check` refuses the settings known for that as well. `core/src/changes.rs` compares the lines, `src/app/changes.rs` has the marks and
+  the branch, `src/app/review.rs` the page of the panel with all files that changed, and `src/change_view.rs` the
+  window with the old lines.
+- Suggestions: `core/src/completion.rs` finds the words, `core/src/web.rs` has those of HTML and CSS and where they go,
+  `src/app/completing.rs` says when, and `src/suggestions.rs` is
+  the small list. It never takes the keyboard from the text.
+- `src/ui_font.rs`: the font of menus and buttons, and which installed fonts fit there.
+- The light bulb: `src/app/hints.rs` says where it appears and what its menu offers, and `src/bulb.rs` is the small
+  window with it. `core/src/bulb.rs` finds a corner of the selected text where no other text is, counts what is selected
+  and finds web addresses.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the small window that asks for a line, and lists the headings or the functions and classes.
   `core/src/outline.rs` finds those, with a few rules for each language that look at one line after the other.
+  `core/src/quotes.rs` finds the text in the quotes around the caret.
 - Source code: `core/src/languages.rs` has the languages, how to tell them from a file, and what the style numbers of
   Lexilla mean. `src/code_colours.rs` gives Scintilla the module and the colours, and `src/lexers.cxx` finds a module.
 - The minimap: `src/app/minimap.rs`, with where things are and lead in `core/src/minimap.rs`

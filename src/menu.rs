@@ -26,6 +26,8 @@ const ITEM_HEIGHT: i32 = 28;
 const SEPARATOR_HEIGHT: i32 = 9;
 /// Room for check marks or icons on the left, and for the arrow on the right.
 const SIDE: i32 = 32;
+/// What is left of a line that only says something.
+const NOTE_SIDE: i32 = 10;
 /// Room for check marks beside icons.
 const CHECKS: i32 = 26;
 const GAP: i32 = 32;
@@ -54,6 +56,8 @@ struct Item {
     detail: String,
     shortcut: String,
     separator: bool,
+    /// Whether it only says something. It is a separator with a text, so that nobody can choose it.
+    is_note: bool,
     submenu: bool,
     /// Shows the label as a heading of this level looks; 0 for normal text.
     heading: usize,
@@ -92,10 +96,27 @@ pub struct Menu {
     pub is_textless: bool,
 }
 
+/// The room that `DrawTextW` needs for a text in one line. Only that function itself knows: `GetTextExtentPoint32W` says
+/// a bit less for names such as `a.js`, which then have dots at their end.
+pub fn text_size(dc: HDC, font: HFONT, text: &str) -> SIZE {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    if units.is_empty() {
+        return SIZE::default(); // `DrawTextW` crashes on empty text.
+    }
+    let mut area = RECT::default();
+    unsafe {
+        let before = SelectObject(dc, font.into());
+        DrawTextW(dc, &mut units, &mut area, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, before);
+    }
+    SIZE { cx: area.right, cy: area.bottom }
+}
+
 #[derive(Clone)]
 pub struct Look {
     pub shown: Cell<&'static Theme>,
-    pub text: HFONT,
+    /// Another one can be chosen while the settings are open.
+    pub text: Cell<HFONT>,
     pub icons: HFONT,
     pub small_icons: HFONT,
     pub dpi: i32,
@@ -110,6 +131,10 @@ pub struct Look {
 impl Look {
     pub fn theme(&self) -> &'static Theme {
         self.shown.get()
+    }
+
+    pub fn font(&self) -> HFONT {
+        self.text.get()
     }
 
     pub fn gloss(&self) -> Gloss {
@@ -158,11 +183,16 @@ impl Look {
         size * self.dpi / 96
     }
 
+    /// How thick an edge is that the mouse has and can drag. It has the colour of the accent.
+    pub fn held_edge(&self) -> i32 {
+        2 * self.scale(1).max(1)
+    }
+
     /// The height of a line of text, in pixels.
     pub fn text_height(&self) -> i32 {
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let before = SelectObject(dc, self.text.into());
+            let before = SelectObject(dc, self.font().into());
             let mut metrics = TEXTMETRICW::default();
             let _ = GetTextMetricsW(dc, &mut metrics);
             SelectObject(dc, before);
@@ -172,16 +202,12 @@ impl Look {
     }
 
     pub fn text_width(&self, text: &str) -> i32 {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let mut size = SIZE::default();
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let before = SelectObject(dc, self.text.into());
-            let _ = GetTextExtentPoint32W(dc, &units, &mut size);
-            SelectObject(dc, before);
+            let width = text_size(dc, self.font(), text).cx;
             let _ = DeleteDC(dc);
+            width
         }
-        size.cx
     }
 
     /// Fills a rounded box with a one pixel border.
@@ -202,7 +228,7 @@ impl Look {
     /// Calls `body` with the font for a menu label.
     fn with_label_font<T>(&self, item: &Item, body: impl FnOnce(HFONT) -> T) -> T {
         if item.heading == 0 {
-            return body(self.text);
+            return body(self.font());
         }
         let change = |font: &mut LOGFONTW| {
             font.lfHeight = -HEADING_POINTS[item.heading - 1] * self.dpi / 72;
@@ -219,7 +245,7 @@ impl Look {
     fn with_other_font<T>(&self, change: impl FnOnce(&mut LOGFONTW), body: impl FnOnce(HFONT) -> T) -> T {
         unsafe {
             let mut font = LOGFONTW::default();
-            GetObjectW(self.text.into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()));
+            GetObjectW(self.font().into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()));
             change(&mut font);
             let font = CreateFontIndirectW(&font);
             let result = body(font);
@@ -264,6 +290,14 @@ impl Menu {
         self.add(None, "", MFT_OWNERDRAW | MFT_SEPARATOR, 0, true, false, None);
     }
 
+    /// A line with information about what the others are for.
+    pub fn about(&mut self, text: &str) {
+        self.add(None, text, MFT_OWNERDRAW | MFT_SEPARATOR, 0, true, false, None);
+        if let Some(item) = self.items.last_mut() {
+            item.is_note = true;
+        }
+    }
+
     /// Adds `menu` as a submenu, which then owns it.
     pub fn submenu(&mut self, icon: &'static str, text: &str, mut menu: Menu, enabled: bool) {
         menu.finish();
@@ -298,6 +332,7 @@ impl Menu {
             detail: String::new(),
             shortcut: shortcut.to_string(),
             separator: kind.contains(MFT_SEPARATOR),
+            is_note: false,
             submenu: submenu.is_some(),
             heading: 0,
             icon,
@@ -418,6 +453,11 @@ pub fn clicked(lparam: LPARAM) -> Option<POINT> {
 pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
     let item = unsafe { &*(request.itemData as *const Item) };
     let edges = item.edges(look).iter().sum::<i32>();
+    if item.is_note {
+        request.itemWidth = (look.text_width(&item.label) + look.scale(SIDE)) as u32;
+        request.itemHeight = (look.scale(ITEM_HEIGHT) + edges) as u32;
+        return;
+    }
     if item.separator {
         request.itemHeight = look.scale(SEPARATOR_HEIGHT) as u32;
         return;
@@ -426,16 +466,9 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
     let mut height = look.scale(ITEM_HEIGHT);
     unsafe {
         let dc = CreateCompatibleDC(None);
-        let measure = |text: &str, font: HFONT| {
-            let before = SelectObject(dc, font.into());
-            let units: Vec<u16> = text.encode_utf16().collect();
-            let mut size = SIZE::default();
-            let _ = GetTextExtentPoint32W(dc, &units, &mut size);
-            SelectObject(dc, before);
-            size
-        };
+        let measure = |text: &str, font: HFONT| text_size(dc, font, text);
         let label = look.with_label_font(item, |font| measure(&item.label, font));
-        width += label.cx + measure(&item.shortcut, look.text).cx;
+        width += label.cx + measure(&item.shortcut, look.font()).cx;
         height = height.max(label.cy + look.scale(6));
         if !item.detail.is_empty() {
             let detail = look.with_detail_font(|font| measure(&item.detail, font));
@@ -473,7 +506,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     let has = |state: ODS_FLAGS| request.itemState.0 & state.0 != 0;
     let grayed = has(ODS_GRAYED);
     let selected = has(ODS_SELECTED) && !grayed && !item.separator;
-    let behind = match (item.separator, selected) {
+    let behind = match (item.separator && !item.is_note, selected) {
         (true, _) => Behind::Line,
         (_, true) => Behind::Chosen,
         _ => Behind::Nothing,
@@ -485,7 +518,11 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     let inside = RECT { left: 0, top: above, right: width, bottom: height - below };
     gloss.draw_behind(&mut canvas, inside, behind, look.dpi);
     canvas.show_at(dc, area.left, whole_area.top);
-    if !item.separator {
+    if item.is_note {
+        unsafe { SetBkMode(dc, TRANSPARENT) };
+        let place = RECT { left: area.left + look.scale(NOTE_SIDE), ..area };
+        write(&item.label, look.font(), gloss.muted, place, DT_LEFT);
+    } else if !item.separator {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let side = look.scale(SIDE);
         let (text, muted) = if grayed {
@@ -502,12 +539,12 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
         } else {
             let (top, bottom) = (area.top + look.scale(5), area.bottom - look.scale(5));
             let name = RECT { top, bottom: top + look.text_height(), ..middle };
-            write(&item.label, look.text, text, name, DT_LEFT);
+            write(&item.label, look.font(), text, name, DT_LEFT);
             // The menu can be a little narrower than what was asked for, but only long paths are to be cut.
             let path = RECT { top: name.bottom, bottom, right: middle.right + side / 2, ..middle };
             look.with_detail_font(|font| write(&item.detail, font, muted, path, DT_LEFT | DT_PATH_ELLIPSIS));
         }
-        write(&item.shortcut, look.text, muted, middle, DT_RIGHT);
+        write(&item.shortcut, look.font(), muted, middle, DT_RIGHT);
         if has(ODS_CHECKED) {
             write(icons::CHECK, look.icons, text, RECT { left: check, right: if icon > check { icon } else { label }, ..area }, DT_CENTER);
         }
@@ -600,6 +637,58 @@ unsafe fn drop_old_shadow() {
 mod tests {
     use super::*;
 
+    /// What is as wide as `text_width` says must not get dots at its end.
+    #[test]
+    fn a_text_fits_into_its_own_width() {
+        let words = ["eslint.config", "profile", "Waffle", "AVATAR", "To", "fjord", "a", "index.test", "Type_Of", "x-y"];
+        let ends = ["js", "ts", "tsx", "json", "py", "rs", "md", "jpg", "f", "T"];
+        let mut cut = Vec::new();
+        for dpi in [96, 120, 144, 168, 192] {
+            let text = unsafe {
+                CreateFontW(
+                    -12 * dpi / 96, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, Default::default(), Default::default(),
+                    CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
+                )
+            };
+            let (none, theme) = (HFONT::default(), &crate::theme::DARK);
+            let (shown, colour) = (Cell::new(theme), Cell::new(Accent::Blue));
+            let (glossy, coloured) = (Cell::new(false), Cell::new(false));
+            let text = Cell::new(text);
+            let look = Look { shown, colour, text, icons: none, small_icons: none, dpi, glossy, coloured };
+            for name in words.iter().flat_map(|word| ends.map(|end| format!("{word}.{end}"))) {
+                let mut units: Vec<u16> = name.encode_utf16().collect();
+                let long = units.len();
+                // Room for the dots that would be written.
+                units.extend([0; 5]);
+                unsafe {
+                    let dc = CreateCompatibleDC(None);
+                    let before = SelectObject(dc, look.font().into());
+                    let mut area = RECT { left: 0, top: 0, right: look.text_width(&name), bottom: 100 };
+                    let format = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_MODIFYSTRING;
+                    let units_ = std::slice::from_raw_parts_mut(units.as_mut_ptr(), long);
+                    DrawTextW(dc, units_, &mut area, format);
+                    SelectObject(dc, before);
+                    let _ = DeleteDC(dc);
+                }
+                if String::from_utf16_lossy(&units[..long]) != name {
+                    cut.push((dpi, name));
+                }
+            }
+            unsafe {
+                let _ = DeleteObject(look.font().into());
+            }
+        }
+        assert!(cut.is_empty(), "{} are cut off: {cut:?}", cut.len());
+
+        let dc = unsafe { CreateCompatibleDC(None) };
+        let width = |text: &str| text_size(dc, HFONT::default(), text).cx;
+        assert!(width("a  ") > width("a") && width("&a") > width("a"));
+        assert_eq!(width(""), 0);
+        unsafe {
+            let _ = DeleteDC(dc);
+        }
+    }
+
     #[test]
     fn the_ends_of_a_menu_have_room_at_the_edge() {
         let mut inner = Menu::new().unwrap();
@@ -614,7 +703,8 @@ mod tests {
         let colour = Cell::new(Accent::Blue);
         let shown = Cell::new(theme);
         let (glossy, coloured) = (Cell::new(true), Cell::new(true));
-        let look = Look { shown, colour, text: none, icons: none, small_icons: none, dpi: 96, glossy, coloured };
+        let text = Cell::new(none);
+        let look = Look { shown, colour, text, icons: none, small_icons: none, dpi: 96, glossy, coloured };
         let heights = || -> Vec<(&str, u32)> {
             menu.items.iter().map(|item| (item.label.as_str(), size(item, &look)[1])).collect()
         };
@@ -645,7 +735,8 @@ mod tests {
         let none = HFONT::default();
         let (shown, colour) = (Cell::new(&crate::theme::DARK), Cell::new(Accent::Blue));
         let (glossy, coloured) = (Cell::new(true), Cell::new(true));
-        let look = Look { shown, colour, text: none, icons: none, small_icons: none, dpi: 96, glossy, coloured };
+        let text = Cell::new(none);
+        let look = Look { shown, colour, text, icons: none, small_icons: none, dpi: 96, glossy, coloured };
         let [drive, app, _, long] = [0, 1, 2, 3].map(|index| size(&menu.items[index], &look));
         assert!(app[1] >= drive[1] + 10, "{app:?} {drive:?}");
         // Not as wide as the screen.

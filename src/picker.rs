@@ -58,8 +58,8 @@ pub struct List {
     pub sample: &'static str,
     /// What to look for in the search instead of the names, if there is something else.
     pub words: Vec<String>,
-    /// Whether something else can be typed.
-    pub can_type: bool,
+    /// Whether something else can be typed: what the search box says then, and the word before what was typed.
+    pub typed: Option<(&'static str, &'static str)>,
     /// Whether there is a search box. Without one, the list is as wide as its field.
     pub can_search: bool,
 }
@@ -223,7 +223,7 @@ pub fn paint_cue(edit: HWND, cue: &str, look: &Look) {
         SendMessageW(edit, EM_GETRECT, None, Some(LPARAM(&raw mut area as isize)));
         let _ = HideCaret(Some(edit));
         let dc = GetDC(Some(edit));
-        let before = SelectObject(dc, look.text.into());
+        let before = SelectObject(dc, look.font().into());
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, COLORREF(bgr(look.theme().muted) as u32));
         DrawTextW(dc, &mut units, &mut area, DT_SINGLELINE | DT_NOPREFIX);
@@ -291,7 +291,7 @@ impl Picker<'_> {
     unsafe fn run(&self, field: RECT) {
         unsafe {
             round(self.window);
-            self.ask(self.edit, WM_SETFONT, self.look.text.0 as usize, 0);
+            self.ask(self.edit, WM_SETFONT, self.look.font().0 as usize, 0);
             self.ask(self.list, LB_SETITEMHEIGHT, 0, self.look.scale(ROW) as isize);
             let this = std::ptr::from_ref(self) as usize;
             SetWindowLongPtrW(self.window, GWLP_USERDATA, this as isize);
@@ -333,7 +333,8 @@ impl Picker<'_> {
     }
 
     fn cue(&self) -> String {
-        if self.names.can_type { "Search, or type another name".into() } else { format!("Search {}", self.names.title) }
+        let Some((cue, _)) = self.names.typed else { return format!("Search {}", self.names.title) };
+        cue.into()
     }
 
     /// Tells screen readers what the search box is for.
@@ -352,7 +353,10 @@ impl Picker<'_> {
 
     /// What a row says.
     fn name(&self, row: usize) -> String {
-        if row == TYPED { format!("Use “{}”", self.typed()) } else { self.names.names[row].clone() }
+        if row != TYPED {
+            return self.names.names[row].clone();
+        }
+        format!("{} “{}”", self.names.typed.map_or("", |(_, word)| word), self.typed())
     }
 
     /// Lists what matches the search.
@@ -361,7 +365,7 @@ impl Picker<'_> {
         let words = if self.names.words.is_empty() { &self.names.names } else { &self.names.words };
         let mut shown = search(words, &query);
         let is_name = |index: &usize| words[*index].split(' ').any(|word| word.eq_ignore_ascii_case(&query));
-        if self.names.can_type && !query.is_empty() && !shown.iter().any(is_name) {
+        if self.names.typed.is_some() && !query.is_empty() && !shown.iter().any(is_name) {
             shown.push(TYPED);
         }
         // Start at the current choice; while searching, at the best match.
@@ -585,7 +589,7 @@ impl Picker<'_> {
             write(icons::FIND, look.icons, RECT { left: icon_left(look), bottom: under, ..client }, DT_LEFT);
             if self.shown.borrow().is_empty() {
                 let row = RECT { top: under, bottom: under + look.scale(3 * ROW), ..client };
-                write("Nothing found", look.text, row, DT_CENTER);
+                write("Nothing found", look.font(), row, DT_CENTER);
             }
             let _ = EndPaint(self.window, &paint);
         }
@@ -626,7 +630,7 @@ impl Picker<'_> {
         let mut words = RECT { left: area.left + pad, right: area.right - pad, ..area };
         let mut units: Vec<u16> = name.encode_utf16().collect();
         unsafe {
-            let before = SelectObject(dc, self.look.text.into());
+            let before = SelectObject(dc, self.look.font().into());
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(bgr(row.text) as u32));
             DrawTextW(dc, &mut units, &mut words, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -653,7 +657,7 @@ impl Drawing {
                 ..Default::default()
             })?;
             let mut font = LOGFONTW::default();
-            GetObjectW(look.text.into(), size_of::<LOGFONTW>() as i32, Some(&mut font as *mut _ as *mut _));
+            GetObjectW(look.font().into(), size_of::<LOGFONTW>() as i32, Some(&mut font as *mut _ as *mut _));
             let end = font.lfFaceName.iter().position(|unit| *unit == 0).unwrap_or(font.lfFaceName.len());
             let size = if font.lfHeight < 0 { -font.lfHeight as f32 * 96.0 / look.dpi as f32 } else { SAMPLE };
             let plain = (HSTRING::from_wide(&font.lfFaceName[..end]), size);

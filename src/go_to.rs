@@ -171,7 +171,7 @@ impl GoTo<'_> {
     unsafe fn run(&self, button: RECT) {
         unsafe {
             round(self.window);
-            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(self.look.text.0 as usize)), None);
+            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(self.look.font().0 as usize)), None);
             // It can be used without this too.
             let name = match self.question.lines {
                 Some(lines) if self.list.is_none() => format!("Line, from 1 to {lines}"),
@@ -322,7 +322,7 @@ impl GoTo<'_> {
             let bitmap = CreateCompatibleBitmap(item.hDC, width.max(1), height.max(1));
             let before = SelectObject(dc, bitmap.into());
             canvas.show(dc);
-            let font = SelectObject(dc, look.text.into());
+            let font = SelectObject(dc, look.font().into());
             SetBkMode(dc, TRANSPARENT);
             let write = |text: &str, colour: u32, left: i32, right: i32| {
                 if left < right {
@@ -390,7 +390,7 @@ impl GoTo<'_> {
             }
             look.show_box(dc, field(look, self.question), theme.bar, true);
             SetBkMode(dc, TRANSPARENT);
-            let font = SelectObject(dc, look.text.into());
+            let font = SelectObject(dc, look.font().into());
             let write = |text: &str, colour: u32, mut area: RECT, side| {
                 SetTextColor(dc, COLORREF(bgr(colour) as u32));
                 let mut units: Vec<u16> = text.encode_utf16().collect();

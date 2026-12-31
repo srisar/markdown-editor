@@ -131,6 +131,8 @@ pub struct FindBar {
     pub matches: RefCell<Vec<Range<usize>>>,
     /// The one that is selected, which has a mark of its own.
     pub current: Cell<Option<usize>>,
+    /// The word in the text that is selected, if its other places have marks, in place of what was searched for.
+    pub same: RefCell<Option<String>>,
     /// Whether the text has changed since the matches were looked up.
     pub stale: Cell<bool>,
     /// Whether the search began in the preview, so that what is found is selected there too.
@@ -166,6 +168,7 @@ impl FindBar {
             word: Cell::default(),
             matches: RefCell::default(),
             current: Cell::default(),
+            same: RefCell::default(),
             stale: Cell::default(),
             from_preview: Cell::default(),
             filling: Cell::default(),
@@ -253,7 +256,7 @@ impl FindBar {
             let brush = CreateSolidBrush(COLORREF(bgr(look.theme().editor) as u32));
             let _ = DeleteObject(self.background.replace(brush).into());
             for field in [self.needle, self.replacement] {
-                SendMessageW(field, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1)));
+                SendMessageW(field, WM_SETFONT, Some(WPARAM(look.font().0 as usize)), Some(LPARAM(1)));
             }
         }
     }
@@ -324,7 +327,7 @@ impl FindBar {
         let mut area = RECT { right: places.needle.right - look.scale(10), ..places.needle };
         let colour = if self.matches.borrow().is_empty() { theme.alerts[4] } else { theme.muted };
         unsafe {
-            SelectObject(dc, look.text.into());
+            SelectObject(dc, look.font().into());
             SetTextColor(dc, COLORREF(bgr(colour) as u32));
             DrawTextW(dc, &mut units, &mut area, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }

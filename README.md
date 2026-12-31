@@ -27,17 +27,18 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 ## Features
 
 - **Type in the preview:** click in the text and write, as in a word processor. Tables, lists, quotes and code blocks can be changed there too, and the markdown stays tidy.
-- **Tabs:** keep many files open in one window. A double click in Windows opens a file there too, and if you like, Stryk starts with the files from last time.
+- **Tabs:** keep many files open in one window. A double click in Windows opens a file there too, and Stryk starts with the files from last time, where you were in them, and with the text you hadn't saved.
 - **A file explorer:** drop a folder on the window and its files are beside the text. Find one by a few letters of its name, and make, rename and delete files and folders without leaving Stryk.
 - **Three views:** editor, preview, or both side by side, which scroll together.
 - **Everything has a button:** headings, lists, tables, links, pictures, notes and tips, code blocks and footnotes. And a shortcut, if you prefer the keyboard.
 - **Go to a heading or a function** by typing a few letters of its name, in markdown and in code.
+- **What changed since the last commit:** marks beside the lines, in the explorer and in the minimap. One click shows the old lines and brings them back. A page lists all changed files with the old and the new text side by side, to commit them or go to another branch. It uses the Git on your computer.
 - **Tools that fit the file:** the toolbar has formatting for markdown, sorting and tidying lines for plain text, and comments and folding for code. One click hides that row.
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked in the text, the minimap and the scroll bar.
 - **Search in all files** of the folder, in a panel below the text that lists the lines while you type.
-- **Source code too:** about 50 languages with colours, from Python and JavaScript to C++ and SQL, also in files of many megabytes. With matching brackets, folding, comments by shortcut and indentation that follows the file.
+- **Source code too:** about 50 languages with colours, from Python and JavaScript to C++ and SQL, also in files of many megabytes. With matching brackets, folding, words that are suggested as you type, a light bulb with what can be done with the selected text, comments by shortcut and indentation that follows the file.
 - **A minimap:** a small picture of the text next to the scroll bar or in place of it, to see where you are and go anywhere with one click.
 - **A plain text editor as well:** `.txt` and other files open as they are, without markdown. Sort lines, change the case, go to a line, see spaces, and change the encoding or the line endings.
 - **A font for each language:** choose one font for Tamil, another for Hindi or Japanese, and keep your favourite for English, all in the same document.

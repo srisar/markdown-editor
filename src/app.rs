@@ -38,13 +38,17 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
+mod changes;
 mod code_editing;
+mod completing;
 mod explorer;
 mod finding;
+mod hints;
 mod minimap;
 mod panel;
 mod plain_text;
 mod preview_editing;
+mod review;
 mod searching;
 mod source;
 mod start_page;
@@ -53,13 +57,15 @@ mod table_editing;
 mod tabs;
 
 use crate::about;
+use crate::bulb::WM_BULB;
 use crate::clipboard::{self, Content};
-use crate::code_colours::FOLD_MARGIN;
+use crate::code_colours::{CHANGES, FOLD_MARGIN};
 use crate::commands as cmd;
 use crate::dialog::Dialog;
 use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown, WM_FIELD_PAINTED};
 use crate::folder;
+use crate::git;
 use crate::hunt;
 use crate::icons;
 use crate::instance::{self, Family};
@@ -71,9 +77,11 @@ use crate::row_list::RowList;
 use crate::script_fonts::{self, ScriptFonts};
 use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED, WM_MARK_PRESSED};
 use crate::settings_window;
+use crate::suggestions::WM_SUGGESTED;
 use crate::table_grid;
 use crate::theme::{self, LIGHT, Theme, bgr};
 use crate::toolbar::{self, Toolbar};
+use crate::ui_font;
 use crate::updates;
 use crate::welcome;
 use crate::viewer::{
@@ -105,6 +113,16 @@ const WM_FOLDER_WALKED: u32 = WM_APP + 7;
 // `WM_APP + 8` is `WM_FIELD_PAINTED`.
 /// `lparam` is a `Box<hunt::Catch>`.
 const WM_SEARCHED: u32 = WM_APP + 9;
+/// `lparam` is a `Box<git::Answer>`.
+const WM_GIT: u32 = WM_APP + 41;
+/// `lparam` is a `Box<changes::Compared>`.
+const WM_COMPARED: u32 = WM_APP + 42;
+/// `lparam` is a `Box<git::Texts>`.
+const WM_REVIEWED: u32 = WM_APP + 43;
+/// `lparam` is a `Box<git::Done>`.
+const WM_GIT_DONE: u32 = WM_APP + 44;
+/// `lparam` is a `Box<Vec<String>>`.
+const WM_BRANCHES: u32 = WM_APP + 45;
 // The next ones are those of the viewer and of scroll bars.
 /// Shows the tour for new users.
 const WM_SHOW_TOUR: u32 = WM_APP + 40;
@@ -188,10 +206,14 @@ pub struct App {
     stamp: Cell<Option<Stamp>>,
     /// Whether the user kept the text when the file was deleted and another one took its place.
     is_kept: Cell<bool>,
+    /// The file in the folder of the settings that has the text from last time, until it is saved or given up.
+    kept: RefCell<Option<PathBuf>>,
     theme: Cell<&'static Theme>,
     /// The default font for code in the preview.
     mono: &'static str,
     fonts: RefCell<Fonts>,
+    /// Those that an open dialog still used when others were made.
+    old_fonts: RefCell<Vec<HFONT>>,
     toolbar: Toolbar,
     /// The columns and rows that a new table gets.
     table_size: Cell<(usize, usize)>,
@@ -205,10 +227,17 @@ pub struct App {
     /// Whether the mouse is on the three dots of a folded block.
     on_dots: Cell<bool>,
     dragging_splitter: Cell<bool>,
+    /// Whether the mouse is on the edge between editor and preview.
+    is_splitter_hot: Cell<bool>,
     /// The toolbar button whose menu is open.
     open_menu: Cell<Option<u16>>,
     /// While this window shows the guide, the view for documents. Nothing can be typed then.
     guide: Cell<Option<View>>,
+    /// The place in the text that goes to the top of the preview when that is ready.
+    wanted_top: Cell<Option<usize>>,
+    changes: changes::Changes,
+    completing: completing::Completing,
+    hints: hints::Hints,
     parser: Sender<Job>,
     /// Counts the documents that were shown, so that what was parsed for one doesn't end up in the next.
     number: Cell<usize>,
@@ -375,9 +404,11 @@ pub fn run() -> Result<()> {
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
             is_kept: Cell::default(),
+            kept: RefCell::default(),
             theme: Cell::new(&LIGHT),
             mono,
-            fonts: RefCell::new(create_fonts(GetDpiForWindow(hwnd) as i32)),
+            old_fonts: RefCell::default(),
+            fonts: RefCell::new(create_fonts(&settings.ui_font, GetDpiForWindow(hwnd) as i32)),
             toolbar: Toolbar::new(hwnd, state),
             table_size: Cell::new(table_grid::USUAL),
             notice: RefCell::default(),
@@ -388,8 +419,13 @@ pub fn run() -> Result<()> {
             saved_encoding: Cell::new(Encoding::Utf8),
             is_converted: Cell::new(false),
             dragging_splitter: Cell::new(false),
+            is_splitter_hot: Cell::new(false),
             open_menu: Cell::new(None),
             guide: Cell::new(None),
+            wanted_top: Cell::default(),
+            changes: Default::default(),
+            completing: Default::default(),
+            hints: Default::default(),
             parser,
             number: Cell::new(0),
             parsing: Cell::new(false),
@@ -414,12 +450,13 @@ pub fn run() -> Result<()> {
             SetPropW(hwnd, GUIDE_MARK, Some(HANDLE(1 as _)))?;
         }
         // Another window may have the files from last time.
-        let reopens = !is_apart && !is_new && !family.has_window();
+        let is_first = !is_apart && !family.has_window();
+        let reopens = is_first && !is_new;
         if !is_apart {
             // Before the files are read: that can end in a message, and then others can already bring theirs.
             family.join(hwnd);
         }
-        app.start(&files, is_new, reopens)?;
+        app.start(&files, is_new, is_first, reopens)?;
         drop(lock);
         if is_on_top {
             app.switch_on_top();
@@ -464,7 +501,7 @@ pub fn run() -> Result<()> {
 }
 
 impl App {
-    fn start(&self, files: &[PathBuf], is_new: bool, reopens: bool) -> Result<()> {
+    fn start(&self, files: &[PathBuf], is_new: bool, is_first: bool, reopens: bool) -> Result<()> {
         unsafe {
             // Accept files dropped anywhere, including on the editor.
             let _ = RevokeDragDrop(self.sci.hwnd);
@@ -472,7 +509,8 @@ impl App {
             let search = &self.panel.search;
             for window in [
                 self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd, self.explorer.hwnd,
-                self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit,
+                self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit, self.panel.review.list.hwnd,
+                self.panel.review.hwnd, self.panel.review.edit,
             ] {
                 DragAcceptFiles(window, true);
             }
@@ -488,8 +526,8 @@ impl App {
             self.settings.borrow_mut().view = View::Preview;
             self.update_status();
         } else {
-            if reopens && self.settings.borrow().reopen {
-                self.reopen(files.is_empty());
+            if is_first {
+                self.reopen(reopens && self.settings.borrow().reopen, files.is_empty());
             }
             for file in files {
                 self.open_file(file);
@@ -583,6 +621,7 @@ impl App {
     /// The same while the mouse drags an edge between them. Windows only paints when no message from the mouse is
     /// waiting, so without this, nothing could be seen until it rests.
     fn arrange_for_drag(&self) {
+        self.hide_words();
         self.arrange_text();
         let client = self.client();
         let top = self.top() - self.tab_bar_height();
@@ -718,13 +757,47 @@ impl App {
         for bar in &self.bars {
             bar.set_look(theme, theme.editor);
         }
-        self.toolbar.set_look(&self.menu_look());
-        self.tab_bar.set_look(&self.menu_look());
-        self.explorer.set_look(&self.menu_look());
-        self.set_panel_look();
-        self.find.set_look(&self.menu_look());
+        self.give_look();
         self.map_changed();
         self.redraw();
+    }
+
+    /// Tells all parts of the window what they look like.
+    fn give_look(&self) {
+        self.hide_words();
+        self.hide_bulb();
+        let look = self.menu_look();
+        self.toolbar.set_look(&look);
+        self.tab_bar.set_look(&look);
+        self.explorer.set_look(&look);
+        self.set_panel_look();
+        self.find.set_look(&look);
+    }
+
+    /// The icons stay, as the settings are open and show some of them.
+    fn change_ui_font(&self) {
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
+        let font = ui_font::create(&self.settings.borrow().ui_font, dpi);
+        let old = std::mem::replace(&mut self.fonts.borrow_mut().text, font);
+        self.give_look();
+        let _ = unsafe { DeleteObject(old.into()) };
+        self.arrange();
+        self.redraw();
+    }
+
+    /// Makes the fonts for menus, buttons and icons anew.
+    fn renew_fonts(&self, dpi: i32) {
+        let fonts = create_fonts(&self.settings.borrow().ui_font, dpi);
+        let old = self.fonts.replace(fonts);
+        self.give_look();
+        let mut old_fonts = self.old_fonts.borrow_mut();
+        old_fonts.extend([old.text, old.icons, old.small_icons]);
+        if !self.is_asking() {
+            // An open dialog still uses them.
+            for font in old_fonts.drain(..) {
+                let _ = unsafe { DeleteObject(font.into()) };
+            }
+        }
     }
 
     fn apply_editor_options(&self) {
@@ -756,6 +829,12 @@ impl App {
             0
         };
         self.sci.send(SCI_SETMARGINWIDTHN, 0, width as isize);
+        // There is also room for them before Git has answered, so that the text doesn't move to the side later.
+        let changes = if self.has_change_margin() { self.scale(12) } else { 0 };
+        if changes > 0 {
+            self.sci.set_change_look(self.theme.get(), changes);
+        }
+        self.sci.send(SCI_SETMARGINWIDTHN, CHANGES, changes as isize);
         self.sci.send(SCI_SETMARGINWIDTHN, FOLD_MARGIN, self.fold_margin() as isize);
         let side = self.scale(if numbers { 8 } else { 18 }) as isize;
         self.sci.send(SCI_SETMARGINLEFT, 0, side);
@@ -876,6 +955,18 @@ impl App {
         } else if code_look(&before) != code_look(settings) {
             self.apply_zoom();
         }
+        if before.ui_font != settings.ui_font {
+            self.change_ui_font();
+        }
+        if before.git != settings.git {
+            self.ask_git();
+        }
+        if before.light_bulb != settings.light_bulb {
+            self.hide_bulb();
+        }
+        if before.same_word != settings.same_word {
+            self.look_up();
+        }
         if before.found_style != settings.found_style {
             self.sci.set_found_look(self.theme.get(), settings.found_style);
         }
@@ -919,6 +1010,7 @@ impl App {
     }
 
     fn update_title(&self) {
+        self.ask_git_soon();
         let path = self.path.borrow();
         self.had_files.set(self.had_files.get() || path.is_some());
         let name = path.as_deref().and_then(Path::file_name).map_or("Untitled".into(), |n| n.to_string_lossy());
@@ -1100,6 +1192,10 @@ impl App {
             } else if self.view() == View::Split {
                 let x = self.splitter_x();
                 fill(area(x, bar, x + self.scale(SPLITTER), self.text_bottom()), theme.bar);
+                if self.is_splitter_hot.get() || self.dragging_splitter.get() {
+                    let x = x + (self.scale(SPLITTER) - look.held_edge()) / 2;
+                    fill(area(x, bar, x + look.held_edge(), self.text_bottom()), look.accent());
+                }
             }
 
             let fonts_text = self.fonts.borrow().text;
@@ -1114,7 +1210,10 @@ impl App {
             };
             let pad = self.scale(12);
             self.draw_opener(dc, self.status_hot.get() == Some(cmd::SEARCH_FILES));
-            let start = self.opener().map_or(0, |opener| opener.right) + pad;
+            self.draw_branch(dc);
+            let parts = self.branch_parts();
+            let beside = parts.last().map(|(_, _, area)| *area).or(self.opener());
+            let start = beside.map_or(0, |area| area.right) + pad;
             let end = self.status_places().last().map_or(client.right - pad, |(_, part)| part.left);
             let line = area(start, status + pixel, end.max(start), client.bottom);
             self.draw_status(dc, |text, area, colour, align| write(text, area, colour, fonts_text, align));
@@ -1162,6 +1261,9 @@ impl App {
         self.parsing.set(false);
         if !self.viewer_ready.replace(true) {
             self.arrange();
+        }
+        if let Some(top) = self.wanted_top.take() {
+            self.viewer.show_source(top, 0.0);
         }
         if self.in_preview() {
             self.show_preview_caret();
@@ -1279,6 +1381,10 @@ impl App {
     }
 
     fn show_text(&self, content: &str, encoding: Encoding, path: Option<&Path>) {
+        self.show_text_from(content, encoding, path, path.and_then(files::stamp));
+    }
+
+    fn show_text_from(&self, content: &str, encoding: Encoding, path: Option<&Path>, stamp: Option<Stamp>) {
         if let Some(view) = self.guide.take() {
             self.sci.send(SCI_SETREADONLY, 0, 0);
             self.set_view(view);
@@ -1286,6 +1392,8 @@ impl App {
             self.family.join(self.hwnd);
         }
         self.leave_preview();
+        // The text that was here is given up.
+        self.forget_kept();
         // A new document is of the kind that was there before, and a file that is only read again stays as it is.
         let is_other = path.filter(|path| self.path.borrow().as_deref() != Some(path));
         let kind = is_other.map_or(self.kind(), |path| kind_of(path, content));
@@ -1298,7 +1406,7 @@ impl App {
         self.saved_encoding.set(encoding);
         self.is_converted.set(false);
         self.is_kept.set(false);
-        self.stamp.set(path.and_then(files::stamp));
+        self.stamp.set(stamp);
         *self.path.borrow_mut() = path.map(Path::to_path_buf);
         self.viewer_leads.set(false);
         self.viewer.reset(path.and_then(Path::parent).map(Path::to_path_buf));
@@ -1371,6 +1479,7 @@ impl App {
         self.saved_encoding.set(encoding);
         self.stamp.set(files::stamp(path));
         self.is_kept.set(false);
+        self.forget_kept();
         self.sci.send(SCI_SETSAVEPOINT, 0, 0);
         self.update_title();
         self.update_status();
@@ -1382,8 +1491,10 @@ impl App {
     fn check_file(&self) {
         let path = self.path.borrow().clone();
         let Some(path) = path else { return };
-        let now = files::stamp(&path);
-        if now.is_none() && self.stamp.get().is_some() && self.sci.len() > 0 && files::is_gone(&path) {
+        // Another computer may not be there. This is done each time the window comes to the front.
+        let now = files::soon(&path, files::stamp);
+        let has_text = self.stamp.get().is_some() && self.sci.len() > 0;
+        if now.is_none() && has_text && files::soon(&path, files::is_gone) {
             // From now on, this is the only copy of the text.
             self.stamp.set(Some(files::LOST));
         }
@@ -1418,12 +1529,17 @@ impl App {
                 return self.update_title();
             }
         }
+        self.show_again(&path, &content, encoding);
+        self.notify("Reloaded: the file was changed by another program");
+    }
+
+    /// Shows what the file in use has now, at the same place.
+    fn show_again(&self, path: &Path, content: &str, encoding: Encoding) {
         let (top, caret) = (self.top_line(), self.sci.selection().start);
-        self.show_text(&content, encoding, Some(&path));
+        self.show_text(content, encoding, Some(path));
         let caret = caret.min(self.sci.len());
         self.sci.select(caret..caret);
         self.show_at_top(top);
-        self.notify("Reloaded: the file was changed by another program");
     }
 
     /// Asks for the files to open.
@@ -1572,6 +1688,7 @@ impl App {
         for (settings, from) in [(own, &all), (before, &saved)] {
             settings.recent.clone_from(&from.recent);
             settings.recent_folders.clone_from(&from.recent_folders);
+            settings.git_folders.clone_from(&from.git_folders);
             settings.files_in_new_window = from.files_in_new_window;
             settings.folders_in_new_window = from.folders_in_new_window;
         }
@@ -1580,6 +1697,8 @@ impl App {
     fn save_settings(&self) {
         let mut placement =
             WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        // This asks for the view in the settings.
+        let spots = self.open_spots();
         let mut settings = self.settings.borrow_mut();
         let guide = self.guide.get();
         let is_known = unsafe { GetWindowPlacement(self.hwnd, &mut placement) }.is_ok();
@@ -1593,6 +1712,7 @@ impl App {
         }
         if guide.is_none() {
             (settings.open, settings.front) = self.open_files();
+            settings.spots = spots;
             self.keep_folder(&mut settings);
         }
         if let Some(folder) = &self.config {
@@ -1608,9 +1728,9 @@ impl App {
             if guide.is_none() {
                 // One that only had a folder leaves the files of the others.
                 if self.had_files.get() {
-                    (all.open, all.front) = (own.open.clone(), own.front);
+                    (all.open, all.front, all.spots) = (own.open.clone(), own.front, own.spots.clone());
                 } else if let Some(saved) = &saved {
-                    (all.open, all.front) = (saved.open.clone(), saved.front);
+                    (all.open, all.front, all.spots) = (saved.open.clone(), saved.front, saved.spots.clone());
                 }
                 if self.has_folder() {
                     (all.explorer, all.folder, all.folders) = (own.explorer, own.folder.clone(), own.folders.clone());
@@ -1639,6 +1759,9 @@ impl App {
         }
         if self.sci.send(SCI_AUTOCACTIVE, 0, 0) != 0 {
             return false;
+        }
+        if self.key_for_words(key) {
+            return true;
         }
         if key == VK_ESCAPE && self.find.is_open() {
             self.hide_find();
@@ -2111,7 +2234,7 @@ impl App {
         let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
         menu::Look {
             shown: Cell::new(self.theme.get()),
-            text: fonts.text,
+            text: Cell::new(fonts.text),
             icons: fonts.icons,
             small_icons: fonts.small_icons,
             dpi,
@@ -2159,6 +2282,10 @@ impl App {
             menu.item(cmd::DELETE, "Delete\tDel", in_field || (editing && !self.sci.selection().is_empty()), false);
         }
         menu.item(cmd::SELECT_ALL, "Select all\tCtrl+A", true, false);
+        if !in_viewer {
+            let is_quoted = !in_field && self.may_be_quoted();
+            menu.item(cmd::SELECT_QUOTED, "Select text in quotes\tCtrl+'", is_quoted, false);
+        }
         menu.is_textless = is_textless;
         Ok(())
     }
@@ -2357,6 +2484,7 @@ impl App {
                 menu.item(cmd::MOVE_DOWN, "Move line down\tAlt+Down", lines, false);
                 self.add_text_tools(&mut menu, lines)?;
                 menu.item(cmd::COMMENT, "Comment lines\tCtrl+/", lines && self.has_comments(), false);
+                menu.item(cmd::SUGGEST, "Suggest words\tCtrl+Space", editing && !self.in_preview(), false);
                 let mut endings = Menu::new()?;
                 self.add_line_endings(&mut endings);
                 let has_endings = self.view() != View::Preview && !self.is_blank();
@@ -2368,6 +2496,9 @@ impl App {
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.item(cmd::SEARCH_FILES, "Find in files…\tCtrl+Shift+F", self.has_folder(), false);
                 menu.item(cmd::GO_TO, "Go to…\tCtrl+G", !self.is_blank(), false);
+                let has_changes = self.has_changes() && self.view() != View::Preview;
+                menu.item(cmd::NEXT_CHANGE, "Next change\tAlt+F5", has_changes, false);
+                menu.item(cmd::PREVIOUS_CHANGE, "Previous change\tShift+Alt+F5", has_changes, false);
                 menu.item(cmd::PARTNER, "Go to matching bracket\tCtrl+M", self.has_brackets(), false);
                 menu.separator();
                 menu.item(cmd::DATE, "Date and time\tF5", editing, false);
@@ -2413,6 +2544,10 @@ impl App {
                 menu.separator();
                 let files = self.explorer_state();
                 menu.item(cmd::EXPLORER, "Explorer\tCtrl+Shift+B", files.is_some(), files == Some(true));
+                let shows_changes = self.is_page_shown(panel::Page::Changes);
+                menu.item(cmd::SHOW_CHANGES, "Changed files\tCtrl+Shift+G", self.has_repository(), shows_changes);
+                let has_branches = self.has_repository() && !self.may_trust_git();
+                menu.item(cmd::BRANCHES, "Branches…", has_branches, false);
                 menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
                 menu.item(cmd::ON_TOP, "Always on top", true, self.is_on_top());
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
@@ -2465,6 +2600,8 @@ impl App {
     }
 
     fn command(&self, command: u16) {
+        self.hide_words();
+        self.hide_bulb();
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
         let send = |message| {
             self.sci.send(message, 0, 0);
@@ -2673,6 +2810,7 @@ impl App {
         match notification.header.code {
             SCN_STYLENEEDED => self.sci.style_to(notification.position as usize),
             SCN_FOCUSIN => {
+                self.light_bulb_later();
                 self.find.from_preview.set(false);
                 self.leave_preview();
             }
@@ -2684,14 +2822,24 @@ impl App {
                 }
                 self.viewer_leads.set(self.in_preview());
                 self.text_changed();
+                self.typed_at_bulb();
                 self.map_typed();
                 self.matches_changed();
+                self.compare_later();
                 self.searched_text_changed(notification.position as usize, notification.lines_added);
                 if notification.lines_added != 0 {
                     self.size_margins();
                 }
             }
-            SCN_CHARADDED | SCN_AUTOCCHARDELETED => self.suggest_emoji(),
+            SCN_CHARADDED => {
+                self.suggest_emoji();
+                self.suggest_while_writing();
+            }
+            SCN_AUTOCCHARDELETED => self.suggest_emoji(),
+            SCN_FOCUSOUT => {
+                self.hide_words();
+                self.hide_bulb();
+            }
             SCN_AUTOCSELECTION => {
                 // The text is "name emoji"; `position` is where the name starts.
                 let text = unsafe { std::ffi::CStr::from_ptr(notification.text.cast()) }.to_string_lossy();
@@ -2703,8 +2851,11 @@ impl App {
             SCN_UPDATEUI => {
                 self.update_status();
                 self.show_current();
+                self.follow_bulb();
+                self.follow_words(notification.updated as u32 & SC_UPDATE_CONTENT != 0);
                 if notification.updated as u32 & (SC_UPDATE_CONTENT | SC_UPDATE_SELECTION) != 0 {
                     self.show_brackets();
+                    self.selection_changed();
                 }
                 if notification.updated as u32 & SC_UPDATE_V_SCROLL != 0 {
                     let first = self.sci.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
@@ -2728,8 +2879,23 @@ impl App {
                     self.editor_painted.set(Some(process_age_ms()));
                 }
                 self.follow_editor();
+                self.place_bulb();
             }
             _ => {}
+        }
+    }
+
+    fn set_splitter_hot(&self, is_hot: bool) {
+        if self.is_splitter_hot.replace(is_hot) != is_hot {
+            self.redraw_splitter();
+        }
+    }
+
+    fn redraw_splitter(&self) {
+        let left = self.splitter_x();
+        let area = RECT { left, top: self.top(), right: left + self.scale(SPLITTER), bottom: self.text_bottom() };
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), Some(&area), false);
         }
     }
 
@@ -2771,24 +2937,22 @@ impl App {
                 menu::draw(item, &self.menu_look());
                 return Some(LRESULT(1));
             },
-            WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => self.arrange(),
+            WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => {
+                self.hide_words();
+                self.arrange();
+            }
+            WM_MOVE => self.hide_words(),
+            WM_SUGGESTED => self.take_word(Some(wparam.0)),
+            WM_BULB => self.open_bulb(false),
             WM_GETMINMAXINFO => unsafe {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);
                 info.ptMinTrackSize = POINT { x: self.scale(420), y: self.scale(260) };
             },
             WM_DPICHANGED => {
-                let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
+                self.renew_fonts((wparam.0 & 0xFFFF) as i32);
                 self.sci.set_found_look(self.theme.get(), self.settings.borrow().found_style);
                 self.sci.set_code_marks(self.theme.get());
-                self.toolbar.set_look(&self.menu_look());
-                self.tab_bar.set_look(&self.menu_look());
-                self.explorer.set_look(&self.menu_look());
-                self.set_panel_look();
-                self.find.set_look(&self.menu_look());
                 unsafe {
-                    let _ = DeleteObject(old.text.into());
-                    let _ = DeleteObject(old.icons.into());
-                    let _ = DeleteObject(old.small_icons.into());
                     let area = *(lparam.0 as *const RECT);
                     let (width, height) = (area.right - area.left, area.bottom - area.top);
                     let _ = SetWindowPos(
@@ -2858,6 +3022,7 @@ impl App {
             WM_CHECK_FILE => {
                 if wparam.0 == 1 {
                     self.check_folder();
+                    self.ask_git_soon();
                 }
                 if !self.is_asking() {
                     self.check_file();
@@ -2874,10 +3039,13 @@ impl App {
                 EN_SETFOCUS | EN_KILLFOCUS => self.redraw(),
                 _ => {}
             },
+            WM_TIMER if wparam.0 == changes::ASK => self.ask_git(),
+            WM_TIMER if wparam.0 == changes::COMPARE => self.compare(),
             WM_TIMER if wparam.0 == finding::LOOK_UP => {
                 self.look_up();
             }
             WM_TIMER if wparam.0 == searching::FOLLOW => self.follow_text(),
+            WM_TIMER if wparam.0 == hints::LIGHT_UP => self.light_bulb(),
             WM_COMMAND if lparam.0 == 0 => self.command((wparam.0 & 0xFFFF) as u16),
             WM_MOUSEMOVE => {
                 let (x, y) = point();
@@ -2890,6 +3058,7 @@ impl App {
                     self.set_hot(self.toolbar.button_at(x, y));
                     self.set_status_hot(self.status_at(x, y));
                     self.set_start_hot(self.start_hint_at(x, y));
+                    self.set_splitter_hot(self.on_splitter(x, y));
                     let mut track = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -2905,6 +3074,7 @@ impl App {
                 self.set_hot(None);
                 self.set_status_hot(None);
                 self.set_start_hot(None);
+                self.set_splitter_hot(false);
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = point();
@@ -2917,25 +3087,35 @@ impl App {
                 if self.on_splitter(x, y) {
                     self.dragging_splitter.set(true);
                     unsafe { SetCapture(self.hwnd) };
+                    self.redraw_splitter();
                 } else if let Some(command) = self.toolbar.command_at(x, y) {
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
                     self.command(if closes { cmd::FIND_CLOSE } else { command });
                 } else if let Some(command) = self.status_at(x, y) {
-                    if command == cmd::SEARCH_FILES { self.use_opener() } else { self.command(command) }
+                    match command {
+                        cmd::SEARCH_FILES => self.use_opener(),
+                        cmd::SHOW_CHANGES if self.is_page_shown(panel::Page::Changes) => self.hide_panel(),
+                        _ => self.command(command),
+                    }
                 } else if let Some(command) = self.start_hint_at(x, y) {
                     self.command(command);
                 }
             }
             WM_LBUTTONUP => {
                 if self.dragging_splitter.replace(false) {
+                    let (x, y) = point();
+                    self.set_splitter_hot(self.on_splitter(x, y));
                     unsafe {
                         let _ = ReleaseCapture();
                     }
                     self.sync_viewer();
                 }
             }
-            WM_CAPTURECHANGED => self.dragging_splitter.set(false),
+            WM_CAPTURECHANGED => {
+                self.dragging_splitter.set(false);
+                self.redraw_splitter();
+            }
             WM_SETCURSOR => {
                 let mut at = POINT::default();
                 unsafe {
@@ -2962,6 +3142,11 @@ impl App {
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
+            WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
+            WM_GIT_DONE => self.git_done(*unsafe { Box::from_raw(lparam.0 as *mut git::Done) }),
+            WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::Branches) }),
+            WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
+            WM_COMPARED => self.compared(*unsafe { Box::from_raw(lparam.0 as *mut changes::Compared) }),
             WM_SHOW_TOUR => self.show_tour(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),
             WM_MARK_PRESSED => self.go_to_match(wparam.0),
@@ -2978,9 +3163,11 @@ impl App {
             WM_VIEWER_TYPED => self.typed_in_preview(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
             // What is being asked is about the document in use, and so that one has to stay.
-            WM_QUERYENDSESSION if self.is_asking() => return Some(LRESULT(!self.is_any_unsaved() as isize)),
+            WM_QUERYENDSESSION if self.is_asking() => {
+                return Some(LRESULT((!self.is_any_unsaved() || self.keep_texts(true)) as isize));
+            }
             WM_CLOSE if self.is_asking() => {}
-            WM_QUERYENDSESSION => return Some(LRESULT(self.may_discard_all() as isize)),
+            WM_QUERYENDSESSION => return Some(LRESULT(self.may_close(true) as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question
             // about unsaved changes was already asked by the message above.
             WM_ENDSESSION if wparam.0 != 0 => {
@@ -2993,7 +3180,7 @@ impl App {
                 }
             }
             WM_CLOSE => {
-                if self.may_discard_all() {
+                if self.may_close(false) {
                     // Its view and its place are not those of documents.
                     if !self.shows_guide() {
                         self.save_settings();
@@ -3155,18 +3342,9 @@ fn set_window_icons(hwnd: HWND, dpi: u32) {
     }
 }
 
-fn create_fonts(dpi: i32) -> Fonts {
-    let mut text = LOGFONTW {
-        lfHeight: -12 * dpi / 96,
-        lfQuality: CLEARTYPE_QUALITY,
-        lfCharSet: DEFAULT_CHARSET,
-        ..Default::default()
-    };
-    for (slot, unit) in text.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
-        *slot = unit;
-    }
+fn create_fonts(name: &str, dpi: i32) -> Fonts {
     let icons = |size: i32| icons::font(size * dpi / 96);
-    Fonts { text: unsafe { CreateFontIndirectW(&text) }, icons: icons(18), small_icons: icons(icons::SMALL) }
+    Fonts { text: ui_font::create(name, dpi), icons: icons(18), small_icons: icons(icons::SMALL) }
 }
 
 /// Makes popup menus dark. Windows has no documented way to ask for this, so the function

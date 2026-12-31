@@ -29,6 +29,16 @@ impl Language {
         !matches!(self.lexer, "batch" | "makefile")
     }
 
+    /// Whether a dash can be within a word, as in `font-size`.
+    pub fn has_dashes(&self) -> bool {
+        matches!(self.lexer, "css" | "hypertext" | "xml" | "yaml" | "toml" | "props" | "powershell")
+    }
+
+    /// Whether its words can be written in capitals as well.
+    pub fn ignores_case(&self) -> bool {
+        matches!(self.lexer, "sql" | "vb" | "pascal" | "batch")
+    }
+
     /// Whether a colon at the end of a line starts a block.
     pub fn has_colon_blocks(&self) -> bool {
         matches!(self.lexer, "python" | "nim" | "yaml")
@@ -48,6 +58,12 @@ pub enum Kind {
     Code(&'static Language),
 }
 
+impl std::fmt::Debug for Kind {
+    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        out.write_str(self.name())
+    }
+}
+
 impl PartialEq for Kind {
     fn eq(&self, other: &Kind) -> bool {
         match (self, other) {
@@ -65,6 +81,12 @@ impl Kind {
             Kind::Plain => "Plain text",
             Kind::Code(language) => language.name,
         }
+    }
+
+    /// The one that has this name.
+    pub fn named(name: &str) -> Option<Kind> {
+        let plain = [Kind::Markdown, Kind::Plain].into_iter().find(|kind| kind.name() == name);
+        plain.or_else(|| named(name).map(Kind::Code))
     }
 }
 

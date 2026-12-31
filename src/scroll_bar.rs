@@ -1,5 +1,6 @@
 //! A thin bar for scrolling, in place of the one that Windows draws.
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 
 use mdcore::minimap::{Scroll, nearest, places};
@@ -40,6 +41,8 @@ pub struct Marks {
     pub current: Cell<Option<usize>>,
     /// Their colour, and that of the current one.
     pub colours: [u32; 2],
+    /// Parts of the text with a narrow line at the left side in their colour, from the top. Some are between two lines.
+    pub sides: Vec<(Range<usize>, u32)>,
 }
 
 impl Marks {
@@ -50,6 +53,11 @@ impl Marks {
         let high = (MARK * dpi / 96).max(1);
         let (edge, height) = ((dpi / 96).max(1), room.bottom - room.top - high);
         let (left, width) = (room.left + edge, room.right - room.left - 2 * edge);
+        for (rows, colour) in &self.sides {
+            let place = |row: usize| places(&[row], lines, height).first().copied().unwrap_or(0);
+            let (top, end) = (place(rows.start), place(rows.end.saturating_sub(1).max(rows.start)) + high);
+            canvas.tint(room.left, room.top + top, high, end - top, *colour, 256);
+        }
         for place in places(&self.rows, lines, height) {
             canvas.tint(left, room.top + place, width, high, self.colours[0], 256);
         }
