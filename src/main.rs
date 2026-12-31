@@ -2,6 +2,7 @@
 //! A fast, native editor for markdown, text and source code on Windows.
 mod about;
 mod app;
+mod bulb;
 mod canvas;
 mod change_view;
 mod clipboard;

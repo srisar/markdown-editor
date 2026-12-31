@@ -147,7 +147,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 25] = [
+const CHECKS: [(&str, Get<bool>); 26] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -173,6 +173,7 @@ const CHECKS: [(&str, Get<bool>); 25] = [
     ("Keep text that isn't saved, and don't ask when closing", |settings| &mut settings.keep_unsaved),
     ("Show what changed since the last commit", |settings| &mut settings.git),
     ("Suggest words as I type", |settings| &mut settings.suggest_words),
+    ("Show the light bulb", |settings| &mut settings.light_bulb),
 ];
 /// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap,
 /// files, the explorer and the editor again.
@@ -189,6 +190,7 @@ const SAME_WORD: usize = 21;
 const KEEP: usize = 22;
 const GIT: usize = 23;
 const SUGGEST: usize = 24;
+const BULB: usize = 25;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -404,10 +406,12 @@ pub fn show(
     editor.check(&dialog, SUGGEST, LEFT, COLUMN, &mut settings)?;
     editor.top -= CHECK_ROW;
     editor.check(&dialog, PAST_END, LEFT + INNER - COLUMN, COLUMN, &mut settings)?;
-    editor.section(&dialog, icons::FIND, "Find", "How the places with what you look for stand out in the text.")?;
+    editor.section(&dialog, icons::FIND, "Find and select", "How your matches stand out, and help with selected text.")?;
     let chosen = FoundStyle::ALL.iter().position(|(_, style)| *style == settings.found_style).unwrap_or(0);
     editor.list(&dialog, FOUND, "Mark them with", &FOUND_STYLES, chosen)?;
-    editor.checks(&dialog, SAME_WORD..SAME_WORD + 1, &mut settings)?;
+    editor.check(&dialog, SAME_WORD, LEFT, COLUMN, &mut settings)?;
+    editor.top -= CHECK_ROW;
+    editor.check(&dialog, BULB, LEFT + INNER - COLUMN, COLUMN, &mut settings)?;
 
     let mut markdown = Page::new();
     let ListStyle { bullet, number } = settings.lists;

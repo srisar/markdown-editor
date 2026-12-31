@@ -54,6 +54,7 @@ fn settings_round_trip() {
         keep_unsaved: false,
         git: false,
         suggest_words: false,
+        light_bulb: false,
         git_folders: vec![r"d:\a=b".into(), "d:/x".into()],
         open: vec!["D:/x.md".into(), r"C:\a=b\é.md".into()],
         front: 1,

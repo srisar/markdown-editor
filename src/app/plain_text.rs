@@ -178,7 +178,7 @@ impl App {
     }
 
     /// The headings, or the functions and classes of code.
-    fn places(&self) -> Vec<Place> {
+    pub(super) fn places(&self) -> Vec<Place> {
         match self.kind() {
             Kind::Plain => Vec::new(),
             Kind::Markdown => {
@@ -379,7 +379,7 @@ impl App {
                 self.change_lines(|text, next| lines::trim_ends(text, next, !self.is_plain()));
             }
             cmd::GO_TO..=cmd::DATE | cmd::MARKDOWN | cmd::PLAIN | cmd::MODE_MENU => {}
-            _ => return false,
+            _ => return self.bulb_command(command),
         }
         true
     }

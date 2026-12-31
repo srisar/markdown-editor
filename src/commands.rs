@@ -37,6 +37,14 @@ pub const BRANCHES: u16 = 324;
 pub const SUGGEST: u16 = 325;
 /// Selects the text in the quotation marks around the caret.
 pub const SELECT_QUOTED: u16 = 326;
+/// The menu of the light bulb, and what only that has. The first place of a word can be where it is defined.
+pub const BULB: u16 = 327;
+pub const WORD_FIRST: u16 = 328;
+pub const WORD_FIND: u16 = 329;
+pub const WORD_REPLACE: u16 = 330;
+pub const COPY_QUOTED: u16 = 331;
+pub const OPEN_LINK: u16 = 332;
+pub const COPY_LINK: u16 = 333;
 /// Shows or hides spaces, tabs and line ends.
 pub const SPACES: u16 = 70;
 /// What the document is shown as.
@@ -222,7 +230,7 @@ pub fn accelerators(writing: bool) -> Result<HACCEL> {
         (a, VK_F5, NEXT_CHANGE), (a | s, VK_F5, PREVIOUS_CHANGE),
         (a, VK_H, HELP_MENU), (ACCEL_VIRT_FLAGS(0), VK_F1, HELP),
         (c, VK_OEM_2, COMMENT), (c, VK_DIVIDE, COMMENT), (c, VK_M, PARTNER),
-        (c, VK_SPACE, SUGGEST), (c, VK_OEM_7, SELECT_QUOTED),
+        (c, VK_SPACE, SUGGEST), (c, VK_OEM_7, SELECT_QUOTED), (c, VK_OEM_PERIOD, BULB),
         (c | s, VK_OEM_4, FOLD), (c | s, VK_OEM_6, UNFOLD),
         (a, VK_UP, MOVE_UP), (a, VK_DOWN, MOVE_DOWN),
         (c, VK_OEM_PLUS, ZOOM_IN), (c, VK_ADD, ZOOM_IN), (c, VK_OEM_MINUS, ZOOM_OUT), (c, VK_SUBTRACT, ZOOM_OUT),

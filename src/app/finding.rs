@@ -41,6 +41,7 @@ impl App {
     pub(super) fn hide_find(&self) {
         let had_focus = self.find.focused().is_some();
         self.find.shown.set(Shown::Closed);
+        self.forget_whole_word();
         self.look_up();
         self.arrange();
         if had_focus {

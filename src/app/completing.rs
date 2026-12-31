@@ -150,6 +150,10 @@ impl App {
         Some(area)
     }
 
+    pub(super) fn has_words(&self) -> bool {
+        self.completing.list.is_open()
+    }
+
     pub(super) fn hide_words(&self) {
         self.completing.list.hide();
     }

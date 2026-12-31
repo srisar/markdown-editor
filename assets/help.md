@@ -106,6 +106,20 @@ word.
 
 **File > Settings > Editor** can switch it off, except for **Ctrl+Space**.
 
+## The light bulb
+
+Select something, or click inside quotes or on a link, and a light bulb appears at the left edge of that line. A click on
+it, or **Ctrl+.**, shows how much is selected or how many places a word has, and what can be done with it:
+
+- **A word in code:** go to its definition or its first line, find or replace it as a whole word, or find it in all files
+  of the open folder.
+- **Quotes:** select or copy the text in them.
+- **Several lines:** make them comments, sort them, or remove the duplicates. In markdown, also make a list or a quote.
+- **Words in markdown:** bold, italic or a link.
+- **A link:** open it, copy its address, or change it.
+
+**File > Settings > Editor** can switch the bulb off. **Ctrl+.** works without it too.
+
 ## Plain text and source code
 
 Files that aren't markdown, such as `.txt` files, open as plain text: without a preview, without colours, and exactly as
@@ -256,6 +270,7 @@ window. **View > Always on top** does the same.
 | Go to the matching bracket in code | Ctrl+M |
 | Select the text in the quotes around the caret | Ctrl+' or a right click. Again: with the quotes |
 | Suggest words that start like the one at the caret | Ctrl+Space |
+| See what can be done with the selected text, quotes or link | Ctrl+. or the light bulb |
 | Collapse or expand a block of code | Ctrl+Shift+[ or Ctrl+Shift+] |
 | UPPER CASE, lower case | Ctrl+Shift+U, Ctrl+U |
 | Write the time and the date | F5 |

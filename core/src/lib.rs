@@ -1,5 +1,6 @@
 //! Platform-independent logic: no Windows code lives here.
 pub mod blocks;
+pub mod bulb;
 pub mod cells;
 pub mod changes;
 pub mod code;

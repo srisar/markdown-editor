@@ -43,6 +43,7 @@ mod code_editing;
 mod completing;
 mod explorer;
 mod finding;
+mod hints;
 mod minimap;
 mod panel;
 mod plain_text;
@@ -56,6 +57,7 @@ mod table_editing;
 mod tabs;
 
 use crate::about;
+use crate::bulb::WM_BULB;
 use crate::clipboard::{self, Content};
 use crate::code_colours::{CHANGES, FOLD_MARGIN};
 use crate::commands as cmd;
@@ -232,6 +234,7 @@ pub struct App {
     wanted_top: Cell<Option<usize>>,
     changes: changes::Changes,
     completing: completing::Completing,
+    hints: hints::Hints,
     parser: Sender<Job>,
     /// Counts the documents that were shown, so that what was parsed for one doesn't end up in the next.
     number: Cell<usize>,
@@ -418,6 +421,7 @@ pub fn run() -> Result<()> {
             wanted_top: Cell::default(),
             changes: Default::default(),
             completing: Default::default(),
+            hints: Default::default(),
             parser,
             number: Cell::new(0),
             parsing: Cell::new(false),
@@ -914,6 +918,9 @@ impl App {
         }
         if before.git != settings.git {
             self.ask_git();
+        }
+        if before.light_bulb != settings.light_bulb {
+            self.hide_bulb();
         }
         if before.same_word != settings.same_word {
             self.look_up();
@@ -2546,6 +2553,7 @@ impl App {
 
     fn command(&self, command: u16) {
         self.hide_words();
+        self.hide_bulb();
         let in_viewer = unsafe { GetFocus() } == self.viewer.hwnd;
         let send = |message| {
             self.sci.send(message, 0, 0);
@@ -2754,6 +2762,7 @@ impl App {
         match notification.header.code {
             SCN_STYLENEEDED => self.sci.style_to(notification.position as usize),
             SCN_FOCUSIN => {
+                self.light_bulb_later();
                 self.find.from_preview.set(false);
                 self.leave_preview();
             }
@@ -2765,6 +2774,7 @@ impl App {
                 }
                 self.viewer_leads.set(self.in_preview());
                 self.text_changed();
+                self.typed_at_bulb();
                 self.map_typed();
                 self.matches_changed();
                 self.compare_later();
@@ -2778,7 +2788,10 @@ impl App {
                 self.suggest_while_writing();
             }
             SCN_AUTOCCHARDELETED => self.suggest_emoji(),
-            SCN_FOCUSOUT => self.hide_words(),
+            SCN_FOCUSOUT => {
+                self.hide_words();
+                self.hide_bulb();
+            }
             SCN_AUTOCSELECTION => {
                 // The text is "name emoji"; `position` is where the name starts.
                 let text = unsafe { std::ffi::CStr::from_ptr(notification.text.cast()) }.to_string_lossy();
@@ -2790,6 +2803,7 @@ impl App {
             SCN_UPDATEUI => {
                 self.update_status();
                 self.show_current();
+                self.follow_bulb();
                 self.follow_words(notification.updated as u32 & SC_UPDATE_CONTENT != 0);
                 if notification.updated as u32 & (SC_UPDATE_CONTENT | SC_UPDATE_SELECTION) != 0 {
                     self.show_brackets();
@@ -2817,6 +2831,7 @@ impl App {
                     self.editor_painted.set(Some(process_age_ms()));
                 }
                 self.follow_editor();
+                self.place_bulb();
             }
             _ => {}
         }
@@ -2880,6 +2895,7 @@ impl App {
             }
             WM_MOVE => self.hide_words(),
             WM_SUGGESTED => self.take_word(Some(wparam.0)),
+            WM_BULB => self.open_bulb(false),
             WM_GETMINMAXINFO => unsafe {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);
                 info.ptMinTrackSize = POINT { x: self.scale(420), y: self.scale(260) };
@@ -2989,6 +3005,7 @@ impl App {
                 self.look_up();
             }
             WM_TIMER if wparam.0 == searching::FOLLOW => self.follow_text(),
+            WM_TIMER if wparam.0 == hints::LIGHT_UP => self.light_bulb(),
             WM_COMMAND if lparam.0 == 0 => self.command((wparam.0 & 0xFFFF) as u16),
             WM_MOUSEMOVE => {
                 let (x, y) = point();

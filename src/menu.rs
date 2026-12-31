@@ -26,6 +26,8 @@ const ITEM_HEIGHT: i32 = 28;
 const SEPARATOR_HEIGHT: i32 = 9;
 /// Room for check marks or icons on the left, and for the arrow on the right.
 const SIDE: i32 = 32;
+/// What is left of a line that only says something.
+const NOTE_SIDE: i32 = 10;
 /// Room for check marks beside icons.
 const CHECKS: i32 = 26;
 const GAP: i32 = 32;
@@ -54,6 +56,8 @@ struct Item {
     detail: String,
     shortcut: String,
     separator: bool,
+    /// Whether it only says something. It is a separator with a text, so that nobody can choose it.
+    is_note: bool,
     submenu: bool,
     /// Shows the label as a heading of this level looks; 0 for normal text.
     heading: usize,
@@ -281,6 +285,14 @@ impl Menu {
         self.add(None, "", MFT_OWNERDRAW | MFT_SEPARATOR, 0, true, false, None);
     }
 
+    /// A line with information about what the others are for.
+    pub fn about(&mut self, text: &str) {
+        self.add(None, text, MFT_OWNERDRAW | MFT_SEPARATOR, 0, true, false, None);
+        if let Some(item) = self.items.last_mut() {
+            item.is_note = true;
+        }
+    }
+
     /// Adds `menu` as a submenu, which then owns it.
     pub fn submenu(&mut self, icon: &'static str, text: &str, mut menu: Menu, enabled: bool) {
         menu.finish();
@@ -315,6 +327,7 @@ impl Menu {
             detail: String::new(),
             shortcut: shortcut.to_string(),
             separator: kind.contains(MFT_SEPARATOR),
+            is_note: false,
             submenu: submenu.is_some(),
             heading: 0,
             icon,
@@ -435,6 +448,17 @@ pub fn clicked(lparam: LPARAM) -> Option<POINT> {
 pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
     let item = unsafe { &*(request.itemData as *const Item) };
     let edges = item.edges(look).iter().sum::<i32>();
+    if item.is_note {
+        let width = look.with_detail_font(|font| unsafe {
+            let dc = CreateCompatibleDC(None);
+            let width = text_size(dc, font, &item.label).cx;
+            let _ = DeleteDC(dc);
+            width
+        });
+        request.itemWidth = (width + look.scale(SIDE)) as u32;
+        request.itemHeight = (look.scale(ITEM_HEIGHT) + edges) as u32;
+        return;
+    }
     if item.separator {
         request.itemHeight = look.scale(SEPARATOR_HEIGHT) as u32;
         return;
@@ -483,7 +507,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     let has = |state: ODS_FLAGS| request.itemState.0 & state.0 != 0;
     let grayed = has(ODS_GRAYED);
     let selected = has(ODS_SELECTED) && !grayed && !item.separator;
-    let behind = match (item.separator, selected) {
+    let behind = match (item.separator && !item.is_note, selected) {
         (true, _) => Behind::Line,
         (_, true) => Behind::Chosen,
         _ => Behind::Nothing,
@@ -495,7 +519,11 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     let inside = RECT { left: 0, top: above, right: width, bottom: height - below };
     gloss.draw_behind(&mut canvas, inside, behind, look.dpi);
     canvas.show_at(dc, area.left, whole_area.top);
-    if !item.separator {
+    if item.is_note {
+        unsafe { SetBkMode(dc, TRANSPARENT) };
+        let place = RECT { left: area.left + look.scale(NOTE_SIDE), ..area };
+        look.with_detail_font(|font| write(&item.label, font, gloss.muted, place, DT_LEFT));
+    } else if !item.separator {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let side = look.scale(SIDE);
         let (text, muted) = if grayed {

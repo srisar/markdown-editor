@@ -236,6 +236,8 @@ pub struct Settings {
     pub git: bool,
     /// Whether words are suggested while something is written.
     pub suggest_words: bool,
+    /// Whether a light bulb shows that something can be done with what is selected.
+    pub light_bulb: bool,
     /// The folders with repositories that it may be used in, in small letters.
     pub git_folders: Vec<String>,
     /// Keep text that isn't saved until the next time, and don't ask when the last window is closed.
@@ -324,6 +326,7 @@ impl Default for Settings {
             keep_unsaved: true,
             git: true,
             suggest_words: true,
+            light_bulb: true,
             git_folders: Vec::new(),
             open: Vec::new(),
             front: 0,
@@ -446,6 +449,7 @@ impl Settings {
                 ("reopen", _) => read_bool(value, &mut s.reopen),
                 ("git", _) => read_bool(value, &mut s.git),
                 ("suggest_words", _) => read_bool(value, &mut s.suggest_words),
+                ("light_bulb", _) => read_bool(value, &mut s.light_bulb),
                 ("git_folder", _) => s.git_folders.push(value.to_string()),
                 ("keep_unsaved", _) => read_bool(value, &mut s.keep_unsaved),
                 ("open", _) => s.open.push(value.to_string()),
@@ -532,6 +536,7 @@ impl Settings {
             ("keep_unsaved", self.keep_unsaved),
             ("git", self.git),
             ("suggest_words", self.suggest_words),
+            ("light_bulb", self.light_bulb),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
             ("minimap", self.minimap),

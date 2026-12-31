@@ -261,6 +261,7 @@ impl App {
         self.tab_bar.end_drag();
         self.wanted_top.set(None);
         self.leave_words();
+        self.hide_bulb();
         self.leave_changes();
         let in_preview = self.in_preview();
         self.leave_preview();
