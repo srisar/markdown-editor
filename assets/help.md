@@ -95,13 +95,11 @@ wider it is, the bigger is what it shows.
 ## Suggested words
 
 While you type, a list suggests words that start like that: those in the file, the nearest first, and in code also those
-of the language. **Tab** takes the chosen one, the arrows choose another, and **Esc** closes the list
-for this word.
+of the language. **Enter** or **Tab** takes the chosen one, the arrows choose another, and **Esc** closes the list for this
+word.
 
-- In code, the list comes after two letters, but not in comments and quotes. **Enter** takes the word too, unless what you
-  wrote is a whole word already.
-- In markdown and plain text, it comes after three letters. **Enter** starts a new line there, unless you chose a word with
-  the arrows.
+- In code, the list comes after two letters, but not in comments and quotes.
+- In markdown and plain text, it comes after three letters.
 - **Ctrl+Space** shows the list anywhere, at once.
 
 **File > Settings > Editor** can switch it off, except for **Ctrl+Space**.

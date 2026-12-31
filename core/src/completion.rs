@@ -13,14 +13,6 @@ pub struct Suggestion {
     pub is_language: bool,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Found {
-    /// The best ones are first.
-    pub words: Vec<Suggestion>,
-    /// Whether what is written is a word already, so that it may well be finished.
-    pub is_word: bool,
-}
-
 /// What the letters of a word can be. In some languages, a dash can be within one, as in `font-size`.
 #[derive(Clone, Copy)]
 pub struct Letters {
@@ -71,20 +63,18 @@ fn fit(word: &str, typed: &str) -> Option<bool> {
     typed.chars().flat_map(char::to_lowercase).all(|c| letters.next() == Some(c)).then_some(true)
 }
 
-/// Looks for words that go on from the `typed` one, which `before` ends with. `before` and `after` are what is around
-/// the caret. `language` are the words of the language, and with `is_loose` it doesn't matter to it whether they are
-/// written in capitals.
+/// Looks for words that go on from the `typed` one, which `before` ends with. The best ones are first. `before` and
+/// `after` are what is around the caret. `language` are the words of the language, and with `is_loose` it doesn't matter
+/// to it whether they are written in capitals.
 pub fn suggest<'a>(
     letters: Letters, before: &str, after: &str, typed: &str, language: impl Iterator<Item = &'a str>,
     is_loose: bool,
-) -> Found {
+) -> Vec<Suggestion> {
     let least = typed.chars().count() + 1;
-    let mut is_word = false;
     // How well each one fits: the letters, and how far it is.
     let mut best: HashMap<&str, (bool, usize)> = HashMap::new();
     let mut look_at = |word, distance: usize| {
         let Some(is_other) = fit(word, typed) else { return };
-        is_word |= word == typed;
         if word.len() <= LONGEST && word.chars().take(least).count() == least {
             let known = best.entry(word).or_insert((is_other, distance));
             known.1 = known.1.min(distance);
@@ -113,6 +103,5 @@ pub fn suggest<'a>(
     found.sort_unstable_by_key(|(word, fits)| (*fits, *word));
     found.truncate(MOST);
     let words = found.into_iter();
-    let words = words.map(|(word, _)| Suggestion { word: word.to_string(), is_language: is_language.contains(word) });
-    Found { words: words.collect(), is_word }
+    words.map(|(word, _)| Suggestion { word: word.to_string(), is_language: is_language.contains(word) }).collect()
 }

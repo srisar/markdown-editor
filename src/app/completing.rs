@@ -22,12 +22,8 @@ pub(super) struct Completing {
     place: Cell<(usize, usize)>,
     /// Whether the user asked for the list.
     is_asked: Cell<bool>,
-    /// Whether Enter is for the text until the user goes through the list.
-    keeps_enter: Cell<bool>,
     /// Where the word starts for which the user closed the list, and how many letters it had. It stays closed for more.
     closed: Cell<Option<(usize, usize)>>,
-    /// Whether the user went through the list.
-    has_moved: Cell<bool>,
 }
 
 impl App {
@@ -92,21 +88,18 @@ impl App {
         let words = words.flat_map(|(_, words)| words.split_whitespace());
         let is_loose = language.is_some_and(Language::ignores_case);
         let found = suggest(letters, &before, &after, typed, words, is_loose);
-        if found.words.is_empty() {
+        if found.is_empty() {
             return false;
         }
         own.place.set((start, caret));
         own.is_asked.set(is_asked);
-        // A finished word can end the line. In sentences, words that aren't in the list yet do that all the time.
-        own.keeps_enter.set(found.is_word || language.is_none() && !is_asked);
-        own.has_moved.set(false);
         let Some(place) = self.place_of_word() else { return false };
         let (name, size) = {
             let settings = self.settings.borrow();
             (settings.editor_font.name.clone(), settings.editor_font.size + settings.zoom)
         };
         let font = (if name.is_empty() { EDITOR_FONT } else { &name }, size.clamp(*SIZES.start(), *SIZES.end()));
-        own.list.show(self.hwnd, place, found.words, count, &self.menu_look(), font).is_ok()
+        own.list.show(self.hwnd, place, found, count, &self.menu_look(), font).is_ok()
     }
 
     /// A part of the text, without what is cut off of a letter at its ends.
@@ -204,17 +197,12 @@ impl App {
                 self.hide_words();
                 return true;
             }
-            VK_RETURN if own.keeps_enter.get() && !own.has_moved.get() => {
-                self.hide_words();
-                return false;
-            }
             VK_TAB | VK_RETURN => {
                 self.take_word(None);
                 return true;
             }
             _ => return false,
         };
-        own.has_moved.set(true);
         own.list.step(step);
         true
     }

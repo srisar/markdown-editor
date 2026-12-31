@@ -1,18 +1,18 @@
-use mdcore::completion::{Found, Letters, suggest};
+use mdcore::completion::{Letters, Suggestion, suggest};
 
 const PLAIN: Letters = Letters { dash: false };
 const DASH: Letters = Letters { dash: true };
 
 /// What is suggested at the `|` in a text, with the words of the language in brackets.
-fn at(letters: Letters, text: &str, language: &str) -> Found {
+fn at(letters: Letters, text: &str, language: &str) -> Vec<Suggestion> {
     let (before, after) = text.split_once('|').unwrap();
     let typed = letters.typed(before).unwrap();
     suggest(letters, before, after, typed, language.split(' '), false)
 }
 
-fn words(found: &Found) -> Vec<String> {
+fn words(found: &[Suggestion]) -> Vec<String> {
     let mark = |is_language| if is_language { "!" } else { "" };
-    found.words.iter().map(|one| format!("{}{}", one.word, mark(one.is_language))).collect()
+    found.iter().map(|one| format!("{}{}", one.word, mark(one.is_language))).collect()
 }
 
 fn list(text: &str, language: &str) -> Vec<String> {
@@ -58,10 +58,7 @@ fn what_is_being_written_is_not_suggested() {
 }
 
 #[test]
-fn a_word_that_is_finished_is_known() {
-    assert!(at(PLAIN, "end endpoint end|", "").is_word);
-    assert!(at(PLAIN, "endpoint end|", "end").is_word);
-    assert!(!at(PLAIN, "endpoint End end|", "").is_word);
+fn a_finished_word_can_go_on() {
     assert_eq!(list("end endpoint end|", ""), ["endpoint"]);
 }
 
@@ -85,7 +82,7 @@ fn capitals_of_a_language_that_does_not_care() {
     let ask = |typed: &str| {
         let words = ["select", "set"].into_iter();
         let found = suggest(PLAIN, typed, "", typed, words, true);
-        found.words.into_iter().map(|one| one.word).collect::<Vec<_>>()
+        found.into_iter().map(|one| one.word).collect::<Vec<_>>()
     };
     assert_eq!(ask("SE"), ["SELECT", "SET"]);
     assert_eq!((ask("Se"), ask("s")), (vec!["select".into(), "set".into()], vec!["select".into(), "set".into()]));

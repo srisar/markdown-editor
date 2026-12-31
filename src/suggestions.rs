@@ -30,7 +30,7 @@ const MOST: i32 = 460;
 /// How many rows there are at once.
 const ROWS: usize = 8;
 /// The key that takes the chosen word.
-const KEY: &str = "Tab";
+const KEY: &str = "Enter";
 
 #[derive(Default)]
 pub struct List {
