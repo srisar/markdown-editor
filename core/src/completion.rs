@@ -72,13 +72,13 @@ fn fit(word: &str, typed: &str) -> Option<bool> {
 }
 
 /// Looks for words that go on from the `typed` one, which `before` ends with. `before` and `after` are what is around
-/// the caret. With `more`, a word has at least that many letters more. `language` are the words of the language, and
-/// with `is_loose` it doesn't matter to it whether they are written in capitals.
+/// the caret. `language` are the words of the language, and with `is_loose` it doesn't matter to it whether they are
+/// written in capitals.
 pub fn suggest<'a>(
-    letters: Letters, before: &str, after: &str, typed: &str, more: usize, language: impl Iterator<Item = &'a str>,
+    letters: Letters, before: &str, after: &str, typed: &str, language: impl Iterator<Item = &'a str>,
     is_loose: bool,
 ) -> Found {
-    let least = typed.chars().count() + more.max(1);
+    let least = typed.chars().count() + 1;
     let mut is_word = false;
     // How well each one fits: the letters, and how far it is.
     let mut best: HashMap<&str, (bool, usize)> = HashMap::new();

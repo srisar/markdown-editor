@@ -24,6 +24,8 @@ pub(super) struct Completing {
     is_asked: Cell<bool>,
     /// Whether Enter is for the text until the user goes through the list.
     keeps_enter: Cell<bool>,
+    /// Where the word starts for which the user closed the list, and how many letters it had. It stays closed for more.
+    closed: Cell<Option<(usize, usize)>>,
     /// Whether the user went through the list.
     has_moved: Cell<bool>,
 }
@@ -73,9 +75,15 @@ impl App {
         let before = self.text_around(caret.saturating_sub(AROUND)..caret);
         let Some(typed) = letters.typed(&before) else { return false };
         let least = LEAST[language.is_none() as usize];
-        if !is_asked && (typed.chars().count() < least || self.is_quoted(caret)) {
+        let (start, count) = (caret - typed.len(), typed.chars().count());
+        if !is_asked && (count < least || self.is_quoted(caret)) {
             return false;
         }
+        let is_closed = own.closed.get().is_some_and(|(place, letters)| place == start && count > letters);
+        if !is_asked && is_closed {
+            return false;
+        }
+        own.closed.set(None);
         let after = self.text_around(caret..(caret + AROUND).min(sci.len()));
         if !is_asked && letters.goes_on(&after) {
             return false;
@@ -83,13 +91,11 @@ impl App {
         let words = language.into_iter().flat_map(|language| language.words);
         let words = words.flat_map(|(_, words)| words.split_whitespace());
         let is_loose = language.is_some_and(Language::ignores_case);
-        // Without being asked, it isn't worth it for a single letter.
-        let more = if is_asked { 1 } else { 2 };
-        let found = suggest(letters, &before, &after, typed, more, words, is_loose);
+        let found = suggest(letters, &before, &after, typed, words, is_loose);
         if found.words.is_empty() {
             return false;
         }
-        own.place.set((caret - typed.len(), caret));
+        own.place.set((start, caret));
         own.is_asked.set(is_asked);
         // A finished word can end the line. In sentences, words that aren't in the list yet do that all the time.
         own.keeps_enter.set(found.is_word || language.is_none() && !is_asked);
@@ -100,8 +106,7 @@ impl App {
             (settings.editor_font.name.clone(), settings.editor_font.size + settings.zoom)
         };
         let font = (if name.is_empty() { EDITOR_FONT } else { &name }, size.clamp(*SIZES.start(), *SIZES.end()));
-        let typed = typed.chars().count();
-        own.list.show(self.hwnd, place, found.words, typed, &self.menu_look(), font).is_ok()
+        own.list.show(self.hwnd, place, found.words, count, &self.menu_look(), font).is_ok()
     }
 
     /// A part of the text, without what is cut off of a letter at its ends.
@@ -151,6 +156,12 @@ impl App {
         self.completing.list.hide();
     }
 
+    /// The same before another document is shown.
+    pub(super) fn leave_words(&self) {
+        self.hide_words();
+        self.completing.closed.set(None);
+    }
+
     /// Keeps the list with its word after something happened in the text, or hides it.
     pub(super) fn follow_words(&self, has_changed: bool) {
         let own = &self.completing;
@@ -188,6 +199,8 @@ impl App {
             VK_PRIOR => -own.list.page(),
             VK_NEXT => own.list.page(),
             VK_ESCAPE => {
+                let (start, end) = own.place.get();
+                own.closed.set(Some((start, self.sci.text_in(start..end).chars().count())));
                 self.hide_words();
                 return true;
             }

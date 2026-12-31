@@ -4,10 +4,10 @@ const PLAIN: Letters = Letters { dash: false };
 const DASH: Letters = Letters { dash: true };
 
 /// What is suggested at the `|` in a text, with the words of the language in brackets.
-fn at(letters: Letters, text: &str, language: &str, more: usize) -> Found {
+fn at(letters: Letters, text: &str, language: &str) -> Found {
     let (before, after) = text.split_once('|').unwrap();
     let typed = letters.typed(before).unwrap();
-    suggest(letters, before, after, typed, more, language.split(' '), false)
+    suggest(letters, before, after, typed, language.split(' '), false)
 }
 
 fn words(found: &Found) -> Vec<String> {
@@ -16,7 +16,7 @@ fn words(found: &Found) -> Vec<String> {
 }
 
 fn list(text: &str, language: &str) -> Vec<String> {
-    words(&at(PLAIN, text, language, 1))
+    words(&at(PLAIN, text, language))
 }
 
 #[test]
@@ -59,24 +59,24 @@ fn what_is_being_written_is_not_suggested() {
 
 #[test]
 fn a_word_that_is_finished_is_known() {
-    assert!(at(PLAIN, "end endpoint end|", "", 1).is_word);
-    assert!(at(PLAIN, "endpoint end|", "end", 1).is_word);
-    assert!(!at(PLAIN, "endpoint End end|", "", 1).is_word);
+    assert!(at(PLAIN, "end endpoint end|", "").is_word);
+    assert!(at(PLAIN, "endpoint end|", "end").is_word);
+    assert!(!at(PLAIN, "endpoint End end|", "").is_word);
     assert_eq!(list("end endpoint end|", ""), ["endpoint"]);
 }
 
 #[test]
-fn it_can_ask_for_more_letters() {
-    let of = |more| words(&at(PLAIN, "abc abcd abcde ab|", "", more));
-    assert_eq!(of(1), ["abcde", "abcd", "abc"]);
-    assert_eq!(of(2), ["abcde", "abcd"]);
+fn a_word_is_suggested_until_its_last_letter() {
+    assert_eq!(list("hello hel|", ""), ["hello"]);
+    assert_eq!(list("hello hell|", ""), ["hello"]);
+    assert_eq!(list("hello hello|", ""), [""; 0]);
 }
 
 #[test]
 fn numbers_data_and_signs_are_not_suggested() {
     let long = format!("ab{}", "c".repeat(80));
     assert_eq!(list(&format!("{long} 0abc 12 abacus a|"), "a, ab-c @abc as"), ["abacus", "as!"]);
-    let found = at(DASH, "--main-size: -moz-x; main- x--; ma|", "margin-top", 1);
+    let found = at(DASH, "--main-size: -moz-x; main- x--; ma|", "margin-top");
     assert_eq!(words(&found), ["main", "main-size", "margin-top!"]);
 }
 
@@ -84,7 +84,7 @@ fn numbers_data_and_signs_are_not_suggested() {
 fn capitals_of_a_language_that_does_not_care() {
     let ask = |typed: &str| {
         let words = ["select", "set"].into_iter();
-        let found = suggest(PLAIN, typed, "", typed, 1, words, true);
+        let found = suggest(PLAIN, typed, "", typed, words, true);
         found.words.into_iter().map(|one| one.word).collect::<Vec<_>>()
     };
     assert_eq!(ask("SE"), ["SELECT", "SET"]);
