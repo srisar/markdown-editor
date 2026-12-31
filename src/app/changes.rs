@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use mdcore::changes::{Change, changes};
+use mdcore::changes::{Change, changes, lines};
 use mdcore::git::State;
 
 use super::explorer::write;
@@ -33,12 +33,17 @@ pub(super) struct Changes {
     repositories: RefCell<Vec<Repository>>,
     /// The folder with a repository that nobody has said yes to yet.
     asks_for: RefCell<Option<PathBuf>>,
+    /// Why Git can't be used here.
+    trouble: RefCell<Option<String>>,
     /// The files that were looked at, with their text in a commit. A new file has none.
     before: RefCell<HashMap<PathBuf, (String, Option<Arc<str>>)>>,
     /// What is different in the text in use.
     found: RefCell<Vec<Change>>,
     /// Counts the comparisons, so that the answer about an older text isn't used.
     number: Cell<usize>,
+    /// Whether the text was changed since it was compared, and whether that is being done.
+    is_typed: Cell<bool>,
+    is_comparing: Cell<bool>,
     /// Since when Git is being asked, how long that took the last time, and whether to ask once more.
     asked: Cell<Option<Instant>>,
     took: Cell<Duration>,
@@ -78,6 +83,7 @@ impl App {
         if !self.settings.borrow().git || self.shows_guide() {
             own.repositories.take();
             own.asks_for.take();
+            own.trouble.take();
             return self.show_repository();
         }
         if own.asked.get().is_some() {
@@ -89,6 +95,7 @@ impl App {
         if file.is_none() && folder.is_none() {
             own.repositories.take();
             own.asks_for.take();
+            own.trouble.take();
             return self.show_repository();
         }
         let trusted = self.settings.borrow().git_folders.clone();
@@ -109,10 +116,15 @@ impl App {
             all.retain(|_, (commit, _)| *commit == before.0);
             all.insert(file, before);
         }
-        let is_same = *own.repositories.borrow() == answer.repositories && *own.asks_for.borrow() == answer.asks_for;
+        let is_same = *own.repositories.borrow() == answer.repositories
+            && *own.asks_for.borrow() == answer.asks_for
+            && *own.trouble.borrow() == answer.trouble;
+        own.trouble.replace(answer.trouble);
         if is_same {
             // This comes after each switch to another file, and mostly there is nothing new.
             self.compare();
+            // But another program can have written the file again.
+            self.review_again(false);
         } else {
             own.repositories.replace(answer.repositories);
             own.asks_for.replace(answer.asks_for);
@@ -183,7 +195,9 @@ impl App {
 
     /// The text was changed. Its marks move along until this is done.
     pub(super) fn compare_later(&self) {
-        if !self.changes.before.borrow().is_empty() {
+        // The page with the changes shows a new file too, also before the first commit.
+        if !self.changes.before.borrow().is_empty() || self.is_page_shown(Page::Changes) {
+            self.changes.is_typed.set(true);
             unsafe { SetTimer(Some(self.hwnd), COMPARE, PAUSE, None) };
         }
     }
@@ -193,6 +207,8 @@ impl App {
         let _ = unsafe { KillTimer(Some(self.hwnd), COMPARE) };
         let number = own.number.get() + 1;
         own.number.set(number);
+        let is_typed = own.is_typed.take();
+        own.is_comparing.set(is_typed || own.is_comparing.get());
         let Some(before) = self.text_before().filter(|_| self.sci.len() <= LARGEST) else {
             return self.compared(Compared { number, found: Vec::new() });
         };
@@ -201,10 +217,11 @@ impl App {
             return self.compared(Compared { number, found });
         }
         let (window, text) = (self.hwnd.0 as isize, self.sci.with_text(str::to_string));
-        // Without a thread, the marks stay as they are.
-        let _ = std::thread::Builder::new().spawn(move || {
+        let work = move || {
             crate::folder::send(window, WM_COMPARED, Compared { number, found: changes(&before, &text) });
-        });
+        };
+        // Without a thread, the marks stay as they are.
+        own.is_comparing.set(std::thread::Builder::new().spawn(work).is_ok());
     }
 
     /// Puts the marks beside the lines.
@@ -215,14 +232,19 @@ impl App {
         }
         // After another document, only its marks are still there, and they can be out of date.
         let is_same = *own.found.borrow() == found && found.is_empty() != self.sci.has_change_marks();
+        let is_typed = own.is_comparing.take();
         if is_same {
+            if is_typed {
+                // The marks are the same, but the text isn't.
+                self.review_again(true);
+            }
             return;
         }
         self.sci.mark_changes(&found);
         own.found.replace(found);
         self.size_margins();
         self.place_marks();
-        self.review_again();
+        self.review_again(true);
     }
 
     /// The lines of the text with changes, and their colours, for the marks beside the text.
@@ -247,6 +269,8 @@ impl App {
     pub(super) fn leave_changes(&self) {
         self.changes.found.take();
         self.changes.number.set(self.changes.number.get() + 1);
+        self.changes.is_typed.set(false);
+        self.changes.is_comparing.set(false);
     }
 
     /// A document is in front again. If its text in the last commit is known, there is nothing to wait for.
@@ -260,7 +284,9 @@ impl App {
 
     /// After a click on a mark.
     pub(super) fn change_clicked(&self, line: usize) {
-        self.compare_now();
+        if !self.compare_now() {
+            return;
+        }
         let last = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize - 1;
         let is_here = |change: &Change| {
             change.new.contains(&line) || change.new.is_empty() && line == change.new.start.min(last)
@@ -271,11 +297,17 @@ impl App {
         }
     }
 
-    /// What was typed last may not be compared yet.
-    fn compare_now(&self) {
+    /// What was typed last may not be compared yet. Returns false if that takes longer, as the changes aren't at their
+    /// lines until then.
+    fn compare_now(&self) -> bool {
         if self.sci.len() <= AT_ONCE {
             self.compare();
         }
+        let is_done = !self.changes.is_typed.get() && !self.changes.is_comparing.get();
+        if !is_done {
+            self.notify("The text is still being compared. Try again in a moment");
+        }
+        is_done
     }
 
     pub(super) fn go_to_change(&self, forward: bool) {
@@ -285,7 +317,9 @@ impl App {
         if self.is_blank() || self.view() == View::Preview {
             return;
         }
-        self.compare_now();
+        if !self.compare_now() {
+            return;
+        }
         let line = self.sci.line_at(self.sci_caret().1);
         let index = {
             let found = self.changes.found.borrow();
@@ -323,7 +357,7 @@ impl App {
                 (found.len(), change)
             };
             let Some(before) = self.text_before() else { break };
-            let lines: Vec<&str> = before.lines().skip(change.old.start).take(change.old.len()).collect();
+            let lines: Vec<&str> = lines(&before).skip(change.old.start).take(change.old.len()).collect();
             let what = ["changed", "new", "deleted"][kind_of_change(&change)];
             let number = if change.new.is_empty() { change.old.len() } else { change.new.len() };
             let plural = if number == 1 { "" } else { "s" };
@@ -410,7 +444,14 @@ impl App {
         self.leave_preview();
         self.sci.replace(start..end, &text);
         self.sci.select(start..start);
-        self.compare_now();
+        if self.sci.len() <= AT_ONCE {
+            self.compare();
+        }
+    }
+
+    /// Why Git can't be used here, although somebody said yes to it.
+    pub(super) fn git_trouble(&self) -> Option<String> {
+        self.changes.trouble.borrow().as_ref().map(|why| format!("Git can't be used here: {why}"))
     }
 
     // ---- The branch in the status bar
@@ -437,6 +478,8 @@ impl App {
         let end = self.status_places().last().map_or(self.client().right, |(_, part)| part.left);
         let texts = if self.may_trust_git() {
             vec![("Show Git changes…".to_string(), cmd::TRUST_GIT)]
+        } else if self.changes.trouble.borrow().is_some() {
+            vec![("Git can't be used here".to_string(), cmd::SHOW_CHANGES)]
         } else {
             let repositories = self.changes.repositories.borrow();
             let Some(repository) = repositories.first() else { return Vec::new() };

@@ -3144,7 +3144,7 @@ impl App {
             WM_FOLLOW_TABS => self.follow_tabs(),
             WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
             WM_GIT_DONE => self.git_done(*unsafe { Box::from_raw(lparam.0 as *mut git::Done) }),
-            WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut Vec<String>) }),
+            WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::Branches) }),
             WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
             WM_COMPARED => self.compared(*unsafe { Box::from_raw(lparam.0 as *mut changes::Compared) }),
             WM_SHOW_TOUR => self.show_tour(),

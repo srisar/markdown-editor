@@ -12,6 +12,21 @@ pub struct Change {
 /// How many lines can be different before a part counts as one large change. More takes much longer.
 const MOST: usize = 1000;
 
+/// How often a part can be divided. A text that somebody made for it could be divided until there is no memory left.
+const DEEPEST: usize = 200;
+
+/// The lines of a text without their ends, as the editor sees them. One `\r` alone ends a line too.
+pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text).filter(|text| !text.is_empty());
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let end = text.bytes().position(|byte| matches!(byte, b'\r' | b'\n')).unwrap_or(text.len());
+        let next = text[end..].strip_prefix("\r\n").or(text.get(end + 1..)).unwrap_or_default();
+        rest = Some(next).filter(|next| !next.is_empty());
+        Some(&text[..end])
+    })
+}
+
 /// What was changed, from the first line to the last. How lines end makes no difference.
 pub fn changes(old: &str, new: &str) -> Vec<Change> {
     // Numbers are faster to compare than lines.
@@ -20,10 +35,10 @@ pub fn changes(old: &str, new: &str) -> Vec<Change> {
         let next = numbers.len() as u32;
         *numbers.entry(line).or_insert(next)
     };
-    let old: Vec<u32> = old.lines().map(&mut number).collect();
-    let new: Vec<u32> = new.lines().map(&mut number).collect();
+    let old: Vec<u32> = lines(old).map(&mut number).collect();
+    let new: Vec<u32> = lines(new).map(&mut number).collect();
     let mut found = Found(Vec::new());
-    found.compare(&old, &new, 0..old.len(), 0..new.len());
+    found.compare(&old, &new, 0..old.len(), 0..new.len(), 0);
     slide(found.0, &old, &new)
 }
 
@@ -73,7 +88,7 @@ impl Found {
         }
     }
 
-    fn compare(&mut self, old: &[u32], new: &[u32], mut a: Range<usize>, mut b: Range<usize>) {
+    fn compare(&mut self, old: &[u32], new: &[u32], mut a: Range<usize>, mut b: Range<usize>, depth: usize) {
         while !a.is_empty() && !b.is_empty() && old[a.start] == new[b.start] {
             (a.start, b.start) = (a.start + 1, b.start + 1);
         }
@@ -86,16 +101,16 @@ impl Found {
         // Lines that both have exactly once are the same ones, unless they were moved. Between them there is less left,
         // and it divides the text where people would.
         let same = in_order(&once_in_both(&old[a.clone()], &new[b.clone()]));
-        if same.is_empty() {
+        if same.is_empty() || depth == DEEPEST {
             return self.step_by_step(old, new, a, b);
         }
         let start = (a.start, b.start);
         for (in_old, in_new) in same {
             let (in_old, in_new) = (start.0 + in_old, start.1 + in_new);
-            self.compare(old, new, a.start..in_old, b.start..in_new);
+            self.compare(old, new, a.start..in_old, b.start..in_new, depth + 1);
             (a.start, b.start) = (in_old + 1, in_new + 1);
         }
-        self.compare(old, new, a, b);
+        self.compare(old, new, a, b, depth + 1);
     }
 
     /// The fewest lines that lead from one to the other, as Eugene W. Myers found out in "An O(ND) Difference

@@ -121,3 +121,10 @@ fn what_is_different_in_two_lines() {
     assert_eq!(parts("", "x"), want("", "x"));
     assert_eq!(parts("same", "same"), want("", ""));
 }
+
+#[test]
+fn lines_end_where_the_editor_ends_them() {
+    let all = |text: &'static str| mdcore::changes::lines(text).collect::<Vec<_>>();
+    assert_eq!(all("a\r\nb\rc\n\nd"), ["a", "b", "c", "", "d"]);
+    assert_eq!((all(""), all("\n"), all("ä\r"), all("a\r\n")), (vec![], vec![""], vec!["ä"], vec!["a"]));
+}

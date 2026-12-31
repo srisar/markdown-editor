@@ -75,7 +75,7 @@ impl Both {
     ) -> Both {
         let lines_of = |text: &str| -> Vec<Range<usize>> {
             let start = |line: &str| line.as_ptr() as usize - text.as_ptr() as usize;
-            text.lines().map(|line| start(line)..start(line) + line.len()).collect()
+            mdcore::changes::lines(text).map(|line| start(line)..start(line) + line.len()).collect()
         };
         let lines = [lines_of(&texts[0]), lines_of(&texts[1])];
         let (rows, starts) = side_by_side(changes, (lines[0].len(), lines[1].len()));
@@ -124,8 +124,8 @@ pub(super) struct Review {
     unticked: RefCell<HashSet<String>>,
     /// Whether Git is doing something that was asked for.
     is_busy: Cell<bool>,
-    /// The file that gets its text from the last commit again.
-    restored: RefCell<Option<PathBuf>>,
+    /// The file that gets its text from the last commit again, and whether the one before is in the Recycle Bin.
+    restored: RefCell<Option<(PathBuf, bool)>>,
     root: RefCell<Option<PathBuf>>,
     /// The file that is to be shown.
     wanted: RefCell<Option<PathBuf>>,
@@ -136,6 +136,8 @@ pub(super) struct Review {
     trouble: Cell<&'static str>,
     /// Counts the questions, so that an answer about another file isn't used.
     number: Cell<usize>,
+    /// The last question that was answered.
+    answered: Cell<usize>,
     first: Cell<usize>,
     /// How far to the right it is scrolled, in pixels.
     across: Cell<i32>,
@@ -189,6 +191,7 @@ impl Review {
                 reaches: Cell::default(),
                 trouble: Cell::default(),
                 number: Cell::default(),
+                answered: Cell::default(),
                 first: Cell::default(),
                 across: Cell::default(),
                 wheel: Default::default(),
@@ -303,7 +306,9 @@ impl App {
             return;
         }
         if !self.has_repository() {
-            return self.notify("This isn't in a Git repository, or there is no Git on this computer");
+            let trouble = self.git_trouble();
+            let why = trouble.as_deref().unwrap_or("This isn't in a Git repository");
+            return self.notify(why);
         }
         self.set_panel_page(Page::Changes);
         if self.show_panel() {
@@ -366,11 +371,11 @@ impl App {
         self.panel.redraw_top();
     }
 
-    /// The text of a file changed, or it was saved.
-    pub(super) fn review_again(&self) {
+    /// The text of a file changed, or it was saved. `is_own` is for the file in use only.
+    pub(super) fn review_again(&self, is_own: bool) {
         let review = &self.panel.review;
-        let is_shown = self.is_page_shown(Page::Changes);
-        if is_shown && review.wanted.borrow().is_some() && *review.wanted.borrow() == *self.path.borrow() {
+        let is_shown = self.is_page_shown(Page::Changes) && review.wanted.borrow().is_some();
+        if is_shown && (!is_own || *review.wanted.borrow() == *self.path.borrow()) {
             self.show_file(review.list.selected());
         }
     }
@@ -380,6 +385,7 @@ impl App {
         if texts.number != review.number.get() {
             return;
         }
+        review.answered.set(texts.number);
         let is_same = review.both.borrow().as_ref().is_some_and(|both| both.path == texts.path);
         match texts.both {
             Ok((old, new, changes)) => {
@@ -397,6 +403,9 @@ impl App {
             let start = review.both.borrow().as_ref().and_then(|both| both.starts.first().copied());
             review.first.set(start.unwrap_or(0).saturating_sub(ABOVE));
         }
+        // There can be fewer changes than before.
+        let count = review.both.borrow().as_ref().map_or(0, |both| both.starts.len());
+        review.current.set(review.current.get().filter(|current| *current < count));
         self.arrange_texts();
         self.panel.redraw_top();
         if review.reaches.take() {
@@ -423,15 +432,17 @@ impl App {
     }
 
     /// Why there is nothing to see.
-    pub(super) fn changes_hint(&self) -> Option<&'static str> {
+    pub(super) fn changes_hint(&self) -> Option<String> {
         if self.panel.review.count() > 0 {
             return None;
         }
-        Some(match () {
+        let trouble = self.git_trouble();
+        let hint = match () {
             _ if self.may_trust_git() => "Click “Show Git changes…” in the status bar to use Git in this folder",
             _ if self.has_repository() => "Nothing changed since the last commit",
-            _ => "This isn't in a Git repository",
-        })
+            _ => trouble.as_deref().unwrap_or("This isn't in a Git repository"),
+        };
+        Some(hint.to_string())
     }
 
     /// Goes to the next change in the texts, or the one before.
@@ -474,10 +485,13 @@ impl App {
         if self.path.borrow().as_deref() != Some(path) || self.view() == View::Preview {
             return;
         }
-        let is_there = review.both.borrow().as_ref().is_some_and(|both| both.path == path);
-        review.reaches.set(!is_there && review.trouble.get().is_empty());
+        // Other ones may be on their way, as the file was changed.
+        let is_waiting = review.answered.get() != review.number.get();
+        let is_there = !is_waiting && review.both.borrow().as_ref().is_some_and(|both| both.path == path);
+        review.reaches.set(is_waiting || !is_there && review.trouble.get().is_empty());
         let line = review.both.borrow().as_ref().filter(|_| is_there).and_then(|both| {
-            let at = review.current.get().map_or(review.first.get(), |current| both.starts[current]);
+            let current = review.current.get().and_then(|current| both.starts.get(current).copied());
+            let at = current.unwrap_or(review.first.get());
             let start = both.starts.iter().copied().find(|start| *start >= at).or(both.starts.last().copied())?;
             both.rows[start..].iter().find_map(|row| row.new)
         });
@@ -729,14 +743,15 @@ impl App {
 
     pub(super) fn commit(&self) {
         let review = &self.panel.review;
-        let (files, message) = (review.ticked(), Dialog::text_of(review.edit).replace("\r\n", "\n"));
+        // Both now: while there is a question, another file can get in front, and that can be in another repository.
+        let (files, root) = (review.ticked(), review.root.borrow().clone());
         if review.is_busy.get() {
             return;
         }
         if files.is_empty() {
             return self.notify("Tick the files for the commit first");
         }
-        let message = message.trim().to_string();
+        let message = self.commit_message();
         if message.is_empty() {
             let _ = unsafe { SetFocus(Some(review.edit)) };
             return self.notify("Write what you changed first");
@@ -745,7 +760,7 @@ impl App {
         if !self.save_for_git(is_own, "Save them first, so that the commit has what you see?") {
             return;
         }
-        let Some(root) = review.root.borrow().clone() else { return };
+        let Some(root) = root else { return };
         let inside = |file: &Listed| Some(file.path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         let new = files.iter().filter(|file| file.state == State::New).filter_map(inside).collect();
         // A file with another name now is also gone from its place before. If there is a new one, that is in the list too.
@@ -753,6 +768,10 @@ impl App {
         let from = files.iter().filter_map(|file| file.from.clone()).filter(is_gone);
         let files = files.iter().filter_map(inside).chain(from).collect();
         self.act(root.clone(), Action::Commit { files, new, message });
+    }
+
+    fn commit_message(&self) -> String {
+        Dialog::text_of(self.panel.review.edit).replace("\r\n", "\n").trim().to_string()
     }
 
     /// Asks what to do with text that isn't saved, for the files that `is_meant` says. Returns false if somebody wants
@@ -798,6 +817,7 @@ impl App {
         // Also if it didn't work: some of it can be done.
         self.ask_git_soon();
         self.check_folder();
+        let restored = review.restored.take();
         let what = match &action {
             Action::Commit { .. } => "commit".to_string(),
             Action::Switch(name) => format!("switch to {name}"),
@@ -813,13 +833,21 @@ impl App {
                 let list = files[..files.len().min(12)].join("\n");
                 format!("These files have changes that would be lost:\n\n{list}{more}\n\nCommit or discard them first.")
             };
-            self.ask(&format!("Can't {what}.\n\n{why}"), MB_ICONWARNING);
+            let more = match restored {
+                Some((path, true)) if path.symlink_metadata().is_err() => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    format!("\n\n{name} as it was is in the Recycle Bin.")
+                }
+                _ => String::new(),
+            };
+            self.ask(&format!("Can't {what}.\n\n{why}{more}"), MB_ICONWARNING);
             return;
         }
         match action {
-            Action::Commit { .. } => {
-                unsafe {
-                    let _ = SetWindowTextW(review.edit, w!(""));
+            Action::Commit { message, .. } => {
+                // It can be the next one already.
+                if self.commit_message() == message {
+                    let _ = unsafe { SetWindowTextW(review.edit, w!("")) };
                 }
                 self.notify("Committed");
             }
@@ -828,8 +856,9 @@ impl App {
                 self.notify(&format!("Now on {name}"));
             }
             Action::Restore { .. } => {
-                self.show_restored();
-                self.notify("Done. If there was a file before, it is in the Recycle Bin");
+                let is_kept = restored.as_ref().is_some_and(|(_, is_kept)| *is_kept);
+                self.show_restored(restored.map(|(path, _)| path));
+                self.notify(if is_kept { "Done. The file as it was is in the Recycle Bin" } else { "Done" });
             }
         }
     }
@@ -914,6 +943,9 @@ impl App {
     /// Brings a file back as it was in the last commit. The one that is there now goes to the Recycle Bin.
     fn discard(&self, row: Option<usize>) {
         let review = &self.panel.review;
+        if review.is_busy.get() {
+            return self.notify("Git is still busy");
+        }
         let file = row.and_then(|row| review.files.borrow().get(row).cloned());
         let (Some(file), Some(root)) = (file, review.root.borrow().clone()) else { return };
         let Ok(own) = file.path.strip_prefix(&root) else { return };
@@ -931,6 +963,9 @@ impl App {
         }
         let question = match file.state {
             State::New => format!("{name} is new, and no commit has it. Move it to the Recycle Bin?"),
+            State::Deleted if file.path.symlink_metadata().is_ok() => format!(
+                "Bring back {name} from the last commit?\n\nThe file that is there now goes to the Recycle Bin."
+            ),
             State::Deleted => format!("Bring back {name} from the last commit?"),
             State::Changed => format!(
                 "Discard all changes to {name} since the last commit?\n\nThe file as it is now goes to the Recycle Bin."
@@ -948,11 +983,20 @@ impl App {
                 return;
             }
         }
+        // The file must not be gone if Git can't bring back the other one.
+        if let Err(why) = git::may_change(&root) {
+            return self.notify(&format!("Can't discard {name}: {why}"));
+        }
+        let mut is_kept = false;
         let in_tabs = self.files_in_tabs(&file.path);
         if file.path.symlink_metadata().is_ok() {
             match file_work::recycle(self.hwnd, &file.path) {
-                Ok(true) if file.state == State::New => self.close_deleted(&in_tabs),
-                Ok(true) => {}
+                Ok(true) => {
+                    is_kept = true;
+                    if file.state == State::New {
+                        self.close_deleted(&in_tabs);
+                    }
+                }
                 Ok(false) => return,
                 Err(error) => return self.notify(&format!("Can't discard {name}: {}", error.message())),
             }
@@ -963,14 +1007,17 @@ impl App {
             (_, Some(from)) => (vec![from], vec![own]),
             _ => (vec![own], Vec::new()),
         };
-        review.restored.replace(Some(file.path));
+        review.restored.replace(Some((file.path, is_kept)));
         self.act(root, Action::Restore { files, new });
     }
 
     /// The file in use has its text from the last commit again. That was asked for, so there is no question.
-    fn show_restored(&self) {
-        let path = self.panel.review.restored.take();
+    fn show_restored(&self, path: Option<PathBuf>) {
         let is_own = path.is_some() && *self.path.borrow() == path;
+        if is_own && self.modified() {
+            // Somebody went on typing meanwhile.
+            return self.check_file();
+        }
         if let Some(path) = path.filter(|path| is_own && path.exists())
             && let Some((content, encoding)) = self.read(&path)
         {
@@ -989,10 +1036,15 @@ impl App {
     }
 
     /// Shows the branches, above the status bar.
-    pub(super) fn choose_branch(&self, names: Vec<String>) {
-        if self.is_asking() {
+    pub(super) fn choose_branch(&self, git::Branches { root, names }: git::Branches) {
+        // Meanwhile, a file of another repository can be in front.
+        if self.is_asking() || *self.panel.review.root.borrow() != Some(root.clone()) {
             return;
         }
+        let names = match names {
+            Ok(names) => names,
+            Err(why) => return self.notify(&format!("Can't read the branches: {why}")),
+        };
         let parts = self.branch_parts();
         let own = parts.into_iter().find(|(_, command, _)| *command == cmd::BRANCHES);
         let mut area = own.map_or(RECT { top: self.client().bottom, ..self.client() }, |(_, _, area)| area);
@@ -1022,10 +1074,10 @@ impl App {
             Ok(None) => return,
             Err(error) => return self.notify(&format!("Can't show the branches: {error}")),
         };
-        let Some(root) = self.panel.review.root.borrow().clone() else { return };
         let is_new = matches!(action, Action::Create(_));
         // A new branch starts with what is there, so no file changes.
-        let is_inside = |path: &Path| !is_new && path.starts_with(&root);
+        let folder = git::lower(&root);
+        let is_inside = |path: &Path| !is_new && Path::new(&git::lower(path)).starts_with(&folder);
         if self.save_for_git(is_inside, "Save them before switching to the other branch?") {
             self.act(root, action);
         }

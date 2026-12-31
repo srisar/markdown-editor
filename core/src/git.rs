@@ -1,4 +1,5 @@
 //! What Git answers.
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -62,10 +63,21 @@ impl Status {
                     path(8).map(|path| (path, state))
                 }
                 "u" => path(9).map(|path| (path, State::Changed)),
-                "?" => path(0).map(|path| (path, State::New)),
+                // One that ends like this is a folder with a repository of its own, and nothing of this one.
+                "?" => path(0).filter(|path| !path.ends_with('/')).map(|path| (path, State::New)),
                 _ => None,
             };
             status.files.extend(file.map(|(path, state)| File { path: path.to_string(), state, from }));
+        }
+        // Taken out of Git, but still in the folder: this is in the answer twice.
+        let new: HashSet<String> =
+            status.files.iter().filter(|file| file.state == State::New).map(|file| file.path.clone()).collect();
+        let is_both = |file: &File| file.state == State::Deleted && new.contains(&file.path);
+        let both: HashSet<String> =
+            status.files.iter().filter(|file| is_both(file)).map(|file| file.path.clone()).collect();
+        status.files.retain(|file| file.state != State::New || !both.contains(&file.path));
+        for file in status.files.iter_mut().filter(|file| both.contains(&file.path)) {
+            file.state = State::Changed;
         }
         if status.branch.starts_with('(') {
             status.branch = status.commit.iter().flat_map(|commit| commit.chars().take(7)).collect();
@@ -100,10 +112,12 @@ pub fn is_elsewhere(path: &str, own: &str) -> bool {
 /// about programs, but either only for other tasks or switched off with each question.
 const CORE: &[&str] = &[
     "abbrev", "askpass", "autocrlf", "bare", "bigfilethreshold", "checkstat", "commentchar", "commentstring",
-    "compression", "editor", "eol", "filemode", "fscache", "fsmonitor", "hidedotfiles", "hookspath", "ignorecase",
-    "logallrefupdates", "longpaths", "pager", "precomposeunicode", "protecthfs", "protectntfs", "quotepath",
-    "repositoryformatversion", "safecrlf", "sharedrepository", "sparsecheckout", "sparsecheckoutcone", "splitindex",
-    "sshcommand", "symlinks", "trustctime", "untrackedcache", "whitespace",
+    "commitgraph", "compression", "deltabasecachelimit", "editor", "eol", "filemode", "fscache", "fsmonitor",
+    "hidedotfiles", "hookspath", "ignorecase", "ignorestat", "logallrefupdates", "longpaths", "loosecompression",
+    "maxtreedepth", "multipackindex", "packedgitlimit", "packedgitwindowsize", "pager", "precomposeunicode",
+    "preloadindex", "protecthfs", "protectntfs", "quotepath", "repositoryformatversion", "safecrlf", "sharedrepository",
+    "sparsecheckout", "sparsecheckoutcone", "splitindex", "sshcommand", "symlinks", "trustctime", "untrackedcache",
+    "warnambiguousrefs", "whitespace",
 ];
 
 /// Whether Git can be asked about a repository with these settings, from `git config --file … --no-includes -z --list`.

@@ -765,7 +765,7 @@ impl App {
             if let Some(hint) = self.changes_hint().filter(|_| !is_search) {
                 let room = self.panel_room();
                 let area = RECT { left: look.scale(PAD), top: room.top + look.scale(EDGE), ..room };
-                write(dc, hint, look.font(), area, theme.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
+                write(dc, &hint, look.font(), area, theme.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
             }
             let icon = RECT { right: places.field.left + look.scale(ICON), ..places.field };
             let write = |dc, text: &str, font, area, colour, format| {
