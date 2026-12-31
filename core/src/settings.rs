@@ -195,6 +195,8 @@ pub struct Settings {
     pub preview_font: Font,
     /// For code in the preview.
     pub code_font: Font,
+    /// For menus, buttons and the like. Empty for the usual one.
+    pub ui_font: String,
     /// The names of the fonts for other scripts, by the keys in `scripts`.
     pub script_fonts: Vec<(String, String)>,
     /// Spaces per level.
@@ -302,6 +304,7 @@ impl Default for Settings {
             editor_font: Font::default(11),
             preview_font: Font::default(11),
             code_font: Font::default(10),
+            ui_font: String::new(),
             script_fonts: Vec::new(),
             indent: 4,
             new_eol: Eol::CrLf,
@@ -396,6 +399,7 @@ impl Settings {
                 ("editor_font", _) => s.editor_font.name = value.trim().to_string(),
                 ("preview_font", _) => s.preview_font.name = value.trim().to_string(),
                 ("code_font", _) => s.code_font.name = value.trim().to_string(),
+                ("ui_font", _) => s.ui_font = value.trim().to_string(),
                 (key, name) if key.starts_with("font_for_") => {
                     let (key, name) = (&key["font_for_".len()..], name.trim());
                     let is_new = s.script_fonts.iter().all(|(other, _)| other != key);
@@ -507,6 +511,7 @@ impl Settings {
         {
             out += &format!("{key}_font={}\n{key}_size={}\n", font.name, font.size);
         }
+        out += &format!("ui_font={}\n", self.ui_font);
         for (key, name) in &self.script_fonts {
             out += &format!("font_for_{key}={name}\n");
         }

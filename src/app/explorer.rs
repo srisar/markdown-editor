@@ -142,7 +142,7 @@ impl Explorer {
         self.list.bar.set_look(look.theme(), back(look));
         self.list.set_row_height(look.scale(ROW));
         for edit in [self.name.edit, self.finder.edit] {
-            unsafe { SendMessageW(edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1))) };
+            unsafe { SendMessageW(edit, WM_SETFONT, Some(WPARAM(look.font().0 as usize)), Some(LPARAM(1))) };
         }
         self.redraw();
     }
@@ -1192,14 +1192,14 @@ impl App {
                 let area = RECT { left: side, right: width - side, top: icon.bottom + look.scale(8), bottom: open.top };
                 let trouble = panel.trouble.borrow();
                 let text = if trouble.is_empty() { "Drop a folder here to see its files" } else { trouble.as_str() };
-                write(dc, text, look.text, area, theme.muted, middle);
-                write(dc, OPEN_LABEL, look.text, open, theme.text, DT_CENTER | line);
+                write(dc, text, look.font(), area, theme.muted, middle);
+                write(dc, OPEN_LABEL, look.font(), open, theme.text, DT_CENTER | line);
             } else if let Some(tree) = panel.tree.borrow().as_ref() {
                 let room = self.tab_room();
                 let area = RECT { left: side, top: room.start, right: find.left - look.scale(4), bottom: room.end };
                 let root = tree.root();
                 let name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy();
-                write(dc, &name, look.text, area, theme.text, line);
+                write(dc, &name, look.font(), area, theme.text, line);
                 let colour = if is_finding { theme.text } else { theme.muted };
                 write(dc, icons::FIND, look.small_icons, find, colour, DT_CENTER | line);
                 write(dc, icons::NEW_FILE, look.small_icons, new, theme.muted, DT_CENTER | line);
@@ -1215,7 +1215,7 @@ impl App {
                 if is_empty {
                     let area = RECT { left: side, right: width - side, top: top + look.scale(28), ..whole };
                     let text = if is_finding { panel.finder.message() } else { "This folder is empty" };
-                    write(dc, text, look.text, area, theme.muted, middle);
+                    write(dc, text, look.font(), area, theme.muted, middle);
                 }
             }
             let _ = BitBlt(screen, 0, 0, width, height, Some(dc), 0, 0, SRCCOPY);
@@ -1299,17 +1299,17 @@ impl App {
             write(dc, icon, look.small_icons, picture, colour, line | DT_CENTER);
             let name = RECT { left: picture.right + look.scale(GAP), right, ..whole };
             if !is_naming {
-                write(dc, &row.name(), look.text, name, of_state.unwrap_or(text), line | DT_END_ELLIPSIS);
+                write(dc, &row.name(), look.font(), name, of_state.unwrap_or(text), line | DT_END_ELLIPSIS);
             }
             if let Some(letter) = letter.filter(|_| !is_naming) {
                 let area = RECT { left: right, right: edge, ..whole };
-                write(dc, letter, look.text, area, of_state.unwrap_or(quiet), line | DT_RIGHT);
+                write(dc, letter, look.font(), area, of_state.unwrap_or(quiet), line | DT_RIGHT);
             }
             if is_finding && let Some(folder) = self.folder_in_tree(&row.path) {
                 let area = RECT { left: name.left + look.text_width(&row.name()) + look.scale(8), ..name };
                 // Less than this only has dots in it.
                 if area.right - area.left > look.scale(24) {
-                    write(dc, &folder, look.text, area, quiet, line | DT_PATH_ELLIPSIS);
+                    write(dc, &folder, look.font(), area, quiet, line | DT_PATH_ELLIPSIS);
                 }
             }
             let _ = BitBlt(item.hDC, area.left, area.top, width, height, Some(dc), 0, 0, SRCCOPY);

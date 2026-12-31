@@ -51,7 +51,7 @@ impl Tip {
     /// The font and colours have changed.
     pub fn set_look(&self, look: &Look) {
         // Without a largest width, Windows leaves out the shortcut in some tips.
-        self.look.set(Some(TipLook { is_dark: look.theme().dark, font: look.text, width: look.scale(400) }));
+        self.look.set(Some(TipLook { is_dark: look.theme().dark, font: look.font(), width: look.scale(400) }));
         self.follow_look();
     }
 

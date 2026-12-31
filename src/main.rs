@@ -37,6 +37,7 @@ mod table_grid;
 mod theme;
 mod tip;
 mod toolbar;
+mod ui_font;
 mod unsaved;
 mod updates;
 mod viewer;

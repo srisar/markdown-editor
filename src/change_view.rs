@@ -277,12 +277,12 @@ impl Window<'_> {
                 }
             };
             let title = RECT { left: look.scale(PAD), top: 0, right: places[0].left, bottom: header };
-            write(&self.view.title, look.text, title, theme.text, DT_LEFT | DT_END_ELLIPSIS);
+            write(&self.view.title, look.font(), title, theme.text, DT_LEFT | DT_END_ELLIPSIS);
             for (button, area) in BUTTONS.iter().zip(places) {
                 match button {
                     Answer::Previous => write(icons::UP, look.small_icons, area, theme.text, DT_CENTER),
                     Answer::Next => write(icons::DOWN, look.small_icons, area, theme.text, DT_CENTER),
-                    Answer::Restore => write(self.view.restore, look.text, area, theme.accent, DT_CENTER),
+                    Answer::Restore => write(self.view.restore, look.font(), area, theme.accent, DT_CENTER),
                     Answer::Close => write(icons::CLOSE, look.small_icons, area, theme.text, DT_CENTER),
                 }
             }

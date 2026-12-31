@@ -563,7 +563,7 @@ impl App {
                 let colour = if is_active || hot_tab == Some(index) { theme.text } else { theme.muted };
                 let left = place.left + look.scale(BEFORE);
                 let name = RECT { left, right: place.right - look.scale(AFTER), ..place };
-                write(&names[index], name, colour, look.text, DT_LEFT | DT_END_ELLIPSIS);
+                write(&names[index], name, colour, look.font(), DT_LEFT | DT_END_ELLIPSIS);
                 write(icons::CLOSE, self.cross(&places[index]), colour, look.small_icons, DT_CENTER);
             };
             for index in (0..names.len()).filter(|index| *index != active) {

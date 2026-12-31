@@ -81,6 +81,7 @@ use crate::suggestions::WM_SUGGESTED;
 use crate::table_grid;
 use crate::theme::{self, LIGHT, Theme, bgr};
 use crate::toolbar::{self, Toolbar};
+use crate::ui_font;
 use crate::updates;
 use crate::welcome;
 use crate::viewer::{
@@ -404,7 +405,7 @@ pub fn run() -> Result<()> {
             kept: RefCell::default(),
             theme: Cell::new(&LIGHT),
             mono,
-            fonts: RefCell::new(create_fonts(GetDpiForWindow(hwnd) as i32)),
+            fonts: RefCell::new(create_fonts(&settings.ui_font, GetDpiForWindow(hwnd) as i32)),
             toolbar: Toolbar::new(hwnd, state),
             table_size: Cell::new(table_grid::USUAL),
             notice: RefCell::default(),
@@ -752,13 +753,44 @@ impl App {
         for bar in &self.bars {
             bar.set_look(theme, theme.editor);
         }
-        self.toolbar.set_look(&self.menu_look());
-        self.tab_bar.set_look(&self.menu_look());
-        self.explorer.set_look(&self.menu_look());
-        self.set_panel_look();
-        self.find.set_look(&self.menu_look());
+        self.give_look();
         self.map_changed();
         self.redraw();
+    }
+
+    /// Tells all parts of the window what they look like.
+    fn give_look(&self) {
+        let look = self.menu_look();
+        self.toolbar.set_look(&look);
+        self.tab_bar.set_look(&look);
+        self.explorer.set_look(&look);
+        self.set_panel_look();
+        self.find.set_look(&look);
+    }
+
+    /// The icons stay, as the settings are open and show some of them.
+    fn change_ui_font(&self) {
+        self.hide_words();
+        self.hide_bulb();
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
+        let font = ui_font::create(&self.settings.borrow().ui_font, dpi);
+        let old = std::mem::replace(&mut self.fonts.borrow_mut().text, font);
+        self.give_look();
+        let _ = unsafe { DeleteObject(old.into()) };
+        self.arrange();
+        self.redraw();
+    }
+
+    /// Makes the fonts for menus, buttons and icons anew.
+    fn renew_fonts(&self, dpi: i32) {
+        self.hide_words();
+        self.hide_bulb();
+        let fonts = create_fonts(&self.settings.borrow().ui_font, dpi);
+        let old = self.fonts.replace(fonts);
+        self.give_look();
+        for font in [old.text, old.icons, old.small_icons] {
+            let _ = unsafe { DeleteObject(font.into()) };
+        }
     }
 
     fn apply_editor_options(&self) {
@@ -915,6 +947,9 @@ impl App {
             self.apply_look();
         } else if code_look(&before) != code_look(settings) {
             self.apply_zoom();
+        }
+        if before.ui_font != settings.ui_font {
+            self.change_ui_font();
         }
         if before.git != settings.git {
             self.ask_git();
@@ -2186,7 +2221,7 @@ impl App {
         let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
         menu::Look {
             shown: Cell::new(self.theme.get()),
-            text: fonts.text,
+            text: Cell::new(fonts.text),
             icons: fonts.icons,
             small_icons: fonts.small_icons,
             dpi,
@@ -2901,18 +2936,10 @@ impl App {
                 info.ptMinTrackSize = POINT { x: self.scale(420), y: self.scale(260) };
             },
             WM_DPICHANGED => {
-                let old = self.fonts.replace(create_fonts((wparam.0 & 0xFFFF) as i32));
+                self.renew_fonts((wparam.0 & 0xFFFF) as i32);
                 self.sci.set_found_look(self.theme.get(), self.settings.borrow().found_style);
                 self.sci.set_code_marks(self.theme.get());
-                self.toolbar.set_look(&self.menu_look());
-                self.tab_bar.set_look(&self.menu_look());
-                self.explorer.set_look(&self.menu_look());
-                self.set_panel_look();
-                self.find.set_look(&self.menu_look());
                 unsafe {
-                    let _ = DeleteObject(old.text.into());
-                    let _ = DeleteObject(old.icons.into());
-                    let _ = DeleteObject(old.small_icons.into());
                     let area = *(lparam.0 as *const RECT);
                     let (width, height) = (area.right - area.left, area.bottom - area.top);
                     let _ = SetWindowPos(
@@ -3300,18 +3327,9 @@ fn set_window_icons(hwnd: HWND, dpi: u32) {
     }
 }
 
-fn create_fonts(dpi: i32) -> Fonts {
-    let mut text = LOGFONTW {
-        lfHeight: -12 * dpi / 96,
-        lfQuality: CLEARTYPE_QUALITY,
-        lfCharSet: DEFAULT_CHARSET,
-        ..Default::default()
-    };
-    for (slot, unit) in text.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
-        *slot = unit;
-    }
+fn create_fonts(name: &str, dpi: i32) -> Fonts {
     let icons = |size: i32| icons::font(size * dpi / 96);
-    Fonts { text: unsafe { CreateFontIndirectW(&text) }, icons: icons(18), small_icons: icons(icons::SMALL) }
+    Fonts { text: ui_font::create(name, dpi), icons: icons(18), small_icons: icons(icons::SMALL) }
 }
 
 /// Makes popup menus dark. Windows has no documented way to ask for this, so the function

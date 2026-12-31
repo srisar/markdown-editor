@@ -779,7 +779,7 @@ impl Toolbar {
         let (theme, skin) = (look.theme(), self.skin(look.theme()));
         for (name, area) in names {
             if look.text_width(name) <= area.right - area.left {
-                write(dc, name, area, skin.name[1], look.text, DT_CENTER);
+                write(dc, name, area, skin.name[1], look.font(), DT_CENTER);
             }
         }
         for button in self.shown.borrow().iter() {
@@ -809,9 +809,9 @@ fn draw_face(dc: HDC, button: &Button, colour: u32, look: &Look) {
     let area = button.area;
     let arrow = if button.enabled { look.theme().muted } else { colour };
     match button.face {
-        Face::Text(text) | Face::Framed(text) => write(text, area, colour, look.text, DT_CENTER),
+        Face::Text(text) | Face::Framed(text) => write(text, area, colour, look.font(), DT_CENTER),
         Face::Letters(text, line) => {
-            write(text, area, colour, look.text, DT_CENTER);
+            write(text, area, colour, look.font(), DT_CENTER);
             if line {
                 let (middle, half) = ((area.left + area.right) / 2, look.text_width(text) / 2 + look.scale(1));
                 let top = (area.top + area.bottom + look.text_height()) / 2 - look.scale(1);
@@ -831,7 +831,7 @@ fn draw_face(dc: HDC, button: &Button, colour: u32, look: &Look) {
         }
         Face::List(text) => {
             let inside = RECT { left: area.left + look.scale(10), right: area.right - look.scale(8), ..area };
-            write(text, inside, colour, look.text, DT_LEFT);
+            write(text, inside, colour, look.font(), DT_LEFT);
             write(icons::DOWN, inside, arrow, look.small_icons, DT_RIGHT);
         }
     }
@@ -954,7 +954,7 @@ mod tests {
         let none = HFONT::default();
         let (glossy, coloured) = (Cell::new(false), Cell::new(true));
         let (shown, colour) = (Cell::new(theme), Cell::new(mdcore::settings::Accent::Blue));
-        Look { shown, text: none, icons: none, small_icons: none, dpi: 96, glossy, colour, coloured }
+        Look { shown, text: Cell::new(none), icons: none, small_icons: none, dpi: 96, glossy, colour, coloured }
     }
 
     #[test]

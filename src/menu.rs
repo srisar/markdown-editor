@@ -115,7 +115,8 @@ pub fn text_size(dc: HDC, font: HFONT, text: &str) -> SIZE {
 #[derive(Clone)]
 pub struct Look {
     pub shown: Cell<&'static Theme>,
-    pub text: HFONT,
+    /// Another one can be chosen while the settings are open.
+    pub text: Cell<HFONT>,
     pub icons: HFONT,
     pub small_icons: HFONT,
     pub dpi: i32,
@@ -130,6 +131,10 @@ pub struct Look {
 impl Look {
     pub fn theme(&self) -> &'static Theme {
         self.shown.get()
+    }
+
+    pub fn font(&self) -> HFONT {
+        self.text.get()
     }
 
     pub fn gloss(&self) -> Gloss {
@@ -187,7 +192,7 @@ impl Look {
     pub fn text_height(&self) -> i32 {
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let before = SelectObject(dc, self.text.into());
+            let before = SelectObject(dc, self.font().into());
             let mut metrics = TEXTMETRICW::default();
             let _ = GetTextMetricsW(dc, &mut metrics);
             SelectObject(dc, before);
@@ -199,7 +204,7 @@ impl Look {
     pub fn text_width(&self, text: &str) -> i32 {
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let width = text_size(dc, self.text, text).cx;
+            let width = text_size(dc, self.font(), text).cx;
             let _ = DeleteDC(dc);
             width
         }
@@ -223,7 +228,7 @@ impl Look {
     /// Calls `body` with the font for a menu label.
     fn with_label_font<T>(&self, item: &Item, body: impl FnOnce(HFONT) -> T) -> T {
         if item.heading == 0 {
-            return body(self.text);
+            return body(self.font());
         }
         let change = |font: &mut LOGFONTW| {
             font.lfHeight = -HEADING_POINTS[item.heading - 1] * self.dpi / 72;
@@ -240,7 +245,7 @@ impl Look {
     fn with_other_font<T>(&self, change: impl FnOnce(&mut LOGFONTW), body: impl FnOnce(HFONT) -> T) -> T {
         unsafe {
             let mut font = LOGFONTW::default();
-            GetObjectW(self.text.into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()));
+            GetObjectW(self.font().into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()));
             change(&mut font);
             let font = CreateFontIndirectW(&font);
             let result = body(font);
@@ -463,7 +468,7 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
         let dc = CreateCompatibleDC(None);
         let measure = |text: &str, font: HFONT| text_size(dc, font, text);
         let label = look.with_label_font(item, |font| measure(&item.label, font));
-        width += label.cx + measure(&item.shortcut, look.text).cx;
+        width += label.cx + measure(&item.shortcut, look.font()).cx;
         height = height.max(label.cy + look.scale(6));
         if !item.detail.is_empty() {
             let detail = look.with_detail_font(|font| measure(&item.detail, font));
@@ -516,7 +521,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     if item.is_note {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let place = RECT { left: area.left + look.scale(NOTE_SIDE), ..area };
-        write(&item.label, look.text, gloss.muted, place, DT_LEFT);
+        write(&item.label, look.font(), gloss.muted, place, DT_LEFT);
     } else if !item.separator {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let side = look.scale(SIDE);
@@ -534,12 +539,12 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
         } else {
             let (top, bottom) = (area.top + look.scale(5), area.bottom - look.scale(5));
             let name = RECT { top, bottom: top + look.text_height(), ..middle };
-            write(&item.label, look.text, text, name, DT_LEFT);
+            write(&item.label, look.font(), text, name, DT_LEFT);
             // The menu can be a little narrower than what was asked for, but only long paths are to be cut.
             let path = RECT { top: name.bottom, bottom, right: middle.right + side / 2, ..middle };
             look.with_detail_font(|font| write(&item.detail, font, muted, path, DT_LEFT | DT_PATH_ELLIPSIS));
         }
-        write(&item.shortcut, look.text, muted, middle, DT_RIGHT);
+        write(&item.shortcut, look.font(), muted, middle, DT_RIGHT);
         if has(ODS_CHECKED) {
             write(icons::CHECK, look.icons, text, RECT { left: check, right: if icon > check { icon } else { label }, ..area }, DT_CENTER);
         }
@@ -648,6 +653,7 @@ mod tests {
             let (none, theme) = (HFONT::default(), &crate::theme::DARK);
             let (shown, colour) = (Cell::new(theme), Cell::new(Accent::Blue));
             let (glossy, coloured) = (Cell::new(false), Cell::new(false));
+            let text = Cell::new(text);
             let look = Look { shown, colour, text, icons: none, small_icons: none, dpi, glossy, coloured };
             for name in words.iter().flat_map(|word| ends.map(|end| format!("{word}.{end}"))) {
                 let mut units: Vec<u16> = name.encode_utf16().collect();
@@ -656,7 +662,7 @@ mod tests {
                 units.extend([0; 5]);
                 unsafe {
                     let dc = CreateCompatibleDC(None);
-                    let before = SelectObject(dc, text.into());
+                    let before = SelectObject(dc, look.font().into());
                     let mut area = RECT { left: 0, top: 0, right: look.text_width(&name), bottom: 100 };
                     let format = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_MODIFYSTRING;
                     let units_ = std::slice::from_raw_parts_mut(units.as_mut_ptr(), long);
@@ -669,7 +675,7 @@ mod tests {
                 }
             }
             unsafe {
-                let _ = DeleteObject(text.into());
+                let _ = DeleteObject(look.font().into());
             }
         }
         assert!(cut.is_empty(), "{} are cut off: {cut:?}", cut.len());
@@ -697,7 +703,8 @@ mod tests {
         let colour = Cell::new(Accent::Blue);
         let shown = Cell::new(theme);
         let (glossy, coloured) = (Cell::new(true), Cell::new(true));
-        let look = Look { shown, colour, text: none, icons: none, small_icons: none, dpi: 96, glossy, coloured };
+        let text = Cell::new(none);
+        let look = Look { shown, colour, text, icons: none, small_icons: none, dpi: 96, glossy, coloured };
         let heights = || -> Vec<(&str, u32)> {
             menu.items.iter().map(|item| (item.label.as_str(), size(item, &look)[1])).collect()
         };
@@ -728,7 +735,8 @@ mod tests {
         let none = HFONT::default();
         let (shown, colour) = (Cell::new(&crate::theme::DARK), Cell::new(Accent::Blue));
         let (glossy, coloured) = (Cell::new(true), Cell::new(true));
-        let look = Look { shown, colour, text: none, icons: none, small_icons: none, dpi: 96, glossy, coloured };
+        let text = Cell::new(none);
+        let look = Look { shown, colour, text, icons: none, small_icons: none, dpi: 96, glossy, coloured };
         let [drive, app, _, long] = [0, 1, 2, 3].map(|index| size(&menu.items[index], &look));
         assert!(app[1] >= drive[1] + 10, "{app:?} {drive:?}");
         // Not as wide as the screen.

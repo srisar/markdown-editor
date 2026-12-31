@@ -22,6 +22,7 @@ use crate::menu::{self, Look};
 use crate::picker::{self, List, Picked};
 use crate::scroll_bar::{self, ScrollBar, WM_BAR_MOVED};
 use crate::theme::{Theme, bgr};
+use crate::ui_font;
 
 /// Height of a text field, list or button at 96 dots per inch.
 pub const FIELD: i32 = 30;
@@ -91,7 +92,10 @@ pub struct Dialog {
     window: HWND,
     instance: HINSTANCE,
     /// For headings.
-    bold: HFONT,
+    bold: Cell<HFONT>,
+    /// The font that was chosen while the dialog is open. The other one isn't its own.
+    own_font: Cell<Option<HFONT>>,
+    headings: RefCell<Vec<HWND>>,
     background: Cell<HBRUSH>,
     /// The lists with a search box, and what is searched in them.
     searched: RefCell<Vec<(i32, &'static str)>>,
@@ -185,7 +189,9 @@ impl Dialog {
                 mouse: Cell::default(),
                 removing: Cell::default(),
                 removed: Cell::default(),
-                bold: bold(look.text),
+                bold: Cell::new(bold(look.font())),
+                own_font: Cell::default(),
+                headings: RefCell::default(),
                 look,
                 owner,
                 window,
@@ -494,7 +500,7 @@ impl Dialog {
                 area.left, area.top, area.right - area.left, area.bottom - area.top,
                 Some(self.parent().0), Some(HMENU(id as usize as _)), Some(self.instance), None,
             )?;
-            SendMessageW(child, WM_SETFONT, Some(WPARAM(self.look.text.0 as usize)), None);
+            SendMessageW(child, WM_SETFONT, Some(WPARAM(self.look.font().0 as usize)), None);
             Ok(child)
         }
     }
@@ -508,13 +514,15 @@ impl Dialog {
     /// The title of a part of the dialog.
     pub fn heading(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
         let heading = self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, height))?;
-        unsafe { SendMessageW(heading, WM_SETFONT, Some(WPARAM(self.bold.0 as usize)), None) };
+        unsafe { SendMessageW(heading, WM_SETFONT, Some(WPARAM(self.bold.get().0 as usize)), None) };
+        self.headings.borrow_mut().push(heading);
         Ok(heading)
     }
 
     /// A quiet line that says what a part of the dialog is for.
     pub fn help(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
-        self.child(w!("STATIC"), text, 0x200 | 0x80, HELP, self.area(left, top, width, height))
+        // SS_ENDELLIPSIS: with a wide font, it can be too long.
+        self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x4000, HELP, self.area(left, top, width, height))
     }
 
     /// The same, up to the right edge.
@@ -679,6 +687,28 @@ impl Dialog {
                 SendMessageW(self.window, WM_COMMAND, Some(what), Some(LPARAM(list.0 as isize)));
             }
         }
+    }
+
+    /// Shows everything in another font.
+    pub fn set_font(&self, name: &str) {
+        let font = ui_font::create(name, self.look.dpi);
+        self.look.text.set(font);
+        let old = [Some(self.bold.replace(bold(font))), self.own_font.replace(Some(font))];
+        let headings = self.headings.borrow();
+        for parent in std::iter::once(self.window).chain(self.body.get().map(|body| body.window)) {
+            let mut next = unsafe { GetWindow(parent, GW_CHILD) }.ok();
+            while let Some(child) = next {
+                let font = if headings.contains(&child) { self.bold.get() } else { font };
+                unsafe {
+                    SendMessageW(child, WM_SETFONT, Some(WPARAM(font.0 as usize)), None);
+                    next = GetWindow(child, GW_HWNDNEXT).ok();
+                }
+            }
+        }
+        for font in old.into_iter().flatten() {
+            let _ = unsafe { DeleteObject(font.into()) };
+        }
+        self.redraw();
     }
 
     pub fn set_glossy(&self, glossy: bool) {
@@ -880,11 +910,11 @@ impl Dialog {
             self.icon(item.hDC, icon, self.page_icon(area));
             words.left += self.look.scale(PAGE_TEXT);
             words.right -= self.look.scale(12);
-            self.write(item.hDC, keys, words, self.look.text, gloss.muted, DT_RIGHT);
+            self.write(item.hDC, keys, words, self.look.font(), gloss.muted, DT_RIGHT);
             align = DT_LEFT;
         }
         let colour = if is_glass { gloss.on_glass } else { theme.text };
-        self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.text, colour, align);
+        self.write(item.hDC, &Self::text_of(item.hwndItem), words, self.look.font(), colour, align);
     }
 
     fn draw_link(&self, item: &DRAWITEMSTRUCT, has_line: bool) {
@@ -898,7 +928,7 @@ impl Dialog {
             canvas.fill(below, &[theme.accent]);
         }
         canvas.show(item.hDC);
-        self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.text, theme.accent, DT_LEFT);
+        self.write(item.hDC, &Self::text_of(item.hwndItem), area, self.look.font(), theme.accent, DT_LEFT);
     }
 
     fn draw_sample(&self, item: &DRAWITEMSTRUCT, accent: Accent, name: &str, shown: bool, behind: u32) {
@@ -928,7 +958,7 @@ impl Dialog {
         }
         let colour = if shown || is_hot { theme.text } else { theme.muted };
         let below = RECT { top: button.bottom + margin, ..all };
-        self.write(item.hDC, name, below, self.look.text, colour, DT_CENTER);
+        self.write(item.hDC, name, below, self.look.font(), colour, DT_CENTER);
     }
 
     /// How round buttons are.
@@ -974,7 +1004,7 @@ impl Dialog {
             self.write(dc, icons::CHECK, square, self.look.small_icons, gloss.on_glass, DT_CENTER);
         }
         let words = RECT { left: square.right + self.look.scale(9), ..area };
-        self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.text, theme.text, DT_LEFT);
+        self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.font(), theme.text, DT_LEFT);
     }
 
     /// Draws a list's closed field.
@@ -1007,7 +1037,7 @@ impl Dialog {
         area.right -= self.look.scale(9);
         self.write(dc, icons::DOWN, area, self.look.small_icons, theme.muted, DT_RIGHT);
         area.right -= self.look.scale(14);
-        self.write(dc, &Self::text_of(control), area, self.look.text, theme.text, DT_LEFT);
+        self.write(dc, &Self::text_of(control), area, self.look.font(), theme.text, DT_LEFT);
     }
 }
 
@@ -1017,7 +1047,10 @@ impl Drop for Dialog {
             // Enable the owner first, or Windows brings another program to the front.
             let _ = EnableWindow(self.owner, true);
             let _ = DestroyWindow(self.window);
-            let _ = DeleteObject(self.bold.into());
+            let _ = DeleteObject(self.bold.get().into());
+            if let Some(font) = self.own_font.get() {
+                let _ = DeleteObject(font.into());
+            }
             let _ = DeleteObject(self.background.get().into());
         }
     }
@@ -1278,7 +1311,8 @@ extern "system" fn table_procedure(
                 let mut area = RECT::default();
                 let _ = GetClientRect(table, &mut area);
                 dialog.fill(dc, area, dialog.look.theme().editor);
-                dialog.write(dc, &Dialog::text_of(table), area, dialog.look.text, dialog.look.theme().muted, DT_CENTER);
+                let (font, colour) = (dialog.look.font(), dialog.look.theme().muted);
+                dialog.write(dc, &Dialog::text_of(table), area, font, colour, DT_CENTER);
                 let _ = EndPaint(table, &paint);
                 return LRESULT(0);
             }

@@ -205,7 +205,7 @@ impl Grid<'_> {
             SetTextColor(dc, COLORREF(bgr(theme.text) as u32));
             let mut title: Vec<u16> = format!("Table: {columns} × {rows}").encode_utf16().collect();
             let mut area = RECT { left: look.scale(PAD), bottom: look.scale(TITLE), ..client };
-            let font = SelectObject(dc, look.text.into());
+            let font = SelectObject(dc, look.font().into());
             DrawTextW(dc, &mut title, &mut area, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(dc, font);
             let _ = BitBlt(screen, 0, 0, client.right, client.bottom, Some(dc), 0, 0, SRCCOPY);

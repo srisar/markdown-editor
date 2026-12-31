@@ -390,7 +390,7 @@ impl App {
         let area = RECT { left: side, top, right: whole.right - side, bottom: whole.bottom };
         canvas.show(item.hDC);
         let why = Dialog::text_of(self.explorer.name.note);
-        unsafe { write(item.hDC, &why, look.text, area, theme.text, DT_WORDBREAK) };
+        unsafe { write(item.hDC, &why, look.font(), area, theme.text, DT_WORDBREAK) };
     }
 
     // ---- Deleting
@@ -472,7 +472,7 @@ fn note_height(name: &NameBox, width: i32, look: &menu::Look) -> i32 {
     let mut area = RECT { right: width.max(1), ..Default::default() };
     unsafe {
         let dc = GetDC(Some(name.note));
-        let before = SelectObject(dc, look.text.into());
+        let before = SelectObject(dc, look.font().into());
         DrawTextW(dc, &mut units, &mut area, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
         SelectObject(dc, before);
         ReleaseDC(Some(name.note), dc);

@@ -352,7 +352,7 @@ impl App {
         unsafe {
             write(dc, icons::SEARCH_FILES, look.small_icons, icon, own.unwrap_or(colour), line);
             if area.right > icon.right + look.scale(EDGE) {
-                write(dc, NAME, look.text, RECT { left: icon.right, ..area }, colour, line);
+                write(dc, NAME, look.font(), RECT { left: icon.right, ..area }, colour, line);
             }
         }
     }
@@ -741,31 +741,31 @@ impl App {
             canvas.show(dc);
             let line = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
             if tabs.is_empty() && let Some(name) = places.name {
-                write(dc, NAME, look.text, name, theme.text, line);
+                write(dc, NAME, look.font(), name, theme.text, line);
             }
             for (page, name, area) in &tabs {
                 let is_on = *page == panel.page.get() || panel.hot.get() == Some(Part::Page(*page));
-                write(dc, name, look.text, *area, colour(is_on), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                write(dc, name, look.font(), *area, colour(is_on), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
             write(dc, icons::MORE, look.icons, places.more, theme.muted, DT_CENTER | line);
             write(dc, icons::CLOSE, look.small_icons, places.close, theme.muted, DT_CENTER | line);
             if has_files {
                 write(dc, icons::UP, look.small_icons, own.previous, theme.muted, DT_CENTER | line);
                 write(dc, icons::DOWN, look.small_icons, own.next, theme.muted, DT_CENTER | line);
-                write(dc, OPEN_FILE, look.text, own.open, theme.text, DT_CENTER | line);
+                write(dc, OPEN_FILE, look.font(), own.open, theme.text, DT_CENTER | line);
                 let colour = if can_commit { gloss.on_glass } else { theme.muted };
-                write(dc, &button, look.text, commit.button, colour, DT_CENTER | line);
+                write(dc, &button, look.font(), commit.button, colour, DT_CENTER | line);
                 if let Some((name, number)) = self.reviewed_name() {
                     let wide = look.text_width(&name).min(own.file.right - own.file.left);
-                    write(dc, &name, look.text, own.file, theme.text, line | DT_PATH_ELLIPSIS);
+                    write(dc, &name, look.font(), own.file, theme.text, line | DT_PATH_ELLIPSIS);
                     let beside = RECT { left: own.file.left + wide + look.scale(GAP), ..own.file };
-                    write(dc, &number, look.text, beside, theme.muted, line);
+                    write(dc, &number, look.font(), beside, theme.muted, line);
                 }
             }
             if let Some(hint) = self.changes_hint().filter(|_| !is_search) {
                 let room = self.panel_room();
                 let area = RECT { left: look.scale(PAD), top: room.top + look.scale(EDGE), ..room };
-                write(dc, hint, look.text, area, theme.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
+                write(dc, hint, look.font(), area, theme.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
             }
             let icon = RECT { right: places.field.left + look.scale(ICON), ..places.field };
             let write = |dc, text: &str, font, area, colour, format| {
@@ -774,13 +774,13 @@ impl App {
                 }
             };
             write(dc, icons::FIND, look.small_icons, icon, theme.muted, DT_CENTER | line);
-            write(dc, "Aa", look.text, places.case, colour(case), DT_CENTER | line);
-            write(dc, "ab", look.text, places.word, colour(word), DT_CENTER | line);
-            write(dc, &self.search_summary(), look.text, places.count, theme.muted, line);
+            write(dc, "Aa", look.font(), places.case, colour(case), DT_CENTER | line);
+            write(dc, "ab", look.font(), places.word, colour(word), DT_CENTER | line);
+            write(dc, &self.search_summary(), look.font(), places.count, theme.muted, line);
             if let Some(hint) = self.search_hint() {
                 let room = self.panel_room();
                 let area = RECT { left: look.scale(PAD), top: room.top + look.scale(EDGE), ..room };
-                write(dc, &hint, look.text, area, theme.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
+                write(dc, &hint, look.font(), area, theme.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
             }
             let _ = BitBlt(screen, 0, 0, width, height, Some(dc), 0, 0, SRCCOPY);
             SelectObject(dc, before);

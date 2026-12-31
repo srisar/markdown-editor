@@ -489,7 +489,7 @@ impl App {
                     left = icon.right;
                 }
                 let words = RECT { left, right: area.right - look.scale(BRANCH_PAD), ..area };
-                write(dc, &text, look.text, words, colour, line | DT_END_ELLIPSIS);
+                write(dc, &text, look.font(), words, colour, line | DT_END_ELLIPSIS);
             }
         }
     }

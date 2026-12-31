@@ -317,7 +317,7 @@ impl Window {
             write(icon, look.small_icons, place, if is_chosen { gloss.on_glass } else { colour }, DT_CENTER);
             let mut right = area.right - look.scale(SIDE);
             if is_chosen {
-                write(KEY, look.text, RECT { right, ..area }, gloss.on_glass, DT_RIGHT);
+                write(KEY, look.font(), RECT { right, ..area }, gloss.on_glass, DT_RIGHT);
                 right -= look.text_width(KEY) + look.scale(SIDE);
             }
             // What is written already stands out.

@@ -207,7 +207,7 @@ impl Review {
             bar.set_look(theme, theme.editor);
         }
         unsafe {
-            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1)));
+            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(look.font().0 as usize)), Some(LPARAM(1)));
             let font = CreateFontW(
                 -look.scale(13), 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, &HSTRING::from(code_font),
@@ -614,13 +614,13 @@ impl App {
             if is_ticked {
                 write(dc, icons::CHECK, look.small_icons, tick, gloss.on_glass, DT_CENTER | line);
             }
-            write(dc, &name, look.text, name_area, colour, line | DT_END_ELLIPSIS);
+            write(dc, &name, look.font(), name_area, colour, line | DT_END_ELLIPSIS);
             let beside = RECT { left: name_area.right + look.scale(8), right: end, ..whole };
             // Less than this only has dots in it.
             if beside.right - beside.left > look.scale(24) {
-                write(dc, &folder, look.text, beside, theme.muted, line | DT_PATH_ELLIPSIS);
+                write(dc, &folder, look.font(), beside, theme.muted, line | DT_PATH_ELLIPSIS);
             }
-            write(dc, letter, look.text, RECT { left: end, right, ..whole }, colour, line | DT_RIGHT);
+            write(dc, letter, look.font(), RECT { left: end, right, ..whole }, colour, line | DT_RIGHT);
             let _ = BitBlt(item.hDC, area.left, area.top, width, height, Some(dc), 0, 0, SRCCOPY);
             SelectObject(dc, before);
             let _ = DeleteObject(bitmap.into());
@@ -1239,7 +1239,7 @@ impl App {
             canvas.show(dc);
             for (name, side) in ["Last commit", "Now"].into_iter().zip(&sides) {
                 let head = RECT { left: side.start + look.scale(GAP), top: 0, right: side.end, bottom: area.top };
-                write(dc, name, look.text, head, theme.muted, single | DT_END_ELLIPSIS);
+                write(dc, name, look.font(), head, theme.muted, single | DT_END_ELLIPSIS);
             }
             match both.as_ref() {
                 Some(both) => {
@@ -1275,7 +1275,7 @@ impl App {
                 }
                 None => {
                     let middle = RECT { top: area.top, ..client };
-                    write(dc, review.trouble.get(), look.text, middle, theme.muted, single | DT_CENTER);
+                    write(dc, review.trouble.get(), look.font(), middle, theme.muted, single | DT_CENTER);
                 }
             }
             let _ = BitBlt(screen, 0, 0, client.right, client.bottom, Some(dc), 0, 0, SRCCOPY);

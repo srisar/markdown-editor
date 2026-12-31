@@ -164,7 +164,7 @@ impl Search {
         unsafe {
             let before = self.font.replace(CreateFontIndirectW(&font));
             let _ = DeleteObject(before.into());
-            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(look.text.0 as usize)), Some(LPARAM(1)));
+            SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(look.font().0 as usize)), Some(LPARAM(1)));
         }
     }
 
@@ -1047,11 +1047,11 @@ impl App {
         unsafe {
             write(dc, state, look.small_icons, arrow, theme.muted, DT_CENTER | single);
             write(dc, icon, look.small_icons, picture, colour, DT_CENTER | single);
-            write(dc, &name, look.text, name_area, theme.text, single | DT_END_ELLIPSIS);
+            write(dc, &name, look.font(), name_area, theme.text, single | DT_END_ELLIPSIS);
             if shows_folder {
-                write(dc, &folder, look.text, folder_area, theme.muted, single | DT_PATH_ELLIPSIS);
+                write(dc, &folder, look.font(), folder_area, theme.muted, single | DT_PATH_ELLIPSIS);
             }
-            write(dc, &count, look.text, badge, theme.muted, DT_CENTER | single);
+            write(dc, &count, look.font(), badge, theme.muted, DT_CENTER | single);
         }
     }
 

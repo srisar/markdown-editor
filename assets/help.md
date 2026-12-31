@@ -328,6 +328,9 @@ fonts with the letters of that language. The table shows what you have chosen: c
 × to take it out. English and other text keeps its own font. If two languages share
 letters, such as Chinese and Japanese, the one you chose a font for first gets them.
 
+**Settings > Fonts > Menus and buttons:** the font of everything around the text, such as menus, tabs and the
+explorer. The list only has fonts that fit there. Messages from Windows keep the font of Windows.
+
 ## Menus
 
 Alt+F, Alt+E, Alt+V, Alt+A and Alt+H open the menus. While one is open, the left and right arrow keys go to the others.

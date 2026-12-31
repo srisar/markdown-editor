@@ -91,7 +91,7 @@ pub fn show(owner: HWND, look: Look) -> Result<()> {
     let mut font = LOGFONTW::default();
     let scale = |size| dialog.look.scale(size);
     let about = unsafe {
-        GetObjectW(dialog.look.text.into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()));
+        GetObjectW(dialog.look.font().into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()));
         (font.lfHeight, font.lfWeight) = (font.lfHeight * 9 / 4, FW_SEMIBOLD.0 as i32);
         About {
             icon: icons::program(scale(ICON)).unwrap_or_default(),
@@ -165,7 +165,7 @@ impl Content for About {
     fn draw_item(&self, dialog: &Dialog, item: &DRAWITEMSTRUCT) {
         let theme = dialog.look.theme();
         let Some(logo) = &self.logo else {
-            return dialog.write(item.hDC, "Gravitide", item.rcItem, dialog.look.text, theme.accent, DT_LEFT);
+            return dialog.write(item.hDC, "Gravitide", item.rcItem, dialog.look.font(), theme.accent, DT_LEFT);
         };
         let mut canvas = Canvas::new(item.rcItem.right, item.rcItem.bottom);
         canvas.fill(item.rcItem, &[theme.editor]);

@@ -21,6 +21,7 @@ use crate::default_app;
 use crate::icons;
 use crate::picker::{self, Drawing, List, Picked};
 use crate::theme;
+use crate::ui_font;
 use crate::viewer;
 
 const WIDTH: i32 = 640;
@@ -92,6 +93,7 @@ const SCRIPT_FONT: i32 = 49;
 const IN_MENU: i32 = 83;
 const FILES_IN: i32 = 84;
 const FOLDERS_IN: i32 = 85;
+const UI_FONT: i32 = 89;
 const FOUND: i32 = 86;
 const PANEL_WIDTH: i32 = 87;
 /// Closes the settings, and shows the tour for new users.
@@ -169,7 +171,7 @@ const CHECKS: [(&str, Get<bool>); 26] = [
     ("Show hidden files, .git and node_modules", |settings| &mut settings.explorer_hidden),
     ("Open the last folder", |settings| &mut settings.explorer_reopen),
     ("Scroll past the last line", |settings| &mut settings.scroll_past_end),
-    ("Mark a selected word everywhere", |settings| &mut settings.same_word),
+    ("Mark the same word", |settings| &mut settings.same_word),
     ("Keep text that isn't saved, and don't ask when closing", |settings| &mut settings.keep_unsaved),
     ("Show what changed since the last commit", |settings| &mut settings.git),
     ("Suggest words as I type", |settings| &mut settings.suggest_words),
@@ -347,7 +349,7 @@ pub fn show(
     toolbar.checks(&dialog, TOOLBAR, &mut settings)?;
 
     let mut fonts = Page::new();
-    fonts.section(&dialog, icons::TEXT_TOOLS, "Text", "A font and its size in points for each part.")?;
+    fonts.section(&dialog, icons::TEXT_TOOLS, "Text", "The font for each part, and the size of text in points.")?;
     let mut sizes = [const { Vec::new() }; 3];
     let choices = defaults.map(|default| {
         let with = |first: String| std::iter::once(first).chain(families.iter().cloned()).collect();
@@ -374,6 +376,11 @@ pub fn show(
         fonts.controls.push(dialog.button(id, family, LEFT + NAME, top, size_left - 8 - LEFT - NAME)?);
         fonts.controls.push(dialog.list(id + 1, &points, size, size_left, top, 66)?);
     }
+
+    let usual = format!("Default ({})", ui_font::DEFAULT);
+    let family = if settings.ui_font.is_empty() { &usual } else { &settings.ui_font };
+    let top = fonts.row(&dialog, "Menus and buttons")?;
+    fonts.controls.push(dialog.button(UI_FONT, family, LEFT + NAME, top, INNER - NAME)?);
 
     let first_chosen = || settings.script_fonts.first().and_then(|(key, _)| scripts::find(key));
     let script = script.or_else(first_chosen).unwrap_or(0);
@@ -477,11 +484,11 @@ pub fn show(
     files.section(&dialog, icons::HISTORY, "When Stryk starts", "The tabs you had open when you closed it.")?;
     files.checks(&dialog, REOPEN..REOPEN + 1, &mut settings)?;
     files.checks(&dialog, KEEP..KEEP + 1, &mut settings)?;
-    let help = "With a double click or a right click. An empty window is used before a new one.";
+    let help = "With a double or right click. An empty window is used first.";
     files.section(&dialog, icons::NEW_WINDOW, "When you open something in Windows", help)?;
     files.list(&dialog, FILES_IN, "Show files in", &PLACES, settings.files_in_new_window as usize)?;
     files.list(&dialog, FOLDERS_IN, "Show folders in", &PLACES, settings.folders_in_new_window as usize)?;
-    let help = "Beside the lines, in the explorer and in the status bar, for files in a Git repository.";
+    let help = "Beside the lines, in the explorer and in the status bar.";
     files.section(&dialog, icons::BRANCH, "Git", help)?;
     files.checks(&dialog, GIT..GIT + 1, &mut settings)?;
 
@@ -498,7 +505,7 @@ pub fn show(
     system.section(&dialog, icons::SETTINGS, "Open them with Stryk", help)?;
     system.controls.push(dialog.button(DEFAULT_APP, "Choose in Windows settings", LEFT, system.top, 220)?);
     system.top += ROW;
-    let help = "For files and folders. In Windows 11, use Show more options or Shift + right click.";
+    let help = "For files and folders. In Windows 11, below Show more options.";
     system.section(&dialog, icons::MOUSE, "Right-click menu in Windows", help)?;
     let (name, on) = ("Open with Stryk", default_app::in_menu());
     system.controls.push(dialog.check_box(IN_MENU, name, on, LEFT - 6, system.top, INNER + 6)?);
@@ -641,20 +648,46 @@ impl SettingsWindow<'_> {
     }
 
     fn choose_font(&self, dialog: &Dialog, index: usize) {
-        let field = dialog.control(FONT + 2 * index as i32);
-        let choices = &self.choices[index];
         let name = FONTS[index].1(&mut self.settings.borrow_mut()).name.clone();
-        let chosen = match name.as_str() {
+        if let Some(name) = self.pick_font(dialog, FONT + 2 * index as i32, &self.choices[index], &name) {
+            self.change(|settings| FONTS[index].1(settings).name = name);
+        }
+    }
+
+    fn choose_ui_font(&self, dialog: &Dialog) {
+        // The first one is the default of the editor.
+        let families = ui_font::families(&self.choices[0].names[1..]);
+        let with = |first: String| std::iter::once(first).chain(families.iter().cloned()).collect();
+        let choices = List {
+            title: "fonts".into(),
+            names: with(format!("Default ({})", ui_font::DEFAULT)),
+            fonts: with(ui_font::DEFAULT.to_string()),
+            sample: "",
+            words: Vec::new(),
+            typed: None,
+            can_search: true,
+        };
+        let name = self.settings.borrow().ui_font.clone();
+        if let Some(name) = self.pick_font(dialog, UI_FONT, &choices, &name) {
+            // First here, as the other window lets go of the font that this one still has.
+            dialog.set_font(&name);
+            self.change(|settings| settings.ui_font = name);
+        }
+    }
+
+    /// Lets the user choose one instead of `name`, which is empty for the default.
+    fn pick_font(&self, dialog: &Dialog, id: i32, choices: &List, name: &str) -> Option<String> {
+        let field = dialog.control(id);
+        let chosen = match name {
             "" => Some(0),
             name => choices.names.iter().position(|other| other.eq_ignore_ascii_case(name)),
         };
-        let Some(picked) = pick(dialog, FONT + 2 * index as i32, choices, chosen) else { return };
+        let picked = pick(dialog, id, choices, chosen)?;
         unsafe {
             let _ = SetWindowTextW(field, &HSTRING::from(&choices.names[picked]));
             let _ = InvalidateRect(Some(field), None, false);
         }
-        let name = if picked == 0 { String::new() } else { choices.names[picked].clone() };
-        self.change(|settings| FONTS[index].1(settings).name = name);
+        Some(if picked == 0 { String::new() } else { choices.names[picked].clone() })
     }
 
     fn change(&self, change: impl FnOnce(&mut Settings)) {
@@ -698,7 +731,7 @@ impl SettingsWindow<'_> {
         dialog.fill(dc, RECT { left, top: header.bottom - line, right, ..header }, theme.border);
         for (name, left) in ["Language", "Font", "Sample"].iter().zip(COLUMNS) {
             let area = RECT { left: scale(LEFT + 2 + left), ..header };
-            dialog.write(dc, name, area, dialog.look.text, theme.muted, DT_LEFT);
+            dialog.write(dc, name, area, dialog.look.font(), theme.muted, DT_LEFT);
         }
     }
 }
@@ -757,8 +790,8 @@ impl Content for SettingsWindow<'_> {
         let remove = RECT { left: row.right - scale(REMOVE_WIDTH), ..row };
         let [language, family, sample] = COLUMNS.map(|left| row.left + scale(left));
         let words = |left, right| RECT { left, right: right - scale(8), ..row };
-        dialog.write(dc, script.name, words(language, family), dialog.look.text, theme.text, DT_LEFT);
-        dialog.write(dc, font, words(family, sample), dialog.look.text, theme.text, DT_LEFT);
+        dialog.write(dc, script.name, words(language, family), dialog.look.font(), theme.text, DT_LEFT);
+        dialog.write(dc, font, words(family, sample), dialog.look.font(), theme.text, DT_LEFT);
         let is_hot = dialog.is_removing(item.hwndItem, item.itemID as usize);
         if is_hot {
             let size = scale(REMOVE_TILE);
@@ -789,7 +822,7 @@ impl Content for SettingsWindow<'_> {
                 Role::Sample { accent, name: ACCENTS[index], shown: accent == self.settings.borrow().accent() }
             }
             _ if id == TOUR => Role::Page { shown: false, icon: icons::TIP },
-            _ if id == SCRIPT_FONT => Role::Field,
+            _ if id == SCRIPT_FONT || id == UI_FONT => Role::Field,
             _ if (0..FONTS.len() as i32).any(|index| id == FONT + 2 * index) => Role::Field,
             _ => Role::Normal,
         }
@@ -836,6 +869,8 @@ impl Content for SettingsWindow<'_> {
             }
         } else if id == SCRIPT_FONT {
             self.choose_script_font(dialog);
+        } else if id == UI_FONT {
+            self.choose_ui_font(dialog);
         } else if let (SCRIPT, Some(chosen)) = (id, chosen()) {
             self.script.set(chosen);
             self.show_script(dialog);

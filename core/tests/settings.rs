@@ -17,6 +17,7 @@ fn settings_round_trip() {
         editor_font: Font { name: "Fira Code = é".into(), size: 14 },
         preview_font: Font { name: "Georgia".into(), size: 13 },
         code_font: Font { name: String::new(), size: 9 },
+        ui_font: "Trebuchet MS".into(),
         indent: 2,
         new_eol: Eol::Lf,
         close_brackets: false,

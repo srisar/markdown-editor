@@ -195,7 +195,7 @@ impl App {
             DrawTextW(dc, &mut units, &mut area, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         };
         for (group, (title, rows)) in groups.iter().zip(&layout.groups) {
-            write(group.title, RECT { left: title.left + look.scale(PAD), ..*title }, theme.muted, look.text, DT_LEFT);
+            write(group.title, RECT { left: title.left + look.scale(PAD), ..*title }, theme.muted, look.font(), DT_LEFT);
             for (hint, row) in group.hints.iter().zip(rows) {
                 let (width, height) = (row.right - row.left, row.bottom - row.top);
                 let whole = RECT { left: 0, top: 0, right: width, bottom: height };
@@ -218,14 +218,14 @@ impl App {
                 }
                 canvas.show_at(dc, row.left, row.top);
                 for (key, area) in keys {
-                    write(key, area, theme.muted, look.text, DT_CENTER);
+                    write(key, area, theme.muted, look.font(), DT_CENTER);
                 }
                 let left = row.left + look.scale(PAD);
                 let own = icons::colour(hint.icon, theme.dark).filter(|_| look.coloured.get());
                 let colour = own.unwrap_or(theme.muted);
                 write(hint.icon, RECT { left, right: left + look.scale(20), ..*row }, colour, look.icons, DT_CENTER);
                 let name = RECT { left: left + look.scale(ICON), right: row.left + right - look.scale(4), ..*row };
-                write(hint.name, name, if hint.command == 0 { theme.muted } else { theme.text }, look.text, DT_LEFT);
+                write(hint.name, name, if hint.command == 0 { theme.muted } else { theme.text }, look.font(), DT_LEFT);
             }
         }
         let Some(corner) = layout.corner else { return };
@@ -246,7 +246,7 @@ impl App {
         for (index, (line, colour)) in lines.into_iter().zip([theme.text, theme.muted]).enumerate() {
             let top = corner.top + index as i32 * look.scale(LINE);
             let area = RECT { left, top, right: corner.right, bottom: top + look.scale(LINE) };
-            write(line, area, colour, look.text, DT_LEFT);
+            write(line, area, colour, look.font(), DT_LEFT);
         }
     }
 
