@@ -7,7 +7,7 @@ const DASH: Letters = Letters { dash: true };
 fn at(letters: Letters, text: &str, language: &str) -> Vec<Suggestion> {
     let (before, after) = text.split_once('|').unwrap();
     let typed = letters.typed(before).unwrap();
-    suggest(letters, before, after, typed, language.split(' '), false)
+    suggest(letters, before, after, typed, language.split(' '), false, false)
 }
 
 fn words(found: &[Suggestion]) -> Vec<String> {
@@ -81,7 +81,7 @@ fn numbers_data_and_signs_are_not_suggested() {
 fn capitals_of_a_language_that_does_not_care() {
     let ask = |typed: &str| {
         let words = ["select", "set"].into_iter();
-        let found = suggest(PLAIN, typed, "", typed, words, true);
+        let found = suggest(PLAIN, typed, "", typed, words, true, false);
         found.into_iter().map(|one| one.word).collect::<Vec<_>>()
     };
     assert_eq!(ask("SE"), ["SELECT", "SET"]);
@@ -93,4 +93,19 @@ fn without_a_letter_all_words_are_there() {
     assert_eq!(list("one two |", "if"), ["two", "one", "if!"]);
     let many: String = (0..500).map(|n| format!("word{n} ")).collect();
     assert_eq!(list(&format!("{many}|"), "").len(), 100);
+}
+
+#[test]
+fn common_words_of_the_language_come_first() {
+    assert_eq!(list("di|", "display direction"), ["display!", "direction!"]);
+}
+
+#[test]
+fn words_that_belong_there_come_before_others() {
+    let ask = |is_exact| {
+        let before = "direction: rtl; distance di";
+        words(&suggest(PLAIN, before, "", "di", ["display", "direction"].into_iter(), false, is_exact))
+    };
+    assert_eq!(ask(false), ["distance", "direction!", "display!"]);
+    assert_eq!(ask(true), ["direction!", "display!", "distance"]);
 }

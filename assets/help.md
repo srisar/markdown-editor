@@ -99,6 +99,8 @@ of the language. **Enter** or **Tab** takes the chosen one, the arrows choose an
 word.
 
 - In code, the list comes after two letters, but not in comments and quotes.
+- In CSS, SCSS and Less, it has the properties, and after a colon their values and the names of colours. In HTML, it has
+  the tags after `<`, and their attributes within a tag. Styles and scripts in a page have words of their own.
 - In markdown and plain text, it comes after three letters.
 - **Ctrl+Space** shows the list anywhere, at once.
 

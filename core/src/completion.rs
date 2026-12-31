@@ -65,10 +65,11 @@ fn fit(word: &str, typed: &str) -> Option<bool> {
 
 /// Looks for words that go on from the `typed` one, which `before` ends with. The best ones are first. `before` and
 /// `after` are what is around the caret. `language` are the words of the language, and with `is_loose` it doesn't matter
-/// to it whether they are written in capitals.
+/// to it whether they are written in capitals. The common ones of them are first. With `is_exact`, they are those that
+/// belong right there, and so better than others.
 pub fn suggest<'a>(
     letters: Letters, before: &str, after: &str, typed: &str, language: impl Iterator<Item = &'a str>,
-    is_loose: bool,
+    is_loose: bool, is_exact: bool,
 ) -> Vec<Suggestion> {
     let least = typed.chars().count() + 1;
     // How well each one fits: the letters, and how far it is.
@@ -94,14 +95,16 @@ pub fn suggest<'a>(
         .filter(|word| letters.words(word).next() == Some((0, *word)))
         .map(|word| if is_loud { word.to_uppercase() } else { word.to_string() })
         .collect();
-    let mut is_language = std::collections::HashSet::new();
-    for word in &language {
-        is_language.insert(word.as_str());
+    let mut places = HashMap::new();
+    for (place, word) in language.iter().enumerate() {
+        places.entry(word.as_str()).or_insert(place);
         look_at(word, usize::MAX);
     }
-    let mut found: Vec<_> = best.into_iter().collect();
-    found.sort_unstable_by_key(|(word, fits)| (*fits, *word));
+    let mut found: Vec<_> = best.into_iter().map(|fits| (fits, places.get(fits.0))).collect();
+    found.sort_unstable_by_key(|((word, (is_other, distance)), place)| {
+        (*is_other, is_exact && place.is_none(), *distance, place.copied(), *word)
+    });
     found.truncate(MOST);
     let words = found.into_iter();
-    words.map(|(word, _)| Suggestion { word: word.to_string(), is_language: is_language.contains(word) }).collect()
+    words.map(|((word, _), place)| Suggestion { word: word.to_string(), is_language: place.is_some() }).collect()
 }

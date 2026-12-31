@@ -1,6 +1,7 @@
 //! Suggests words while something is written, see `mdcore::completion`.
 use mdcore::completion::{Letters, suggest};
 use mdcore::languages::Look;
+use mdcore::web::{Words, words_at};
 
 use super::*;
 use crate::suggestions::List;
@@ -72,7 +73,12 @@ impl App {
         let Some(typed) = letters.typed(&before) else { return false };
         let least = LEAST[language.is_none() as usize];
         let (start, count) = (caret - typed.len(), typed.chars().count());
-        if !is_asked && (count < least || self.is_quoted(caret)) {
+        if !is_asked && count < least {
+            return false;
+        }
+        let above = &before[..before.len() - typed.len()];
+        let words = language.map_or_else(Words::default, |language| words_at(language, above));
+        if !is_asked && self.is_quoted(caret, words.is_prose) {
             return false;
         }
         let is_closed = own.closed.get().is_some_and(|(place, letters)| place == start && count > letters);
@@ -84,10 +90,8 @@ impl App {
         if !is_asked && letters.goes_on(&after) {
             return false;
         }
-        let words = language.into_iter().flat_map(|language| language.words);
-        let words = words.flat_map(|(_, words)| words.split_whitespace());
         let is_loose = language.is_some_and(Language::ignores_case);
-        let found = suggest(letters, &before, &after, typed, words, is_loose);
+        let found = suggest(letters, &before, &after, typed, words.iter(), is_loose, words.is_exact);
         if found.is_empty() {
             return false;
         }
@@ -110,15 +114,16 @@ impl App {
         self.sci.text_in(start..end)
     }
 
-    /// Whether the caret is where code has something else: in a comment, in quotes, or in the text of a page.
-    fn is_quoted(&self, caret: usize) -> bool {
+    /// Whether the caret is where code has something else: in a comment, in quotes, or in the text of a page,
+    /// where `is_prose` is what the words around it say.
+    fn is_quoted(&self, caret: usize, is_prose: bool) -> bool {
         let Kind::Code(language) = self.kind() else { return false };
         let coloured = self.sci.send(SCI_GETENDSTYLED, 0, 0) as usize;
         if caret == 0 || caret > coloured + BEHIND {
             return false;
         }
         let look = self.sci.look_at(caret - 1);
-        let is_page = matches!(language.lexer, "hypertext" | "xml");
+        let is_page = is_prose || language.lexer == "xml";
         // All words are in quotes there.
         let is_data = language.lexer == "json";
         look == Look::Comment

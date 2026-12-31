@@ -35,3 +35,4 @@ pub mod text;
 pub mod typing;
 pub mod unsaved;
 pub mod update;
+pub mod web;
