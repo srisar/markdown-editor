@@ -1,7 +1,8 @@
 //! The panel with the files of a folder, beside the text.
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-use mdcore::explorer::{self as tree, Found, Row, Tree};
+use mdcore::explorer::{self as tree, Folded, Found, Row, Tree};
 use mdcore::languages::kind_by_name;
 use mdcore::minimap::Scroll;
 use windows::Win32::UI::Controls::ODS_SELECTED;
@@ -13,6 +14,7 @@ use super::*;
 use crate::canvas::{Canvas, Round, mix};
 use crate::folder::{self, Watch};
 use crate::gloss::{Behind, Button, EDGE, ROUND};
+use crate::motion::{self, Picture, WM_FRAME};
 use crate::picker::name_window;
 use crate::tip::Tip;
 
@@ -40,6 +42,9 @@ const GAP: i32 = 3;
 const MORE: i32 = 24;
 /// Before the name of the folder, and around the text in an empty panel.
 const PAD: i32 = 12;
+
+/// How long the rows of a folder may take to come and still slide in.
+const LATE: Duration = Duration::from_millis(250);
 
 /// What can be clicked besides the rows.
 #[derive(Clone, Copy, PartialEq)]
@@ -91,6 +96,8 @@ pub(super) struct Explorer {
     had_focus: Cell<bool>,
     /// Whether the keyboard goes to the list as soon as it has rows.
     wants_focus: Cell<bool>,
+    /// The folder that somebody opened or closed just now. Its rows slide.
+    folded: RefCell<Option<(PathBuf, Instant)>>,
 }
 
 impl Explorer {
@@ -133,6 +140,7 @@ impl Explorer {
                 grip: Cell::default(),
                 had_focus: Cell::default(),
                 wants_focus: Cell::default(),
+                folded: RefCell::default(),
             })
         }
     }
@@ -594,7 +602,8 @@ impl App {
         // Enter opens the one that fits best.
         let selected = selected.or((panel.finder.has_letters() && !rows.is_empty()).then_some(0));
         let count = rows.len();
-        panel.rows.replace(rows);
+        let before = self.picture_before();
+        let rows_before = panel.rows.replace(rows);
         panel.list.fill(count, selected, first);
         if self.explorer_width() > 0 {
             self.arrange_rows();
@@ -602,11 +611,35 @@ impl App {
         if let Some(row) = selected.filter(|_| chosen.is_some()) {
             panel.list.show(row);
         }
+        if let Some(before) = before {
+            self.slide_rows(before, &rows_before);
+        }
         let is_empty = panel.rows.borrow().is_empty();
         if is_empty && panel.has_focus() && !panel.finder.is_open() {
             self.focus_document();
         } else if !is_empty && self.explorer_width() > 0 && panel.wants_focus.take() {
             panel.focus();
+        }
+    }
+
+    /// How the list looks, if the rows of a folder may slide.
+    fn picture_before(&self) -> Option<(Picture, usize)> {
+        let panel = &self.explorer;
+        // Reading a folder can take a moment. After more than that, nobody expects a movement.
+        let is_new = panel.folded.borrow().as_ref().is_some_and(|(_, when)| when.elapsed() < LATE);
+        let is_plain = !panel.name.is_open() && !panel.finder.is_open() && self.explorer_width() > 0;
+        (is_new && is_plain && motion::is_wanted()).then(|| (Picture::of(panel.list.hwnd), panel.list.scroll().first))
+    }
+
+    fn slide_rows(&self, (before, scrolled): (Picture, usize), rows_before: &[Row]) {
+        let panel = &self.explorer;
+        let rows = panel.rows.borrow();
+        let Some(Folded { first, count, is_open }) = tree::folded(rows_before, &rows) else { return };
+        let folder = panel.folded.take().map(|(folder, _)| folder);
+        let is_its = first > 0 && folder.is_some_and(|folder| rows[first - 1].path == folder);
+        drop(rows);
+        if is_its && panel.list.scroll().first == scrolled {
+            panel.list.slide(before, first, count, is_open);
         }
     }
 
@@ -660,6 +693,7 @@ impl App {
         if let Some(tree) = self.explorer.tree.borrow_mut().as_mut() {
             if is_open { tree.open(folder) } else { tree.close(folder) }
         }
+        self.explorer.folded.replace(Some((folder.to_path_buf(), Instant::now())));
         self.list_rows(Some(folder));
         if is_open {
             // Also if it was read before, as it can be different by now.
@@ -734,11 +768,11 @@ impl App {
                 self.notify("");
                 // Windows would take the last row for a click below it.
                 let Some(row) = self.press_row(x, y) else { return Some(LRESULT(0)) };
-                // With one click, the second one of a double click would undo what the first one did.
+                // Every click counts for a folder. For Windows, each second one of fast clicks is a double click.
                 let is_folder = panel.rows.borrow()[row].is_folder;
-                let needs_one = is_folder || self.settings.borrow().explorer_one_click;
+                let needs_one = self.settings.borrow().explorer_one_click;
                 let click = if needs_one { WM_LBUTTONDOWN } else { WM_LBUTTONDBLCLK };
-                if message == click || self.is_on_arrow(row, x) {
+                if is_folder || message == click {
                     self.use_row(row);
                 }
             }
@@ -798,6 +832,8 @@ impl App {
                 let text = folder.map_or_else(|| spoken(row), |folder| format!("{}, in {folder}", row.name()));
                 return Some(panel.list.give_text(message, wparam, lparam, &text));
             }
+            WM_PAINT if panel.list.paint_sliding() => {}
+            WM_FRAME => panel.list.next_frame(),
             WM_ERASEBKGND => return Some(panel.list.erase(wparam, back(&self.menu_look()))),
             WM_SETFOCUS | WM_KILLFOCUS => {
                 if let Some(row) = panel.list.selected() {
@@ -844,12 +880,6 @@ impl App {
             _ => {}
         }
         true
-    }
-
-    fn is_on_arrow(&self, row: usize, x: i32) -> bool {
-        let rows = self.explorer.rows.borrow();
-        let start = self.scale(EDGE + STEP * rows[row].depth as i32);
-        rows[row].is_folder && (start..start + self.scale(ARROW)).contains(&x)
     }
 
     fn explorer_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {

@@ -934,11 +934,7 @@ impl App {
                     self.switch_tick_of(row);
                     return Some(LRESULT(0));
                 }
-                // The second click would open again what the first one closed.
-                let is_file = matches!(search.results.borrow().rows().get(row), Some(Row::File(_)));
-                if message == WM_LBUTTONDOWN || !is_file {
-                    self.use_result(row);
-                }
+                self.use_result(row);
             }
             // The list would follow the mouse while the button is down.
             WM_LBUTTONUP => {}

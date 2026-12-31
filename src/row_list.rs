@@ -1,5 +1,5 @@
 //! A list whose rows the program draws itself, with a thin scroll bar.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use mdcore::minimap::Scroll;
 use windows::Win32::Foundation::*;
@@ -8,6 +8,7 @@ use windows::Win32::UI::Shell::{SUBCLASSPROC, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
+use crate::motion::{Folding, Picture};
 use crate::scroll_bar::{self, ScrollBar};
 use crate::theme::bgr;
 
@@ -21,6 +22,8 @@ pub struct RowList {
     /// The part of a turn of the wheel that wasn't enough to scroll yet.
     wheel: Cell<i32>,
     told: Told,
+    /// The rows that slide in or out just now.
+    folding: RefCell<Option<Folding>>,
 }
 
 impl RowList {
@@ -45,6 +48,7 @@ impl RowList {
                 hot: Cell::default(),
                 wheel: Cell::default(),
                 told: Told::default(),
+                folding: RefCell::default(),
             })
         }
     }
@@ -64,6 +68,50 @@ impl RowList {
         }
         self.ask(LB_SETTOPINDEX, first, 0);
         self.ask(WM_SETREDRAW, 1, 0);
+    }
+
+    /// Lets rows slide in or out that came or went. `before` is how the list looked with those of then.
+    pub fn slide(&self, before: Picture, first: usize, count: usize, is_open: bool) {
+        let height = self.row_height();
+        let place = |rows: usize| i32::try_from(rows).unwrap_or(i32::MAX).saturating_mul(height);
+        let Some(above) = first.checked_sub(self.scroll().first) else { return self.stop() };
+        let running = self.folding.take();
+        let next = Folding::new(self.hwnd, before, place(above), place(count), is_open, running);
+        self.folding.replace(next);
+        self.redraw();
+    }
+
+    /// Shows the rows where they belong.
+    fn stop(&self) {
+        if self.folding.take().is_some() {
+            self.redraw();
+        }
+    }
+
+    /// Answers `WM_PAINT` while rows are sliding.
+    pub fn paint_sliding(&self) -> bool {
+        // Also if no frame came for a while, as in a window that is minimized.
+        if self.is_done_sliding() {
+            self.stop();
+        }
+        let folding = self.folding.borrow();
+        folding.as_ref().map(|folding| folding.paint(self.hwnd)).is_some()
+    }
+
+    fn is_done_sliding(&self) -> bool {
+        self.folding.borrow().as_ref().is_some_and(|folding| folding.is_over(self.hwnd))
+    }
+
+    /// Answers `WM_FRAME`.
+    pub fn next_frame(&self) {
+        if self.is_done_sliding() {
+            self.stop();
+        } else if self.folding.borrow().is_some() {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+                let _ = UpdateWindow(self.hwnd);
+            }
+        }
     }
 
     pub fn set_row_height(&self, height: i32) {
@@ -130,6 +178,7 @@ impl RowList {
     }
 
     pub fn scroll_to(&self, first: usize) {
+        self.stop();
         self.at_once(|| self.ask(LB_SETTOPINDEX, first, 0));
         self.bar.follow(self.scroll());
     }

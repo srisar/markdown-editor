@@ -32,6 +32,24 @@ impl Row {
     }
 }
 
+/// Rows that came or went in one place, as they do when a folder is opened or closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Folded {
+    pub first: usize,
+    pub count: usize,
+    pub is_open: bool,
+}
+
+pub fn folded(before: &[Row], after: &[Row]) -> Option<Folded> {
+    let is_open = after.len() > before.len();
+    let (short, long) = if is_open { (before, after) } else { (after, before) };
+    let is_same = |(one, other): &(&Row, &Row)| one.path == other.path;
+    let first = short.iter().zip(long).take_while(is_same).count();
+    let rest = short.iter().rev().zip(long.iter().rev()).take_while(is_same).count();
+    let count = long.len() - short.len();
+    (count > 0 && first + rest >= short.len()).then_some(Folded { first, count, is_open })
+}
+
 /// Where a file is in the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
