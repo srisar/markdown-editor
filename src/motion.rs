@@ -34,6 +34,17 @@ pub struct Picture {
 
 impl Picture {
     pub fn of(window: HWND) -> Picture {
+        let picture = Picture::empty(window);
+        let to = Some(WPARAM(picture.dc.0 as usize));
+        unsafe {
+            SendMessageW(window, WM_ERASEBKGND, to, None);
+            SendMessageW(window, WM_PRINTCLIENT, to, Some(LPARAM(PRF_CLIENT as isize)));
+        }
+        picture
+    }
+
+    /// As large as the window.
+    fn empty(window: HWND) -> Picture {
         let size = size_of(window);
         unsafe {
             let screen = GetDC(Some(window));
@@ -41,10 +52,25 @@ impl Picture {
             let bitmap = CreateCompatibleBitmap(screen, size.0.max(1), size.1.max(1));
             ReleaseDC(Some(window), screen);
             let before = SelectObject(dc, bitmap.into());
-            let to = WPARAM(dc.0 as usize);
-            SendMessageW(window, WM_ERASEBKGND, Some(to), None);
-            SendMessageW(window, WM_PRINTCLIENT, Some(to), Some(LPARAM(PRF_CLIENT as isize)));
             Picture { dc, bitmap, before, size }
+        }
+    }
+
+    /// Draws what fits between two heights, from as much further down in the picture.
+    fn show(&self, dc: HDC, width: i32, (top, bottom): (i32, i32), further: i32) {
+        let top = top.max(-further);
+        let height = bottom.min(self.size.1 - further) - top;
+        let own = self.size.0;
+        if height <= 0 || own <= 0 {
+            return;
+        }
+        unsafe {
+            let _ = BitBlt(dc, 0, top, own.min(width), height, Some(self.dc), 0, top + further, SRCCOPY);
+            if own < width {
+                // There was the scroll bar. At its edge, a row has nothing but its background.
+                let from = Some(self.dc);
+                let _ = StretchBlt(dc, own, top, width - own, height, from, own - 1, top + further, 1, height, SRCCOPY);
+            }
         }
     }
 }
@@ -105,58 +131,90 @@ impl Drop for Ticker {
     }
 }
 
+/// The rows that move, in pixels. Tops are those in the whole list, also of what is scrolled out of sight.
+#[derive(Clone, Copy)]
+pub struct Fold {
+    pub top: i32,
+    pub height: i32,
+    pub is_open: bool,
+    /// How far the list was scrolled before, and how far it is now. A list that gets shorter can't stay at its end.
+    pub scrolled: (i32, i32),
+}
+
 /// Rows on their way in or out.
 pub struct Folding {
     closed: Picture,
     open: Picture,
-    is_open: bool,
-    /// Where the rows start, and how much room they take, as far as it can be seen.
-    top: i32,
-    height: i32,
-    /// How much of them was there at the start.
-    from: f64,
+    /// Where each frame is put together, so that nobody sees it half done.
+    frame: Picture,
+    fold: Fold,
+    /// How much room the rows take, as far as it can be seen.
+    room: i32,
+    /// How much of them was there at the start, and how far the list was scrolled.
+    from: (f64, f64),
     start: Instant,
     ticker: Ticker,
 }
 
 impl Folding {
     /// `before` is how the window looked. `running` is the movement that this one interrupts.
-    pub fn new(
-        window: HWND, before: Picture, top: i32, height: i32, is_open: bool, running: Option<Folding>,
-    ) -> Option<Folding> {
+    pub fn new(window: HWND, before: Picture, fold: Fold, running: Option<Folding>) -> Option<Folding> {
         let after = Picture::of(window);
-        let height = height.min(after.size.1 - top);
-        if before.size != after.size || top < 0 || height <= 0 {
+        // It can be narrower or wider, as the scroll bar comes and goes with the rows.
+        let bottom = after.size.1;
+        let is_in_sight = |scrolled: i32| (0..bottom).contains(&(fold.top - scrolled));
+        if before.size.1 != bottom || !is_in_sight(fold.scrolled.0) || !is_in_sight(fold.scrolled.1) {
             return None;
         }
         // Somebody who clicks fast turns it around where it is.
-        let running = running.filter(|running| (running.top, running.height) == (top, height));
-        let from = running.map_or(if is_open { 0.0 } else { 1.0 }, |running| running.part());
-        let (closed, open) = if is_open { (before, after) } else { (after, before) };
-        Some(Folding { closed, open, is_open, top, height, from, start: Instant::now(), ticker: Ticker::new(window) })
+        let is_same = |other: &Fold| (other.top, other.height) == (fold.top, fold.height);
+        let from = match running.filter(|running| is_same(&running.fold)) {
+            Some(running) => running.now(),
+            None => (if fold.is_open { 0.0 } else { 1.0 }, fold.scrolled.0 as f64),
+        };
+        let scrolled = if fold.is_open { fold.scrolled.1 } else { fold.scrolled.0 };
+        let room = fold.height.min(bottom - (fold.top - scrolled));
+        let (closed, open) = if fold.is_open { (before, after) } else { (after, before) };
+        let (frame, ticker) = (Picture::empty(window), Ticker::new(window));
+        Some(Folding { closed, open, frame, fold, room, from, start: Instant::now(), ticker })
     }
 
-    /// How much of the rows is there now.
-    fn part(&self) -> f64 {
-        let to = if self.is_open { 1.0 } else { 0.0 };
-        self.from + (to - self.from) * eased(self.start.elapsed().as_secs_f64() / TIME.as_secs_f64())
+    /// How much of the rows is there now, and how far the list is scrolled.
+    fn now(&self) -> (f64, f64) {
+        let done = eased(self.start.elapsed().as_secs_f64() / TIME.as_secs_f64());
+        let between = |from: f64, to: f64| from + (to - from) * done;
+        let part = if self.fold.is_open { 1.0 } else { 0.0 };
+        (between(self.from.0, part), between(self.from.1, self.fold.scrolled.1 as f64))
     }
 
     pub fn is_over(&self, window: HWND) -> bool {
-        self.start.elapsed() >= TIME || size_of(window) != self.open.size
+        let after = if self.fold.is_open { &self.open } else { &self.closed };
+        self.start.elapsed() >= TIME || size_of(window) != after.size
     }
 
     pub fn paint(&self, window: HWND) {
         self.ticker.is_asked.store(false, Ordering::Relaxed);
-        let (width, bottom) = self.open.size;
-        let edge = self.top + (self.part() * self.height as f64).round() as i32;
-        let above = if self.is_open { &self.open } else { &self.closed };
+        let (part, scrolled) = self.now();
+        let scrolled = scrolled.round() as i32;
+        let (dc, (width, bottom)) = (self.frame.dc, self.frame.size);
+        let (before, after) = self.fold.scrolled;
+        let (first, second, when_open, when_closed) = if self.fold.is_open {
+            (&self.closed, &self.open, after, before)
+        } else {
+            (&self.open, &self.closed, before, after)
+        };
+        let top = self.fold.top - scrolled;
+        let edge = top + (part * self.room as f64).round() as i32;
+        // What is above the rows. Each of the two pictures can have some of it that isn't in the other.
+        first.show(dc, width, (0, top), scrolled - before);
+        second.show(dc, width, (0, top), scrolled - after);
+        self.open.show(dc, width, (top, edge), scrolled - when_open);
+        // The rows below them were right at their top.
+        self.closed.show(dc, width, (edge, bottom), self.fold.top - when_closed - edge);
         unsafe {
             let mut paint = PAINTSTRUCT::default();
-            let dc = BeginPaint(window, &mut paint);
-            let _ = BitBlt(dc, 0, 0, width, self.top, Some(above.dc), 0, 0, SRCCOPY);
-            let _ = BitBlt(dc, 0, self.top, width, edge - self.top, Some(self.open.dc), 0, self.top, SRCCOPY);
-            let _ = BitBlt(dc, 0, edge, width, bottom - edge, Some(self.closed.dc), 0, self.top, SRCCOPY);
+            let screen = BeginPaint(window, &mut paint);
+            let _ = BitBlt(screen, 0, 0, width, bottom, Some(dc), 0, 0, SRCCOPY);
             let _ = EndPaint(window, &paint);
         }
     }
