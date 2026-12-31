@@ -449,13 +449,7 @@ pub unsafe fn measure(request: &mut MEASUREITEMSTRUCT, look: &Look) {
     let item = unsafe { &*(request.itemData as *const Item) };
     let edges = item.edges(look).iter().sum::<i32>();
     if item.is_note {
-        let width = look.with_detail_font(|font| unsafe {
-            let dc = CreateCompatibleDC(None);
-            let width = text_size(dc, font, &item.label).cx;
-            let _ = DeleteDC(dc);
-            width
-        });
-        request.itemWidth = (width + look.scale(SIDE)) as u32;
+        request.itemWidth = (look.text_width(&item.label) + look.scale(SIDE)) as u32;
         request.itemHeight = (look.scale(ITEM_HEIGHT) + edges) as u32;
         return;
     }
@@ -522,7 +516,7 @@ pub unsafe fn draw(request: &DRAWITEMSTRUCT, look: &Look) {
     if item.is_note {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let place = RECT { left: area.left + look.scale(NOTE_SIDE), ..area };
-        look.with_detail_font(|font| write(&item.label, font, gloss.muted, place, DT_LEFT));
+        write(&item.label, look.text, gloss.muted, place, DT_LEFT);
     } else if !item.separator {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let side = look.scale(SIDE);
