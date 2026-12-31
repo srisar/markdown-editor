@@ -2436,6 +2436,34 @@ impl App {
         }
     }
 
+    fn add_toolbar_looks(&self, menu: &mut Menu) {
+        let settings = self.settings.borrow();
+        let style = settings.toolbar_style;
+        menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
+        menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
+        menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
+    }
+
+    /// Shows what the toolbar can have, after a right click on it. Returns false if that was somewhere else.
+    fn show_toolbar_menu(&self, lparam: LPARAM) -> Result<bool> {
+        let Some(at) = menu::clicked(lparam) else { return Ok(false) };
+        let mut inside = at;
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut inside) };
+        let look = self.menu_look();
+        if !(0..self.client().right).contains(&inside.x) || !(0..self.toolbar.rows_height(&look)).contains(&inside.y) {
+            return Ok(false);
+        }
+        self.set_hot(None);
+        let mut menu = Menu::new()?;
+        menu.item(cmd::TOOLBAR, "Row with tools", true, self.settings.borrow().toolbar);
+        menu.separator();
+        self.add_toolbar_looks(&mut menu);
+        if let Some(command) = menu.show(self.hwnd, at.x, at.y, &look) {
+            self.command(command);
+        }
+        Ok(true)
+    }
+
     fn menu_of(&self, which: u16) -> Result<Menu> {
         let mut menu = Menu::new()?;
         menu.is_textless = self.is_blank();
@@ -2554,10 +2582,7 @@ impl App {
                 menu.item(cmd::THEME_LIGHT, "Light", true, theme == ThemeChoice::Light);
                 menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
                 menu.separator();
-                let style = settings.toolbar_style;
-                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
-                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
-                menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
+                self.add_toolbar_looks(&mut menu);
             }
             cmd::HELP_MENU => {
                 menu.item(cmd::HELP, "Help\tF1", true, false);
@@ -3019,6 +3044,11 @@ impl App {
             }
             WM_CONTEXTMENU if self.find.is_field(HWND(wparam.0 as _)) => {
                 let _ = menu::show_for_text_box(HWND(wparam.0 as _), self.hwnd, &self.menu_look(), lparam);
+            }
+            WM_CONTEXTMENU if wparam.0 == self.hwnd.0 as usize => {
+                if !self.show_toolbar_menu(lparam).unwrap_or(false) {
+                    return None;
+                }
             }
             WM_CONTEXTMENU => {
                 if !self.show_context_menu(HWND(wparam.0 as _), lparam).unwrap_or(false) {

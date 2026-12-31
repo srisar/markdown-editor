@@ -278,8 +278,6 @@ fn right_buttons(state: &State) -> Vec<Button> {
             view(cmd::VIEW_PREVIEW, icons::PREVIEW, "Preview only", "Ctrl+Shift+3", View::Preview),
         ]));
     }
-    let (icon, name) =
-        if state.second { (icons::UP, "Hide the row with tools") } else { (icons::DOWN, "Show the row with tools") };
     let files = Button {
         active: state.explorer == Some(true),
         ..button(cmd::EXPLORER, Face::Icon(icons::EXPLORER), "Explorer", "Ctrl+Shift+B", state.explorer.is_some())
@@ -288,7 +286,7 @@ fn right_buttons(state: &State) -> Vec<Button> {
         active: state.on_top,
         ..button(cmd::ON_TOP, Face::Icon(icons::PIN), "Always on top", "", true)
     };
-    groups.push(("Tools", vec![files, on_top, button(cmd::TOOLBAR, Face::Icon(icon), name, "", true)]));
+    groups.push(("Tools", vec![files, on_top]));
     join(groups)
 }
 
@@ -528,7 +526,7 @@ impl Toolbar {
     }
 
     /// The height of the rows with menus and buttons.
-    fn rows_height(&self, look: &Look) -> i32 {
+    pub fn rows_height(&self, look: &Look) -> i32 {
         let rows = self.sizes().rows;
         look.scale(rows[0]) + if self.state.get().second { look.scale(rows[1]) } else { 0 }
     }
@@ -1057,20 +1055,20 @@ mod tests {
         for state in [state(), code("Rust"), plain()] {
             for on_top in [false, true] {
                 let row = right_buttons(&State { on_top, ..state });
-                let last: Vec<u16> = row.iter().rev().take(3).map(|button| button.command).collect();
-                assert_eq!(last, [cmd::TOOLBAR, cmd::ON_TOP, cmd::EXPLORER]);
-                assert_eq!(row[row.len() - 2].active, on_top);
+                let last: Vec<u16> = row.iter().rev().take(2).map(|button| button.command).collect();
+                assert_eq!(last, [cmd::ON_TOP, cmd::EXPLORER]);
+                assert_eq!(row[row.len() - 1].active, on_top);
             }
         }
     }
 
     #[test]
-    fn the_arrow_stays_at_the_right_end() {
+    fn the_pin_stays_at_the_right_end() {
         let look = look(&crate::theme::DARK);
         let place = |state: State, width| {
             let toolbar = Toolbar::new(HWND::default(), state);
             toolbar.arrange(width, &look);
-            toolbar.place_of(cmd::TOOLBAR).unwrap()
+            toolbar.place_of(cmd::ON_TOP).unwrap()
         };
         for width in [1200, 500] {
             let area = place(state(), width);

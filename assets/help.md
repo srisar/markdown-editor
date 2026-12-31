@@ -283,10 +283,11 @@ for plain text, and comments and collapsing blocks for code.
 
 The first row has the buttons to cut, copy and paste. In a narrow window, they are behind the three dots.
 
-The arrow at the right end of the first row hides or shows the second one. **View > Row with tools** does the same.
+**Right-click the toolbar** to hide or show the second row, and to change how the toolbar looks.
+**View > Row with tools** does the first of these too.
 
-The pin beside the arrow keeps the window in front of those of other programs, until you click it again or close the
-window. **View > Always on top** does the same.
+The pin at the right end of the first row keeps the window in front of those of other programs, until you click it again
+or close the window. **View > Always on top** does the same.
 
 ## In the editor
 

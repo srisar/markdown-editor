@@ -33,7 +33,7 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 - **Everything has a button:** headings, lists, tables, links, pictures, notes and tips, code blocks and footnotes. And a shortcut, if you prefer the keyboard.
 - **Go to a heading or a function** by typing a few letters of its name, in markdown and in code.
 - **What changed since the last commit:** marks beside the lines, in the explorer and in the minimap. One click shows the old lines and brings them back. A page lists all changed files with the old and the new text side by side, to commit them or go to another branch. It uses the Git on your computer.
-- **Tools that fit the file:** the toolbar has formatting for markdown, sorting and tidying lines for plain text, and comments and folding for code. One click hides that row.
+- **Tools that fit the file:** the toolbar has formatting for markdown, sorting and tidying lines for plain text, and comments and folding for code. A right click on the toolbar can hide that row.
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked in the text, the minimap and the scroll bar.
