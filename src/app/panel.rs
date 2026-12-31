@@ -1,5 +1,5 @@
 //! The panel below the text. It has two pages, the search in all files and the files that changed since the last commit.
-//! Their names are in the row at the top.
+//! Each has a button in the status bar, as they have nothing to do with each other.
 use mdcore::settings::CHANGES_WIDTH;
 
 use super::explorer::{hover, track_leaving, write};
@@ -36,18 +36,18 @@ const TOLD: i32 = 32;
 const BUTTON_PAD: i32 = 14;
 /// A narrower panel doesn't have the name of the page.
 const WIDE: i32 = 460;
-/// Of the button in the status bar that opens the panel: before the icon, for the icon, and after the name.
+/// Of the buttons in the status bar that open the panel: before the icon, for the icon, and after the name.
 const OPENER_PAD: i32 = 10;
 const OPENER_ICON: i32 = 24;
-/// In a narrower window, that button has no name.
+/// In a narrower window, they have no names.
 const WIDE_WINDOW: i32 = 560;
-/// The line at the top of that button while the panel is open.
-pub(super) const OPEN_LINE: i32 = 2;
+/// The line at the top of a button while its page is open.
+const OPEN_LINE: i32 = 2;
 
 const NAME: &str = "Search";
 const CHANGES: &str = "Changes";
-/// Around the name of a page, if there are two.
-const TAB_PAD: i32 = 9;
+/// Around what a button in the row at the top says.
+const WORD_PAD: i32 = 9;
 const OPEN_FILE: &str = "Open file";
 const REPLACE: &str = "Replace";
 const UNDO: &str = "Undo";
@@ -62,7 +62,6 @@ pub(super) enum Page {
 /// What can be clicked in the row at the top.
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
-    Page(Page),
     Previous,
     Next,
     Open,
@@ -198,10 +197,18 @@ impl Panel {
     }
 }
 
+/// The command that opens a page.
+fn opener_of(page: Page) -> u16 {
+    match page {
+        Page::Search => cmd::SEARCH_FILES,
+        Page::Changes => cmd::SHOW_CHANGES,
+    }
+}
+
 /// Where everything in the row at the top goes.
 #[derive(Debug, PartialEq)]
 struct Places {
-    /// For the names of the pages.
+    /// For the name of the page.
     name: Option<RECT>,
     arrow: RECT,
     field: RECT,
@@ -283,23 +290,27 @@ fn told_places((width, height): (i32, i32), told: i32, undo: Option<i32>, scale:
     ToldPlaces { row, text: RECT { left, right, ..row }, undo: button(right + gap, wide), close }
 }
 
-/// The same for the page with the files that changed. `open` is the width of the button that opens one.
+/// The same for the page with the files that changed. `name` is the width of its name, and `open` that of the button
+/// that opens a file.
 struct ReviewPlaces {
+    /// The name of the page, for which there is always room.
+    name: RECT,
     file: RECT,
     previous: RECT,
     next: RECT,
     open: RECT,
 }
 
-fn review_places(places: &Places, start: i32, open: i32, scale: impl Fn(i32) -> i32) -> ReviewPlaces {
+fn review_places(places: &Places, name: i32, open: i32, scale: impl Fn(i32) -> i32) -> ReviewPlaces {
     let beside = |right: i32, width: i32| RECT { left: right - width, right, ..places.close };
-    let open = beside(places.more.left - scale(EDGE), open + 2 * scale(TAB_PAD));
+    let open = beside(places.more.left - scale(EDGE), open + 2 * scale(WORD_PAD));
     let next = beside(open.left - scale(EDGE), scale(BUTTON));
     let previous = beside(next.left, scale(BUTTON));
-    let left = start + scale(GAP);
     let RECT { top, bottom, .. } = places.count;
+    let name = RECT { left: scale(PAD), top, right: scale(PAD) + name, bottom };
+    let left = name.right + scale(GAP);
     let file = RECT { left, top, right: (previous.left - scale(GAP)).max(left), bottom };
-    ReviewPlaces { file, previous, next, open }
+    ReviewPlaces { name, file, previous, next, open }
 }
 
 extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -389,40 +400,71 @@ impl App {
         }
     }
 
-    // ---- The button in the status bar
+    // ---- The buttons in the status bar
 
-    /// Where the button is that opens the panel and closes it, at the left of the status bar.
-    pub(super) fn opener(&self) -> Option<RECT> {
+    /// The buttons that open a page and close it, at the left of the status bar: what each says, and where it is.
+    fn openers(&self) -> Vec<(Page, String, RECT)> {
         if !self.has_folder() || self.shows_guide() {
-            return None;
+            return Vec::new();
         }
         let (client, look) = (self.client(), self.menu_look());
-        let has_name = client.right >= look.scale(WIDE_WINDOW);
-        let name = if has_name { look.text_width(NAME) + look.scale(OPENER_PAD) } else { look.scale(EDGE) };
-        let right = look.scale(OPENER_PAD) + look.scale(OPENER_ICON) + name;
+        let has_names = client.right >= look.scale(WIDE_WINDOW);
         let top = client.bottom - look.scale(STATUS) + look.scale(1).max(1);
-        Some(RECT { left: 0, top, right, bottom: client.bottom })
+        let pages = [Page::Search].into_iter().chain(self.knows_changes().then_some(Page::Changes));
+        let mut left = 0;
+        let place = |page| {
+            // The number stays, as that is different each time.
+            let text = match (page, self.panel.review.count()) {
+                _ if has_names => self.title_of(page),
+                (Page::Changes, count) if count > 0 => count.to_string(),
+                _ => String::new(),
+            };
+            let wide = if text.is_empty() { look.scale(EDGE) } else { look.text_width(&text) + look.scale(OPENER_PAD) };
+            let right = left + look.scale(OPENER_PAD) + look.scale(OPENER_ICON) + wide;
+            let area = RECT { left, top, right, bottom: client.bottom };
+            left = right;
+            (page, text, area)
+        };
+        pages.map(place).collect()
     }
 
-    pub(super) fn use_opener(&self) {
-        if self.panel_height() > 0 && self.panel.page.get() == Page::Search {
-            self.hide_panel()
-        } else {
-            self.search_files()
+    /// Where the rest of the status bar begins.
+    pub(super) fn end_of_openers(&self) -> i32 {
+        self.openers().last().map_or(0, |(_, _, area)| area.right)
+    }
+
+    /// The command of the button at a place in the status bar.
+    pub(super) fn opener_at(&self, x: i32) -> Option<u16> {
+        let openers = self.openers();
+        let (page, ..) = openers.iter().find(|(_, _, area)| (area.left..area.right).contains(&x))?;
+        Some(opener_of(*page))
+    }
+
+    /// A click on a button for a page. That closes the page if it is open.
+    pub(super) fn use_opener(&self, page: Page) {
+        match page {
+            _ if self.panel_height() > 0 && self.is_page_shown(page) => self.hide_panel(),
+            Page::Search => self.search_files(),
+            Page::Changes => self.show_changes(),
         }
     }
 
-    /// Shows or hides what the button is for.
-    pub(super) fn set_opener_hot(&self, is_hot: bool) {
-        match self.opener().filter(|_| is_hot) {
-            Some(area) => self.panel.opener_tip.show(0, area, "Search in all files (Ctrl+Shift+F)"),
-            None => self.panel.opener_tip.hide(),
-        }
+    /// Shows what the button of this command is for, or hides that.
+    pub(super) fn set_opener_hot(&self, command: Option<u16>) {
+        let Some((page, _, area)) = self.openers().into_iter().find(|(page, ..)| command == Some(opener_of(*page)))
+        else {
+            return self.panel.opener_tip.hide();
+        };
+        let what = match (page, self.panel.review.count()) {
+            (Page::Search, _) => "Search in all files (Ctrl+Shift+F)".to_string(),
+            (Page::Changes, 0) => "Nothing changed since the last commit (Ctrl+Shift+G)".to_string(),
+            (Page::Changes, 1) => "1 file changed since the last commit (Ctrl+Shift+G)".to_string(),
+            (Page::Changes, count) => format!("{count} files changed since the last commit (Ctrl+Shift+G)"),
+        };
+        self.panel.opener_tip.show(page as usize, area, &what);
     }
 
-    pub(super) fn draw_opener(&self, dc: HDC, is_hot: bool) {
-        let Some(area) = self.opener() else { return };
-        let is_open = self.panel_height() > 0 && self.panel.page.get() == Page::Search;
+    pub(super) fn draw_openers(&self, dc: HDC, hot: Option<u16>) {
         let look = self.menu_look();
         let theme = look.theme();
         let fill = |area: RECT, colour: u32| unsafe {
@@ -430,21 +472,24 @@ impl App {
             FillRect(dc, &area, brush);
             let _ = DeleteObject(brush.into());
         };
-        if is_hot || is_open {
-            fill(area, theme.hover);
-        }
-        if is_open {
-            fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
-        }
-        let colour = if is_hot || is_open { theme.text } else { theme.muted };
-        let own = icons::colour(icons::SEARCH_FILES, theme.dark).filter(|_| look.coloured.get());
-        let left = look.scale(OPENER_PAD);
-        let icon = RECT { left, right: left + look.scale(OPENER_ICON), ..area };
-        let line = DT_SINGLELINE | DT_VCENTER;
-        unsafe {
-            write(dc, icons::SEARCH_FILES, look.small_icons, icon, own.unwrap_or(colour), line);
-            if area.right > icon.right + look.scale(EDGE) {
-                write(dc, NAME, look.font(), RECT { left: icon.right, ..area }, colour, line);
+        for (page, text, area) in self.openers() {
+            let is_open = self.panel_height() > 0 && self.is_page_shown(page);
+            let is_lit = is_open || hot == Some(opener_of(page));
+            if is_lit {
+                fill(area, theme.hover);
+            }
+            if is_open {
+                fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
+            }
+            let colour = if is_lit { theme.text } else { theme.muted };
+            let sign = if page == Page::Search { icons::SEARCH_FILES } else { icons::CHANGES };
+            let own = icons::colour(sign, theme.dark).filter(|_| look.coloured.get());
+            let left = area.left + look.scale(OPENER_PAD);
+            let icon = RECT { left, right: left + look.scale(OPENER_ICON), ..area };
+            let line = DT_SINGLELINE | DT_VCENTER;
+            unsafe {
+                write(dc, sign, look.small_icons, icon, own.unwrap_or(colour), line);
+                write(dc, &text, look.font(), RECT { left: icon.right, ..area }, colour, line);
             }
         }
     }
@@ -540,48 +585,26 @@ impl App {
 
     fn panel_places(&self) -> Places {
         let (look, room, line) = (self.menu_look(), self.tab_room(), self.scale(1).max(1));
-        let tabs = self.page_tabs(&look);
-        let name = match tabs.last() {
-            Some((_, _, right)) => right - look.scale(PAD),
-            None => look.text_width(NAME) + look.scale(2),
-        };
+        let name = look.text_width(&self.page_title()) + look.scale(2);
         places(self.panel.size().0, name, room.start + line..room.end + line, |size| self.scale(size))
     }
 
-    /// The names of the pages, and where they are. If there is only the search, it has no tab.
-    fn page_tabs(&self, look: &menu::Look) -> Vec<(Page, String, i32)> {
-        if !self.has_repository() && self.panel.page.get() == Page::Search {
-            return Vec::new();
-        }
-        let count = self.panel.review.count();
-        let changes = if count > 0 { format!("{CHANGES}  {count}") } else { CHANGES.to_string() };
-        let mut right = look.scale(EDGE);
-        let mut place = |page, name: String| {
-            right += look.text_width(&name) + 2 * look.scale(TAB_PAD);
-            (page, name, right)
-        };
-        vec![place(Page::Search, NAME.into()), place(Page::Changes, changes)]
+    fn page_title(&self) -> String {
+        self.title_of(self.panel.page.get())
     }
 
-    /// Where the tab of each page is. A narrow panel only has them on the page that has no other parts there.
-    fn tab_places(&self) -> Vec<(Page, String, RECT)> {
-        let (look, places) = (self.menu_look(), self.panel_places());
-        if places.name.is_none() && self.panel.page.get() == Page::Search {
-            return Vec::new();
+    fn title_of(&self, page: Page) -> String {
+        match (page, self.panel.review.count()) {
+            (Page::Search, _) => NAME.into(),
+            (Page::Changes, 0) => CHANGES.into(),
+            (Page::Changes, count) => format!("{CHANGES}  {count}"),
         }
-        let mut left = look.scale(EDGE);
-        let place = |(page, name, right): (Page, String, i32)| {
-            let area = RECT { left, right, ..places.count };
-            left = right;
-            (page, name, area)
-        };
-        self.page_tabs(&look).into_iter().map(place).collect()
     }
 
     fn review_places(&self) -> ReviewPlaces {
         let look = self.menu_look();
-        let start = self.page_tabs(&look).last().map_or(0, |(_, _, right)| *right);
-        review_places(&self.panel_places(), start, look.text_width(OPEN_FILE), |size| look.scale(size))
+        let name = look.text_width(&self.page_title()) + look.scale(2);
+        review_places(&self.panel_places(), name, look.text_width(OPEN_FILE), |size| look.scale(size))
     }
 
     fn panel_part_at(&self, x: i32, y: i32) -> Option<Part> {
@@ -590,9 +613,6 @@ impl App {
         }
         let is_in = |area: RECT| (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
         let places = self.panel_places();
-        if let Some((page, ..)) = self.tab_places().into_iter().find(|(_, _, area)| is_in(*area)) {
-            return Some(Part::Page(page));
-        }
         let mut parts = vec![(Part::More, places.more), (Part::Close, places.close)];
         match self.panel.page.get() {
             Page::Search => {
@@ -805,8 +825,6 @@ impl App {
                     Some(Part::Case) => self.switch_search_option(true),
                     Some(Part::Word) => self.switch_search_option(false),
                     Some(Part::Close) => self.hide_panel(),
-                    Some(Part::Page(Page::Search)) => self.search_files(),
-                    Some(Part::Page(Page::Changes)) => self.show_changes(),
                     Some(Part::Previous) => self.step_in_review(false),
                     Some(Part::Next) => self.step_in_review(true),
                     Some(Part::Open) => self.open_reviewed(),
@@ -861,7 +879,7 @@ impl App {
         let (case, word) = panel.search.options();
         let round = Round::all(look.scale(ROUND));
         let is_search = panel.page.get() == Page::Search;
-        let (tabs, own) = (self.tab_places(), self.review_places());
+        let own = self.review_places();
         let has_files = !is_search && panel.review.count() > 0;
         let mut parts = vec![(Part::More, places.more, false), (Part::Close, places.close, false)];
         if is_search {
@@ -870,15 +888,6 @@ impl App {
         } else if has_files {
             parts.extend([(Part::Previous, own.previous, false), (Part::Next, own.next, false)]);
             parts.push((Part::Open, own.open, false));
-        }
-        for (page, _, area) in &tabs {
-            if *page == panel.page.get() {
-                // As the button of the status bar that opens it.
-                canvas.fill(RECT { top: area.bottom - look.scale(OPEN_LINE), ..*area }, &[look.accent()]);
-            } else if panel.hot.get() == Some(Part::Page(*page)) {
-                let inner = RECT { left: area.left + pixel, right: area.right - pixel, ..places.close };
-                canvas.shape(inner, round, &[skin.hover.0], skin.hover.1);
-            }
         }
         for (part, area, is_on) in parts {
             if is_on {
@@ -932,12 +941,8 @@ impl App {
             let before = SelectObject(dc, bitmap.into());
             canvas.show(dc);
             let line = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-            if tabs.is_empty() && let Some(name) = places.name {
-                write(dc, NAME, look.font(), name, theme.text, line);
-            }
-            for (page, name, area) in &tabs {
-                let is_on = *page == panel.page.get() || panel.hot.get() == Some(Part::Page(*page));
-                write(dc, name, look.font(), *area, colour(is_on), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            if let Some(name) = if is_search { places.name } else { Some(own.name) } {
+                write(dc, &self.page_title(), look.font(), name, theme.text, line);
             }
             write(dc, icons::MORE, look.icons, places.more, theme.muted, DT_CENTER | line);
             write(dc, icons::CLOSE, look.small_icons, places.close, theme.muted, DT_CENTER | line);

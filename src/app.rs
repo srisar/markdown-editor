@@ -1242,11 +1242,10 @@ impl App {
                 DrawTextW(dc, &mut units, &mut area, format | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             };
             let pad = self.scale(12);
-            self.draw_opener(dc, self.status_hot.get() == Some(cmd::SEARCH_FILES));
+            self.draw_openers(dc, self.status_hot.get());
             self.draw_branch(dc);
             let parts = self.branch_parts();
-            let beside = parts.last().map(|(_, _, area)| *area).or(self.opener());
-            let start = beside.map_or(0, |area| area.right) + pad;
+            let start = parts.last().map_or(self.end_of_openers(), |(_, _, area)| area.right) + pad;
             let end = self.status_places().last().map_or(client.right - pad, |(_, part)| part.left);
             let line = area(start, status + pixel, end.max(start), client.bottom);
             self.draw_status(dc, |text, area, colour, align| write(text, area, colour, fonts_text, align));
@@ -3129,8 +3128,8 @@ impl App {
                     self.command(if closes { cmd::FIND_CLOSE } else { command });
                 } else if let Some(command) = self.status_at(x, y) {
                     match command {
-                        cmd::SEARCH_FILES => self.use_opener(),
-                        cmd::SHOW_CHANGES if self.is_page_shown(panel::Page::Changes) => self.hide_panel(),
+                        cmd::SEARCH_FILES => self.use_opener(panel::Page::Search),
+                        cmd::SHOW_CHANGES => self.use_opener(panel::Page::Changes),
                         _ => self.command(command),
                     }
                 } else if let Some(command) = self.start_hint_at(x, y) {

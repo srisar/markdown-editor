@@ -524,7 +524,7 @@ impl App {
         let (client, look, parts) = (self.client(), self.menu_look(), self.status.borrow());
         let widths: Vec<i32> =
             parts.iter().map(|part| look.text_width(&part.text) + 2 * look.scale(PART_PAD)).collect();
-        let room = client.right - 2 * look.scale(4) - self.opener().map_or(0, |opener| opener.right);
+        let room = client.right - 2 * look.scale(4) - self.end_of_openers();
         let mut shown: Vec<usize> = (0..parts.len()).collect();
         while shown.iter().map(|index| widths[*index]).sum::<i32>() > room
             && let Some(extra) = shown.iter().position(|index| parts[*index].is_extra)
@@ -548,8 +548,8 @@ impl App {
             return None;
         }
         let is_here = |area: &RECT| (area.left..area.right).contains(&x) && y >= area.top;
-        if self.opener().is_some_and(|opener| is_here(&opener)) {
-            return Some(cmd::SEARCH_FILES);
+        if let Some(command) = self.opener_at(x) {
+            return Some(command);
         }
         if let Some((_, command, _)) = self.branch_parts().into_iter().find(|(_, _, area)| is_here(area)) {
             return Some(command);
@@ -580,7 +580,7 @@ impl App {
 
     pub(super) fn set_status_hot(&self, command: Option<u16>) {
         if self.status_hot.replace(command) != command {
-            self.set_opener_hot(command == Some(cmd::SEARCH_FILES));
+            self.set_opener_hot(command);
             self.redraw_status();
         }
     }

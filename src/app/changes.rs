@@ -7,7 +7,7 @@ use mdcore::changes::{Change, changes, lines};
 use mdcore::git::State;
 
 use super::explorer::write;
-use super::panel::{OPEN_LINE, Page};
+use super::panel::Page;
 use super::*;
 use crate::change_view::{self, Answer};
 use crate::code_colours::CHANGES;
@@ -462,7 +462,12 @@ impl App {
 
     /// Whether there is a repository, also one that nobody said yes to yet.
     pub(super) fn has_repository(&self) -> bool {
-        !self.changes.repositories.borrow().is_empty() || self.may_trust_git()
+        self.knows_changes() || self.may_trust_git()
+    }
+
+    /// Whether what changed in the folder can be listed.
+    pub(super) fn knows_changes(&self) -> bool {
+        !self.changes.repositories.borrow().is_empty()
     }
 
     /// Whether the status bar offers to use Git in this folder.
@@ -474,7 +479,7 @@ impl App {
     /// as much as there is room for.
     pub(super) fn branch_parts(&self) -> Vec<(String, u16, RECT)> {
         let look = self.menu_look();
-        let start = self.opener().map_or(0, |opener| opener.right);
+        let start = self.end_of_openers();
         let end = self.status_places().last().map_or(self.client().right, |(_, part)| part.left);
         let texts = if self.may_trust_git() {
             vec![("Show Git changes…".to_string(), cmd::TRUST_GIT)]
@@ -487,17 +492,14 @@ impl App {
                 Some((end, _)) => format!("{}…", &repository.branch[..end]),
                 None => repository.branch.clone(),
             };
-            let count = repository.listed.len();
-            let plural = if count == 1 { "" } else { "s" };
-            let files = (count > 0).then(|| (format!("{count} file{plural} changed"), cmd::SHOW_CHANGES));
-            [(name, cmd::BRANCHES)].into_iter().chain(files).collect()
+            vec![(name, cmd::BRANCHES)]
         };
         let bottom = self.client().bottom;
         let top = bottom - look.scale(STATUS) + look.scale(1).max(1);
         let mut left = start;
         let place = |(text, command): (String, u16)| {
-            let icon = if command == cmd::SHOW_CHANGES { 0 } else { look.scale(BRANCH_ICON) };
-            let width = look.text_width(&text).min(look.scale(BRANCH_MOST)) + 2 * look.scale(BRANCH_PAD) + icon;
+            let around = 2 * look.scale(BRANCH_PAD) + look.scale(BRANCH_ICON);
+            let width = look.text_width(&text).min(look.scale(BRANCH_MOST)) + around;
             let area = RECT { left, top, right: left + width, bottom };
             left = area.right;
             (text, command, area)
@@ -509,29 +511,18 @@ impl App {
         let (look, theme) = (self.menu_look(), self.theme.get());
         let line = DT_SINGLELINE | DT_VCENTER;
         for (text, command, area) in self.branch_parts() {
-            let is_open =
-                command == cmd::SHOW_CHANGES && self.is_page_shown(Page::Changes) && self.panel_height() > 0;
-            let is_lit = is_open || self.status_hot.get() == Some(command);
+            let is_lit = self.status_hot.get() == Some(command);
             let colour = if is_lit { theme.text } else { theme.muted };
             unsafe {
-                let fill = |area: RECT, colour: u32| {
-                    let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
+                if is_lit {
+                    let brush = CreateSolidBrush(COLORREF(bgr(theme.hover) as u32));
                     FillRect(dc, &area, brush);
                     let _ = DeleteObject(brush.into());
-                };
-                if is_lit {
-                    fill(area, theme.hover);
                 }
-                if is_open {
-                    fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
-                }
-                let mut left = area.left + look.scale(BRANCH_PAD);
-                if command != cmd::SHOW_CHANGES {
-                    let icon = RECT { left, right: left + look.scale(BRANCH_ICON), ..area };
-                    write(dc, icons::BRANCH, look.small_icons, icon, colour, line);
-                    left = icon.right;
-                }
-                let words = RECT { left, right: area.right - look.scale(BRANCH_PAD), ..area };
+                let left = area.left + look.scale(BRANCH_PAD);
+                let icon = RECT { left, right: left + look.scale(BRANCH_ICON), ..area };
+                write(dc, icons::BRANCH, look.small_icons, icon, colour, line);
+                let words = RECT { left: icon.right, right: area.right - look.scale(BRANCH_PAD), ..area };
                 write(dc, &text, look.font(), words, colour, line | DT_END_ELLIPSIS);
             }
         }
