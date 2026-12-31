@@ -23,8 +23,8 @@ function Check([string]$what, [bool]$passed) {
     if (-not $passed) { throw "Failed: $what" }
     Write-Host "ok: $what"
 }
-function Invoke-Quietly([string]$file) {
-    $process = Start-Process $file '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+function Invoke-Quietly([string]$file, [string[]]$more = @()) {
+    $process = Start-Process $file (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $more) -PassThru
     if (-not $process.WaitForExit(120000)) { $process.Kill(); throw "$file did not finish" }
     Check "$(Split-Path $file -Leaf) succeeded" ($process.ExitCode -eq 0)
 }
@@ -68,6 +68,24 @@ Remove-ItemProperty 'HKCU:\Software\Stryk' RightClickMenu
 Invoke-Quietly $Setup
 Check 'right-click menu back' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $false)
 
+# The choices in the setup.
+function Get-Opener([string]$ending) {
+    (Get-ItemProperty "HKCU:\Software\Classes\$ending" -ErrorAction Ignore).'(default)'
+}
+Check 'opens no files without the tick' ((Get-Opener .md) -ne 'MarkdownEditor.Document')
+Set-Item 'HKCU:\Software\Classes\.md' Other.Document
+Invoke-Quietly $Setup '/TASKS=openfiles'
+Check 'opens files with the tick' ((Get-Opener .md) -eq 'MarkdownEditor.Document' -and
+    (Get-Opener .markdown) -eq 'MarkdownEditor.Document' -and (Get-Opener .txt) -eq 'MarkdownEditor.Text')
+Check 'no right-click menu without the tick' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $true)
+Invoke-Quietly $Setup
+Check 'update keeps both choices' ((Get-Opener .md) -eq 'MarkdownEditor.Document' -and
+    (Test-Path -LiteralPath $menu, $folderMenu) -notcontains $true)
+Invoke-Quietly $Setup '/TASKS=rightclick'
+Check 'files given back' ((Get-Opener .md) -eq 'Other.Document' -and -not (Get-Opener .txt))
+Check 'right-click menu with the tick' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $false)
+Invoke-Quietly $Setup '/TASKS=rightclick,openfiles'
+
 Copy-Item $exe $oldExe
 Copy-Item $shortcut $oldShortcut
 $null = New-Item "$oldKey\Capabilities" -Force
@@ -88,6 +106,7 @@ Invoke-Quietly "$app\unins000.exe"
 for ($i = 0; $i -lt 50 -and (Test-Path $app); $i++) { Start-Sleep -Milliseconds 200 }
 Check 'program removed' (-not (Test-Path $app))
 Check 'Start menu entry removed' (-not (Test-Path $shortcut))
+Check 'files given back at the end' ((Get-Opener .md) -eq 'Other.Document' -and -not (Get-Opener .txt))
 Check 'file type removed' (-not (Test-Path $command) -and -not (Test-OpenWith))
 Check 'right-click menu removed' (
     (Test-Path -LiteralPath $menu, $folderMenu) -notcontains $true -and -not (Test-Path $anyFile))

@@ -232,6 +232,11 @@ mod tests {
             });
             assert!(line.is_some(), "{key} | {name} | {value}");
         }
+        // With a tick, the setup makes the program the one that opens these files.
+        for ending in ENDINGS {
+            let kind = if ending == ".txt" { "{#TextType}" } else { "{#FileType}" };
+            assert!(script.contains(&format!("SetOpener('{ending}', '{kind}');")), "{ending}");
+        }
     }
 
     #[test]

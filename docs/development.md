@@ -38,7 +38,10 @@ The test about cancelling is for running on its own: `cargo test cancelling -- -
   0.25 only ask that one, which starts a newer program for them.
 - "Open with Stryk" in the right-click menu of Windows is a plain entry in the registry. The short menu of Windows 11
   only takes entries from programs with a signed package. `RightClickMenu` = `off` in `Software\Stryk` tells the next
-  setup that the user has switched it off.
+  setup that the user has switched it off, and the setup sets it too, if the tick for the menu is taken out.
+- With its tick for `.md`, `.markdown` and `.txt` files, the setup writes the default value of these endings, and gives
+  it back later. What the user chose in Windows comes before that, and only the user can change it. In that case the
+  last page of the setup offers to show the settings of Windows.
 - Up to version 0.5.0 the program was called Markdown Editor. The installer's `AppId` and the file types
   `MarkdownEditor.Document` and `MarkdownEditor.Text` stay as they are, because Windows finds older copies and the
   user's chosen program by them. `read_settings` in `src/files.rs` still finds the settings from back then.
