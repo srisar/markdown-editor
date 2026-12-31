@@ -36,7 +36,13 @@ impl Letters {
         after.chars().next().is_some_and(|c| c != '-' && self.is_letter(c))
     }
 
-    /// The words of a text, and where they start. The first and the last can be cut off, and are left out then.
+    /// A part of a longer text, without the words that are cut off at its start or its end.
+    pub fn whole(self, text: &str, is_start_cut: bool, is_end_cut: bool) -> &str {
+        let text = if is_start_cut { text.trim_start_matches(|c| self.is_letter(c)) } else { text };
+        if is_end_cut { text.trim_end_matches(|c| self.is_letter(c)) } else { text }
+    }
+
+    /// The words of a text, and where they start.
     fn words(self, text: &str) -> impl Iterator<Item = (usize, &str)> {
         let mut rest = 0;
         std::iter::from_fn(move || {

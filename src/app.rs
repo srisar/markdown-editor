@@ -212,6 +212,8 @@ pub struct App {
     /// The default font for code in the preview.
     mono: &'static str,
     fonts: RefCell<Fonts>,
+    /// Those that an open dialog still used when others were made.
+    old_fonts: RefCell<Vec<HFONT>>,
     toolbar: Toolbar,
     /// The columns and rows that a new table gets.
     table_size: Cell<(usize, usize)>,
@@ -405,6 +407,7 @@ pub fn run() -> Result<()> {
             kept: RefCell::default(),
             theme: Cell::new(&LIGHT),
             mono,
+            old_fonts: RefCell::default(),
             fonts: RefCell::new(create_fonts(&settings.ui_font, GetDpiForWindow(hwnd) as i32)),
             toolbar: Toolbar::new(hwnd, state),
             table_size: Cell::new(table_grid::USUAL),
@@ -618,6 +621,7 @@ impl App {
     /// The same while the mouse drags an edge between them. Windows only paints when no message from the mouse is
     /// waiting, so without this, nothing could be seen until it rests.
     fn arrange_for_drag(&self) {
+        self.hide_words();
         self.arrange_text();
         let client = self.client();
         let top = self.top() - self.tab_bar_height();
@@ -760,6 +764,8 @@ impl App {
 
     /// Tells all parts of the window what they look like.
     fn give_look(&self) {
+        self.hide_words();
+        self.hide_bulb();
         let look = self.menu_look();
         self.toolbar.set_look(&look);
         self.tab_bar.set_look(&look);
@@ -770,8 +776,6 @@ impl App {
 
     /// The icons stay, as the settings are open and show some of them.
     fn change_ui_font(&self) {
-        self.hide_words();
-        self.hide_bulb();
         let dpi = unsafe { GetDpiForWindow(self.hwnd) } as i32;
         let font = ui_font::create(&self.settings.borrow().ui_font, dpi);
         let old = std::mem::replace(&mut self.fonts.borrow_mut().text, font);
@@ -783,13 +787,16 @@ impl App {
 
     /// Makes the fonts for menus, buttons and icons anew.
     fn renew_fonts(&self, dpi: i32) {
-        self.hide_words();
-        self.hide_bulb();
         let fonts = create_fonts(&self.settings.borrow().ui_font, dpi);
         let old = self.fonts.replace(fonts);
         self.give_look();
-        for font in [old.text, old.icons, old.small_icons] {
-            let _ = unsafe { DeleteObject(font.into()) };
+        let mut old_fonts = self.old_fonts.borrow_mut();
+        old_fonts.extend([old.text, old.icons, old.small_icons]);
+        if !self.is_asking() {
+            // An open dialog still uses them.
+            for font in old_fonts.drain(..) {
+                let _ = unsafe { DeleteObject(font.into()) };
+            }
         }
     }
 
@@ -1374,6 +1381,10 @@ impl App {
     }
 
     fn show_text(&self, content: &str, encoding: Encoding, path: Option<&Path>) {
+        self.show_text_from(content, encoding, path, path.and_then(files::stamp));
+    }
+
+    fn show_text_from(&self, content: &str, encoding: Encoding, path: Option<&Path>, stamp: Option<Stamp>) {
         if let Some(view) = self.guide.take() {
             self.sci.send(SCI_SETREADONLY, 0, 0);
             self.set_view(view);
@@ -1395,7 +1406,7 @@ impl App {
         self.saved_encoding.set(encoding);
         self.is_converted.set(false);
         self.is_kept.set(false);
-        self.stamp.set(path.and_then(files::stamp));
+        self.stamp.set(stamp);
         *self.path.borrow_mut() = path.map(Path::to_path_buf);
         self.viewer_leads.set(false);
         self.viewer.reset(path.and_then(Path::parent).map(Path::to_path_buf));
@@ -1480,8 +1491,10 @@ impl App {
     fn check_file(&self) {
         let path = self.path.borrow().clone();
         let Some(path) = path else { return };
-        let now = files::stamp(&path);
-        if now.is_none() && self.stamp.get().is_some() && self.sci.len() > 0 && files::is_gone(&path) {
+        // Another computer may not be there. This is done each time the window comes to the front.
+        let now = files::soon(&path, files::stamp);
+        let has_text = self.stamp.get().is_some() && self.sci.len() > 0;
+        if now.is_none() && has_text && files::soon(&path, files::is_gone) {
             // From now on, this is the only copy of the text.
             self.stamp.set(Some(files::LOST));
         }
@@ -2270,7 +2283,7 @@ impl App {
         }
         menu.item(cmd::SELECT_ALL, "Select all\tCtrl+A", true, false);
         if !in_viewer {
-            let is_quoted = !in_field && self.quoted().is_some();
+            let is_quoted = !in_field && self.may_be_quoted();
             menu.item(cmd::SELECT_QUOTED, "Select text in quotes\tCtrl+'", is_quoted, false);
         }
         menu.is_textless = is_textless;
@@ -3150,9 +3163,11 @@ impl App {
             WM_VIEWER_TYPED => self.typed_in_preview(wparam.0 as u16),
             WM_VIEWER_ZOOM => self.zoom(Some(if wparam.0 == 1 { 1 } else { -1 })),
             // What is being asked is about the document in use, and so that one has to stay.
-            WM_QUERYENDSESSION if self.is_asking() => return Some(LRESULT(!self.is_any_unsaved() as isize)),
+            WM_QUERYENDSESSION if self.is_asking() => {
+                return Some(LRESULT((!self.is_any_unsaved() || self.keep_texts(true)) as isize));
+            }
             WM_CLOSE if self.is_asking() => {}
-            WM_QUERYENDSESSION => return Some(LRESULT(self.may_close() as isize)),
+            WM_QUERYENDSESSION => return Some(LRESULT(self.may_close(true) as isize)),
             // Windows is shutting down, or an installer wants to update this program. The question
             // about unsaved changes was already asked by the message above.
             WM_ENDSESSION if wparam.0 != 0 => {
@@ -3165,7 +3180,7 @@ impl App {
                 }
             }
             WM_CLOSE => {
-                if self.may_close() {
+                if self.may_close(false) {
                     // Its view and its place are not those of documents.
                     if !self.shows_guide() {
                         self.save_settings();

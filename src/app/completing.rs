@@ -33,7 +33,7 @@ impl App {
         let own = &self.completing;
         let is_asked = own.list.is_open() && own.is_asked.get();
         if is_asked || self.settings.borrow().suggest_words {
-            self.suggest_words(is_asked);
+            self.suggest_words(is_asked, is_asked as usize);
         }
     }
 
@@ -43,20 +43,21 @@ impl App {
             return;
         }
         self.sci.send(SCI_AUTOCCANCEL, 0, 0);
-        self.suggest_words(true);
+        self.suggest_words(true, 0);
         if !self.completing.list.is_open() {
             self.notify("No suggestions");
         }
     }
 
-    fn suggest_words(&self, is_asked: bool) {
-        if !self.show_words(is_asked) {
+    /// With `is_asked`, at least that many letters have to be there.
+    fn suggest_words(&self, is_asked: bool, least: usize) {
+        if !self.show_words(is_asked, least) {
             self.hide_words();
         }
     }
 
     /// Shows the list if there is something to suggest, and says whether there is.
-    fn show_words(&self, is_asked: bool) -> bool {
+    fn show_words(&self, is_asked: bool, least: usize) -> bool {
         let (own, sci, kind) = (&self.completing, &self.sci, self.kind());
         let selection = sci.selection();
         let has_other = sci.send(SCI_GETSELECTIONS, 0, 0) != 1 || sci.send(SCI_AUTOCACTIVE, 0, 0) != 0;
@@ -69,11 +70,13 @@ impl App {
             _ => None,
         };
         let letters = Letters { dash: language.is_some_and(Language::has_dashes) };
-        let before = self.text_around(caret.saturating_sub(AROUND)..caret);
-        let Some(typed) = letters.typed(&before) else { return false };
-        let least = LEAST[language.is_none() as usize];
+        let first = caret.saturating_sub(AROUND);
+        let before = self.text_around(first..caret);
+        let before = letters.whole(&before, first > 0, false);
+        let Some(typed) = letters.typed(before) else { return false };
+        let least = if is_asked { least } else { LEAST[language.is_none() as usize] };
         let (start, count) = (caret - typed.len(), typed.chars().count());
-        if !is_asked && count < least {
+        if count < least {
             return false;
         }
         let above = &before[..before.len() - typed.len()];
@@ -86,12 +89,14 @@ impl App {
             return false;
         }
         own.closed.set(None);
-        let after = self.text_around(caret..(caret + AROUND).min(sci.len()));
-        if !is_asked && letters.goes_on(&after) {
+        let last = (caret + AROUND).min(sci.len());
+        let after = self.text_around(caret..last);
+        let after = letters.whole(&after, false, last < sci.len());
+        if !is_asked && letters.goes_on(after) {
             return false;
         }
         let is_loose = language.is_some_and(Language::ignores_case);
-        let found = suggest(letters, &before, &after, typed, words.iter(), is_loose, words.is_exact);
+        let found = suggest(letters, before, after, typed, words.iter(), is_loose, words.is_exact);
         if found.is_empty() {
             return false;
         }
@@ -178,7 +183,10 @@ impl App {
                 None => self.hide_words(),
             },
             // Some letters were deleted.
-            caret if has_changed && (start..end).contains(&caret) => self.suggest_words(own.is_asked.get()),
+            caret if has_changed && (start..end).contains(&caret) => {
+                let is_asked = own.is_asked.get();
+                self.suggest_words(is_asked, is_asked as usize);
+            }
             _ => self.hide_words(),
         }
     }

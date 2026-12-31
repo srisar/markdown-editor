@@ -233,12 +233,14 @@ impl App {
             self.take_out();
             return true;
         };
-        if files::is_gone(&path) {
+        // This is also done before the window is there for the first time.
+        let is_there = files::soon(&path, Path::exists);
+        if !is_there && files::soon(&path, files::is_gone) {
             self.drop_tab(tab);
             self.notify(&format!("{} isn't there any more", path.display()));
             return false;
         }
-        if !path.exists() {
+        if !is_there {
             self.notify(&format!("{} can't be reached now", path.display()));
             return false;
         }
@@ -603,8 +605,8 @@ impl App {
         match unsaved[..] {
             [] => return true,
             [(tab, is_lost)] => {
-                self.go_to_tab(tab);
-                return self.may_discard(is_lost);
+                // If it can't be shown, it can't be saved either, and the question would be about another one.
+                return self.go_to_tab(tab) && self.may_discard(is_lost);
             }
             _ => {}
         }
@@ -615,10 +617,7 @@ impl App {
         };
         let names: Vec<_> = unsaved.iter().map(name).collect();
         match unsaved::ask(self.hwnd, self.menu_look(), &names) {
-            Ok(Answer::Save) => unsaved.iter().all(|(tab, _)| {
-                self.go_to_tab(*tab);
-                self.save()
-            }),
+            Ok(Answer::Save) => unsaved.iter().all(|(tab, _)| self.go_to_tab(*tab) && self.save()),
             Ok(Answer::Discard) => true,
             // If it can't even be asked, nothing gets lost.
             Ok(Answer::Cancel) | Err(_) => false,
@@ -720,6 +719,8 @@ impl App {
     fn kept_texts(&self) -> Vec<(Head, PathBuf)> {
         let files = self.kept_folder().and_then(|folder| std::fs::read_dir(folder).ok());
         let mut files: Vec<_> = files.into_iter().flatten().flatten().map(|file| file.path()).collect();
+        // Beside them, there can be one that wasn't written to its end.
+        files.retain(|file| file.extension().is_some_and(|extension| extension == "txt"));
         files.sort();
         let read = |file: PathBuf| Some((Head::read(&std::fs::read_to_string(&file).ok()?)?.0, file));
         files.into_iter().filter_map(read).collect()
@@ -729,6 +730,11 @@ impl App {
     fn go_to_kept(&self, tab: usize, head: &Head, file: &Path) -> bool {
         let content = std::fs::read_to_string(file);
         let Some((_, text)) = content.as_deref().ok().and_then(Head::read) else {
+            if file.try_exists().is_ok_and(|exists| !exists) {
+                self.drop_tab(tab);
+                self.notify("The text from last time isn't there any more");
+                return false;
+            }
             self.notify("The text from last time can't be read now");
             return false;
         };
@@ -737,14 +743,13 @@ impl App {
         self.tabs.borrow_mut()[tab].state = State::InUse;
         self.show_new();
         let path = head.path.as_ref().map(PathBuf::from);
-        self.show_text(text, head.encoding, path.as_deref());
+        self.show_text_from(text, head.encoding, path.as_deref(), head.stamp);
         self.set_no_file(false);
         self.set_kind(head.kind);
         self.saved_encoding.set(head.saved_encoding);
         // It stays unsaved, also when nothing more is changed.
         self.is_kept.set(true);
         self.kept.replace(Some(file.to_path_buf()));
-        self.stamp.set(head.stamp);
         self.show_spot(head.spot);
         self.update_title();
         self.update_status();
@@ -766,9 +771,21 @@ impl App {
         }
     }
 
-    /// Whether the window can be closed. Asks only if text can't be kept until the next time.
-    pub(super) fn may_close(&self) -> bool {
-        if self.keep_texts() {
+    fn forget_kept_of(&self, tab: usize) {
+        if tab == self.tab.get() {
+            return self.forget_kept();
+        }
+        if let State::Away(away) = &mut self.tabs.borrow_mut()[tab].state
+            && let Some(file) = away.kept.take()
+        {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    /// Whether the window can be closed. Asks only if text can't be kept until the next time. With `is_end`, Windows is
+    /// shutting down.
+    pub(super) fn may_close(&self, is_end: bool) -> bool {
+        if self.keep_texts(is_end) {
             return true;
         }
         let may = self.may_discard_all();
@@ -791,16 +808,20 @@ impl App {
 
     /// Writes all texts that aren't saved into files that the next start reads. Returns false if one of them can't be
     /// kept so.
-    fn keep_texts(&self) -> bool {
+    pub(super) fn keep_texts(&self, is_end: bool) -> bool {
         let Some(folder) = self.kept_folder().filter(|_| self.settings.borrow().keep_unsaved) else { return false };
-        // The next start is when no window is there any more.
-        if self.shows_guide() || self.family.has_other(self.hwnd) {
+        // The next start is when no window is there any more. At the end of Windows, the others close too.
+        if self.shows_guide() || !is_end && self.family.has_other(self.hwnd) {
             return false;
         }
         let all: Vec<_> = (0..self.tabs.borrow().len()).collect();
         let is_lost = self.lost_tabs(&all);
         let unsaved = |tab: &usize| self.is_tab_modified(*tab) || self.was_lost(*tab) || is_lost[*tab];
-        let unsaved: Vec<_> = all.into_iter().filter(unsaved).collect();
+        let (unsaved, others): (Vec<_>, Vec<_>) = all.into_iter().partition(unsaved);
+        // They can have a text from when Windows didn't shut down after all.
+        for tab in others {
+            self.forget_kept_of(tab);
+        }
         if unsaved.is_empty() {
             return true;
         }
@@ -816,10 +837,15 @@ impl App {
     fn keep_text(&self, folder: &Path, tab: usize, is_front: bool, is_lost: bool) -> bool {
         if let State::Kept(head, file) = &mut self.tabs.borrow_mut()[tab].state {
             // Nobody has looked at it. Only its place can be another one.
-            (head.place, head.is_front) = (tab, is_front);
-            let Ok(content) = std::fs::read_to_string(&*file) else { return false };
-            let Some((_, text)) = Head::read(&content) else { return false };
-            return files::save(file, head.write(text).as_bytes()).is_ok();
+            if (head.place, head.is_front) != (tab, is_front) {
+                (head.place, head.is_front) = (tab, is_front);
+                let content = std::fs::read_to_string(&*file).unwrap_or_default();
+                if let Some((_, text)) = Head::read(&content) {
+                    let _ = files::swap(file, head.write(text).as_bytes());
+                }
+            }
+            // The text is still there, even if its place can't be written now.
+            return file.exists();
         }
         if !self.go_to_tab(tab) {
             return false;

@@ -211,7 +211,12 @@ impl App {
         };
         let last = self.sci.line_at(self.sci.len());
         let start_of = |line: usize| self.row_on_screen(self.sci.line_range(line.min(last)).start);
-        let rows_of = |lines: Range<usize>| start_of(lines.start)..start_of(lines.end);
+        // The last line has none below it that would start where it ends.
+        let end_of = |line: usize| if line > last { self.row_on_screen(self.sci.len()) + 1 } else { start_of(line) };
+        let rows_of = |lines: Range<usize>| {
+            let start = start_of(lines.start);
+            start..if lines.is_empty() { start } else { end_of(lines.end) }
+        };
         let sides: Vec<_> =
             self.changed_lines().into_iter().map(|(lines, colour)| (rows_of(lines), colour)).collect();
         let is_empty = |marks: &Marks| marks.rows.is_empty() && marks.sides.is_empty();

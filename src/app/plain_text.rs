@@ -28,6 +28,10 @@ const COLOURED: usize = 1 << 20;
 const SEARCHED: usize = 32 << 20;
 /// How many lines above and below the caret can belong to a text in quotes.
 const FAR: usize = 1000;
+/// And how much text that can be, in bytes. It is looked at whenever the caret rests.
+const MUCH: usize = 256 << 10;
+/// A longer line isn't an empty one.
+const BLANK: usize = 1000;
 /// How many lines are above what was gone to.
 const ABOVE: isize = 2;
 
@@ -445,18 +449,35 @@ impl App {
             }
             // What people write is wrapped at any place, but most of it is within a line.
             _ => look(&lines, None).or_else(|| {
-                let is_empty = |line: usize| self.sci.text_in(self.sci.line_range(line)).trim().is_empty();
+                let is_empty = |line: usize| {
+                    let range = self.sci.line_range(line);
+                    range.len() < BLANK && self.sci.text_in(range).trim().is_empty()
+                };
                 look(&self.more_lines(lines.clone(), |line| !is_empty(line - 1) && !is_empty(line)), None)
             }),
         }
+    }
+
+    /// Whether a menu can offer to select what is in quotes. Looking for that takes too long in very long lines.
+    pub(super) fn may_be_quoted(&self) -> bool {
+        let selected = self.sci.selection();
+        let line = |at| self.sci.line_range(self.sci.line_at(at));
+        line(selected.end).end - line(selected.start).start > MUCH || self.quoted().is_some()
     }
 
     /// Adds the lines above and below that belong together: `goes_on` says whether a line goes on from the one above.
     fn more_lines(&self, lines: RangeInclusive<usize>, goes_on: impl Fn(usize) -> bool) -> RangeInclusive<usize> {
         let count = self.sci.send(SCI_GETLINECOUNT, 0, 0) as usize;
         let (first, last) = lines.into_inner();
-        let above = (1..=first).rev().take(FAR).take_while(|line| goes_on(*line)).count();
-        let below = (last + 1..count).take(FAR).take_while(|line| goes_on(*line)).count();
+        let left = Cell::new(MUCH);
+        // Whether there is still room for a line.
+        let fits = |line: usize| {
+            let rest = left.get().checked_sub(self.sci.line_range(line).len());
+            left.set(rest.unwrap_or(0));
+            rest.is_some()
+        };
+        let above = (1..=first).rev().take(FAR).take_while(|line| fits(line - 1) && goes_on(*line)).count();
+        let below = (last + 1..count).take(FAR).take_while(|line| fits(*line) && goes_on(*line)).count();
         first - above..=last + below
     }
 

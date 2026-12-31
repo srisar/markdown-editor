@@ -109,3 +109,10 @@ fn words_that_belong_there_come_before_others() {
     assert_eq!(ask(false), ["distance", "direction!", "display!"]);
     assert_eq!(ask(true), ["direction!", "display!", "distance"]);
 }
+
+#[test]
+fn words_that_are_cut_off_are_left_out() {
+    assert_eq!(PLAIN.whole("figuration two thr", true, true), " two ");
+    assert_eq!(PLAIN.whole("one two", false, false), "one two");
+    assert_eq!((PLAIN.whole("a-b", true, false), DASH.whole("a-b", true, false)), ("-b", ""));
+}

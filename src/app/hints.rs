@@ -261,12 +261,14 @@ impl App {
             return;
         }
         let mut here = self.here();
+        let mut caret_before = None;
         if here.is_none() && by_key && self.sci.selection().is_empty() {
             // The word at the caret will do.
             let caret = self.sci_caret().1;
             let edge = |question| self.sci.send(question, caret, 1) as usize;
             let word = edge(SCI_WORDSTARTPOSITION)..edge(SCI_WORDENDPOSITION);
             if !word.is_empty() {
+                caret_before = Some((caret, word.clone()));
                 self.sci.select(word);
                 here = self.here();
             }
@@ -296,7 +298,14 @@ impl App {
         match chosen {
             Some(command) => self.command(command),
             None if !by_key => self.light_bulb_later(),
-            None => {}
+            // Otherwise, the next letter would take the place of the word.
+            None => {
+                if let Some((caret, word)) = caret_before
+                    && self.sci.selection() == word
+                {
+                    self.sci.select(caret..caret);
+                }
+            }
         }
     }
 
@@ -392,7 +401,7 @@ impl App {
             cmd::BULB => self.open_bulb(true),
             cmd::WORD_FIND | cmd::WORD_REPLACE => {
                 let find = &self.find;
-                if !find.is_open() {
+                if self.hints.before.get().is_none() {
                     self.hints.before.set(Some((find.case.get(), find.word.get())));
                 }
                 find.case.set(true);
