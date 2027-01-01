@@ -477,6 +477,22 @@ impl App {
         self.changes.repositories.borrow().first().map(|repository| repository.branch.clone())
     }
 
+    /// Whether there is a branch, and not only a commit.
+    pub(super) fn is_on_branch(&self) -> bool {
+        let is_commit = |repository: &Repository| {
+            repository.commit.as_ref().is_some_and(|commit| commit.starts_with(&repository.branch))
+        };
+        self.changes.repositories.borrow().first().is_some_and(|repository| !is_commit(repository))
+    }
+
+    /// Something isn't put aside anymore, before Git has said so.
+    pub(super) fn is_gone(&self, root: &Path, id: &str) {
+        let mut all = self.changes.repositories.borrow_mut();
+        all.iter_mut().filter(|one| one.root == root).for_each(|one| one.asides.retain(|aside| aside.id != id));
+        drop(all);
+        self.list_again();
+    }
+
     /// What was put aside in the repository that the panel shows, the last first.
     pub(super) fn asides(&self) -> Vec<Aside> {
         self.changes.repositories.borrow().first().map_or(Vec::new(), |repository| repository.asides.clone())

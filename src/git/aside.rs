@@ -111,16 +111,33 @@ pub(super) fn put(root: &Path, branch: &str) -> Result<String, Failed> {
     may_change(root)?;
     let looked = look_into(root).map_err(|error| error.to_string())?;
     is_finished(&looked.folder)?;
-    let own = read(root).map_err(|error| plain_answer(&error.to_string()))?;
+    // These are questions that don't need each other, and starting Git takes the time.
+    let place = format!("refs/heads/{branch}");
+    let (own, can_go, out, hidden) = std::thread::scope(|scope| {
+        let can_go = scope.spawn(|| can_go(root, &place));
+        let out = scope.spawn(|| all_taken_out(root));
+        let hidden = scope.spawn(|| hidden(root));
+        let failed = "Git can't be asked now.";
+        let own = read_now(root);
+        let can_go = can_go.join().unwrap_or(Err(failed.into()));
+        (own, can_go, out.join().unwrap_or(Err(failed.into())), hidden.join().unwrap_or(Err(failed.into())))
+    });
+    let own = own?;
     let count = own.listed.len();
+    can_go?;
+    let mut kept = None;
     if count > 0 {
         is_free(root, own.listed.iter().map(|file| file.path.as_path()))?;
+        can_be_kept(&own, out?, hidden?)?;
         let result = stash(root, &["push", "--quiet", "--include-untracked", "-m", &aside_name(count)]);
-        let now = read(root).map_err(|error| plain_answer(&error.to_string()))?;
-        let is_kept = now.asides.first().is_some_and(|aside| own.asides.first() != Some(aside));
-        // Git can also say that it worked while there are still files.
-        if let Err(why) = result.and(if now.listed.is_empty() { Ok(()) } else { Err(String::new()) }) {
-            let what = if is_kept {
+        let now = read_now(root)?;
+        kept = now.asides.into_iter().next().filter(|aside| own.asides.first() != Some(aside)).map(|aside| aside.id);
+        // Git can also say that it worked while there are still files. Others can be new now: those that a changed
+        // `.gitignore` left out.
+        let before: HashSet<&PathBuf> = own.listed.iter().map(|file| &file.path).collect();
+        let is_left = now.listed.iter().any(|file| before.contains(&file.path));
+        if let Err(why) = result.and(if is_left { Err(String::new()) } else { Ok(()) }) {
+            let what = if kept.is_some() {
                 "Not all files could be cleared away. All changes are in the list “Put aside” too, so nothing is lost."
             } else {
                 "Nothing was put aside."
@@ -128,18 +145,15 @@ pub(super) fn put(root: &Path, branch: &str) -> Result<String, Failed> {
             return Err(format!("{what}\n\n{}", plain_answer(&why)).trim_end().to_string().into());
         }
     }
-    let result = command(root, &["switch", "--quiet", "--no-guess", branch], &[]);
-    if let Err(why) = result {
-        let back = match all(root, &looked.common).first().filter(|_| count > 0) {
-            Some(aside) => bring_back(root, &aside.id, false).map(|_| ()),
-            None => Ok(()),
-        };
+    if let Err(why) = go_to(root, branch, &["--no-guess", branch]) {
+        let back = kept.map_or(Ok(()), |id| bring_back(root, &id, false).map(|_| ()));
         let end = if back.is_err() { "\n\nYour changes are in the list “Put aside”." } else { "" };
         return Err(format!("{}{end}", plain_answer(&why)).into());
     }
     let files = if count == 1 { "1 file".to_string() } else { format!("{count} files") };
     Ok(match count {
-        0 => format!("Now on {branch}"),
+        // A file can look changed and be the same.
+        _ if kept.is_none() => format!("Now on {branch}"),
         1 => format!("Now on {branch}. {files} of {} is put aside", own.branch),
         _ => format!("Now on {branch}. {files} of {} are put aside", own.branch),
     })
@@ -153,12 +167,16 @@ pub(super) fn bring_back(root: &Path, id: &str, is_apart: bool) -> Result<String
     let Some(aside) = all(root, &looked.common).into_iter().find(|aside| aside.id == id) else {
         return Err("These changes aren't put aside anymore.".to_string().into());
     };
+    let is_all;
     let said = if is_apart {
-        let own = read(root).map_err(|error| plain_answer(&error.to_string()))?;
+        let own = read_now(root)?;
         let name = new_branch(root, aside.branch.as_deref())?;
-        command(root, &["switch", "--quiet", "--create", &name, &aside.base], &[])?;
-        if let Err(failed) = apply(root, &aside) {
-            if read(root).is_ok_and(|now| now.listed == own.listed) {
+        can_go(root, &aside.base)?;
+        go_to(root, &name, &["--create", &name, &aside.base])?;
+        let result = apply(root, &aside);
+        is_all = result.as_ref().is_ok_and(|is_all| *is_all);
+        if let Err(failed) = result {
+            if read_now(root).is_ok_and(|now| now.listed == own.listed) {
                 // Nothing was changed yet, so there is a way back.
                 let commit = own.commit.unwrap_or_default();
                 let to_branch = command(root, &["switch", "--quiet", "--no-guess", &own.branch], &[]);
@@ -171,13 +189,16 @@ pub(super) fn bring_back(root: &Path, id: &str, is_apart: bool) -> Result<String
         }
         format!("Your changes are back on the new branch {name}")
     } else {
-        apply(root, &aside)?;
+        is_all = apply(root, &aside)?;
         match aside.count {
             Some(1) => "Your file is back".into(),
             Some(count) => format!("Your {count} files are back"),
             None => "The changes are back".into(),
         }
     };
+    if !is_all {
+        return Ok(format!("{said}, but not what was ready for the commit. That is still put aside"));
+    }
     // If this fails, they are there twice, which is better than not at all.
     let _ = forget(root, id);
     Ok(said)
@@ -189,8 +210,86 @@ pub(super) fn forget(root: &Path, id: &str) -> Result<String, String> {
     // Git only takes a number here, and another program can have put something aside since then.
     let place = all(root, &looked.common).iter().position(|aside| aside.id == id);
     let Some(place) = place else { return Err("These changes aren't put aside anymore.".into()) };
-    stash(root, &["drop", "--quiet", &format!("stash@{{{place}}}")])?;
+    // The list can leave out something that isn't like the others, and then the numbers after it are larger.
+    let name = |place: usize| format!("stash@{{{place}}}");
+    let is_it = |place: &usize| {
+        let answer = run(root, &[], &["rev-parse", "--verify", "--quiet", &name(*place)]);
+        answer.is_ok_and(|answer| String::from_utf8_lossy(&answer.stdout).trim_end() == id)
+    };
+    let Some(place) = (place..place + 20).find(is_it) else {
+        return Err("Git doesn't say which one this is. Nothing was deleted.".into());
+    };
+    stash(root, &["drop", "--quiet", &name(place)])?;
     Ok("Deleted".into())
+}
+
+/// What there is now, for a change.
+fn read_now(root: &Path) -> Result<Repository, String> {
+    read_as(root, true).map_err(|error| plain_answer(&error.to_string()))
+}
+
+/// Git puts these aside without a word, and can't bring them back or writes over them.
+fn can_be_kept(own: &Repository, mut out: Vec<String>, hidden: Vec<String>) -> Result<(), String> {
+    // One that Git leaves out now is only deleted there, and comes back.
+    let seen = own.listed.iter().filter(|file| file.state != State::Deleted);
+    let seen: HashSet<String> = seen.map(|file| name_of(&own.root, &file.path)).collect();
+    out.retain(|name| seen.contains(name));
+    if !out.is_empty() {
+        return Err(format!(
+            "These files were taken out of Git, but they are still in the folder:\n\n{}\n\nCommit that first. Nothing \
+             was changed.",
+            out.join("\n")
+        ));
+    }
+    if !hidden.is_empty() {
+        return Err(format!(
+            "Git was told not to look at changes in these files (assume-unchanged), and would overwrite them:\n\n{}\n\n\
+             Nothing was changed.",
+            hidden.join("\n")
+        ));
+    }
+    Ok(())
+}
+
+/// The files with changes that Git was told not to look at.
+fn hidden(root: &Path) -> Result<Vec<String>, String> {
+    let answer = run(root, &[], &["ls-files", "-v", "-s", "-z"]).map_err(|error| error.to_string())?;
+    let answer = String::from_utf8_lossy(&answer.stdout);
+    let of = |line: &str| -> Option<(String, String)> {
+        let (about, name) = line.split_once('\t')?;
+        let mut about = about.split(' ');
+        let is_hidden = about.next()? == "h" && about.next()?.starts_with("100") && !name.contains('\n');
+        is_hidden.then_some((about.next()?.to_string(), name.to_string()))
+    };
+    let all: Vec<_> = answer.split_terminator('\0').filter_map(of).filter(|(_, name)| is_there(root, name)).collect();
+    if all.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: Vec<&str> = all.iter().map(|(_, name)| name.as_str()).collect();
+    let mut command = plain(root);
+    command.args(["hash-object", "--stdin-paths"]);
+    let now = give(&mut command, (names.join("\n") + "\n").as_bytes()).map_err(|error| error.to_string())?;
+    let now = String::from_utf8_lossy(&now.stdout);
+    let mut now = now.lines();
+    // Without an answer, it could be another one.
+    Ok(all.into_iter().filter(|(before, _)| now.next() != Some(before.as_str())).map(|(_, name)| name).collect())
+}
+
+/// Its path from the folder of the repository, as Git writes it.
+fn name_of(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// Whether all files can be replaced that are other ones there. Git goes on without those in use, and says that it
+/// worked.
+pub(super) fn can_go(root: &Path, place: &str) -> Result<(), String> {
+    let list = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD", place, "--"];
+    // In a repository without a commit there is nothing to compare. If the place is wrong, Git says so later.
+    let Ok(answer) = run(root, &[], &list) else { return Ok(()) };
+    let names = String::from_utf8_lossy(&answer.stdout);
+    let names = names.split_terminator('\0').filter(|name| is_inside(name));
+    let paths: Vec<PathBuf> = names.map(|name| root.join(name.replace('/', "\\"))).collect();
+    is_free(root, paths.iter().map(PathBuf::as_path))
 }
 
 fn stash(root: &Path, arguments: &[&str]) -> Result<(), String> {
@@ -200,15 +299,25 @@ fn stash(root: &Path, arguments: &[&str]) -> Result<(), String> {
     succeed(command, &[&["stash"], arguments].concat(), &[])
 }
 
-/// Puts the changes into the files, if nothing is in the way.
-fn apply(root: &Path, aside: &Aside) -> Result<(), Failed> {
+/// Whether something that was ready for the commit is only there, and in no file.
+fn has_own_index(root: &Path, aside: &Aside) -> bool {
+    let index = format!("{}^2", aside.id);
+    let names = |from: &str, to: &str| -> Option<HashSet<String>> {
+        let answer = run(root, &[], &["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to]).ok()?;
+        let text = String::from_utf8_lossy(&answer.stdout);
+        answer.status.success().then(|| text.split_terminator('\0').map(str::to_string).collect())
+    };
+    let both = names(&aside.base, &index).zip(names(&index, &aside.id));
+    both.is_none_or(|(ready, other)| !ready.is_disjoint(&other))
+}
+
+/// Puts the changes into the files, if nothing is in the way. Returns false if what was ready for the commit doesn't
+/// fit and would be lost.
+fn apply(root: &Path, aside: &Aside) -> Result<bool, Failed> {
     let failed = |error: io::Error| Failed::from(plain_answer(&error.to_string()));
     let kept = files_of(root, std::slice::from_ref(aside)).map_err(failed)?.remove(&aside.id).unwrap_or_default();
-    let now = read(root).map_err(failed)?;
-    let name = |kept: &Kept| {
-        let own = kept.file.path.strip_prefix(root).unwrap_or(&kept.file.path);
-        own.to_string_lossy().replace('\\', "/")
-    };
+    let now = read_now(root)?;
+    let name = |kept: &Kept| name_of(root, &kept.file.path);
     let clash = |clash: Clash, names: Vec<String>| {
         Err(Failed { why: String::new(), clash: Some(clash), files: named(root, names) })
     };
@@ -223,19 +332,32 @@ fn apply(root: &Path, aside: &Aside) -> Result<(), Failed> {
         return clash(Clash::Now, changed);
     }
     // Other files with the names of new ones: Git either has them in a commit by now, or leaves them out on purpose.
-    let is_taken = |kept: &&Kept| kept.file.state == State::New && kept.file.path.symlink_metadata().is_ok();
-    let taken: Vec<&Kept> = kept.iter().filter(is_taken).collect();
+    // A file can also be in the place of a folder that is needed.
+    let in_place = |kept: &Kept| -> Option<(String, bool)> {
+        let is_file = |folder: &&Path| folder.symlink_metadata().is_ok_and(|about| !about.is_dir());
+        let folders = kept.file.path.ancestors().skip(1).take_while(|folder| *folder != root);
+        if let Some(file) = folders.filter(is_file).last() {
+            return Some((name_of(root, file), true));
+        }
+        let is_unknown = Some(&kept.commit) == aside.new.as_ref();
+        kept.file.path.symlink_metadata().is_ok().then(|| (name(kept), is_unknown))
+    };
+    let new = kept.iter().filter(|kept| kept.file.state == State::New);
+    let mut taken: Vec<(String, bool)> = new.filter_map(in_place).collect();
+    taken.sort();
+    taken.dedup();
     if !taken.is_empty() {
         let known = run(root, &[], &["ls-files", "-z"]).map_err(failed)?.stdout;
         let known: HashSet<String> =
             String::from_utf8_lossy(&known).split_terminator('\0').map(str::to_lowercase).collect();
-        let (committed, others): (Vec<&Kept>, Vec<&Kept>) =
-            taken.into_iter().partition(|kept| known.contains(&name(kept).to_lowercase()));
+        let (committed, others): (Vec<_>, Vec<_>) =
+            taken.into_iter().partition(|(name, _)| known.contains(&name.to_lowercase()));
         if !others.is_empty() {
-            return clash(Clash::Now, others.into_iter().map(name).collect());
+            return clash(Clash::Now, others.into_iter().map(|(name, _)| name).collect());
         }
-        let unknown = |kept: &&Kept| Some(&kept.commit) == aside.new.as_ref();
-        let committed: Vec<String> = committed.into_iter().filter(unknown).map(name).collect();
+        // The others are compared below.
+        let committed = committed.into_iter().filter(|(_, is_own)| *is_own);
+        let committed: Vec<String> = committed.map(|(name, _)| name).collect();
         if !committed.is_empty() {
             return clash(Clash::Commits, committed);
         }
@@ -257,15 +379,22 @@ fn apply(root: &Path, aside: &Aside) -> Result<(), Failed> {
         }
     }
     is_free(root, kept.iter().map(|kept| kept.file.path.as_path()))?;
-    let result = stash(root, &["apply", "--quiet", "--index", &aside.id]).or_else(|why| {
+    let result = match stash(root, &["apply", "--quiet", "--index", &aside.id]) {
+        Ok(()) => Ok(true),
         // What was ready for the commit doesn't fit anymore, and the files do. Nothing was changed yet.
-        let is_index = why.contains("Try without --index");
-        if is_index { stash(root, &["apply", "--quiet", &aside.id]) } else { Err(why) }
-    });
-    let why = |why: String| {
-        format!("Some files can be back and others not. All of them are still put aside.\n\n{}", plain_answer(&why))
+        Err(why) if why.contains("Try without --index") => {
+            stash(root, &["apply", "--quiet", "--no-index", &aside.id]).map(|()| !has_own_index(root, aside))
+        }
+        Err(why) => Err(why),
     };
-    result.map_err(|text| why(text).into())
+    result.map_err(|why| {
+        let is_same = read_now(root).is_ok_and(|after| after.listed == now.listed);
+        let what = match is_same {
+            true => "Nothing was changed.",
+            false => "Some files can be back and others not. All of them are still put aside.",
+        };
+        format!("{what}\n\n{}", plain_answer(&why)).into()
+    })
 }
 
 /// Git has to forget that something isn't finished when it puts changes aside.
@@ -488,6 +617,159 @@ mod tests {
         assert!(put(&root, "other").unwrap_err().why.contains("isn't finished"));
         std::fs::remove_file(root.join(".git/MERGE_HEAD")).unwrap();
         assert_eq!(status(&root), before);
+        remove(&root);
+    }
+
+    #[test]
+    fn nothing_that_was_ready_for_the_commit_gets_lost() {
+        let Some(root) = with_branches("aside-index") else { return };
+        write(&root, "src/a.txt", "one\nstaged\n");
+        git(&root, &["add", "src/a.txt"]);
+        write(&root, "src/a.txt", "one\ntwo\n\n\n\nend\n");
+        write(&root, "gone.txt", "x\ny\n");
+        put(&root, "other").unwrap();
+        git(&root, &["switch", "-q", "main"]);
+        let id = read(&root).unwrap().asides[0].id.clone();
+        // What was ready doesn't fit to this one, and the file does.
+        write(&root, "src/a.txt", "ONE\ntwo\n");
+        git(&root, &["commit", "-q", "-a", "-m", "Near"]);
+        match bring_back(&root, &id, false) {
+            Ok(said) => {
+                assert!(said.contains("ready for the commit"), "{said}");
+                assert_eq!(text(&root, "gone.txt").unwrap(), "x\ny\n");
+            }
+            Err(failed) => assert_eq!(failed.clash, Some(Clash::Commits)),
+        }
+        assert_eq!(read(&root).unwrap().asides.len(), 1);
+
+        // The same with the file as it was before, so that only the one for the commit is another one.
+        git(&root, &["stash", "clear"]);
+        git(&root, &["reset", "-q", "--hard"]);
+        write(&root, "src/a.txt", "ONE\nstaged\n");
+        git(&root, &["add", "src/a.txt"]);
+        write(&root, "src/a.txt", "ONE\ntwo\n");
+        put(&root, "other").unwrap();
+        git(&root, &["switch", "-q", "main"]);
+        write(&root, "src/a.txt", "ONE\nmore\n");
+        git(&root, &["commit", "-q", "-a", "-m", "More"]);
+        let id = read(&root).unwrap().asides[0].id.clone();
+        let _ = bring_back(&root, &id, false);
+        assert_eq!(read(&root).unwrap().asides.len(), 1);
+        remove(&root);
+    }
+
+    #[test]
+    fn what_could_not_come_back_is_not_put_aside() {
+        let Some(root) = with_branches("aside-hidden") else { return };
+        // Taken out of Git, and still there.
+        git(&root, &["rm", "-q", "--cached", "gone.txt"]);
+        let before = status(&root);
+        let failed = put(&root, "other").unwrap_err();
+        assert!(failed.why.contains("gone.txt") && failed.why.contains("taken out of Git"), "{}", failed.why);
+        assert_eq!((status(&root), read(&root).unwrap().asides.len()), (before, 0));
+        git(&root, &["reset", "-q", "--hard"]);
+        // Git was told not to look at it, and would write over it.
+        write(&root, "new.txt", "new\n");
+        git(&root, &["update-index", "--assume-unchanged", "gone.txt"]);
+        write(&root, "gone.txt", "mine\n");
+        let failed = put(&root, "other").unwrap_err();
+        assert!(failed.why.contains("gone.txt"), "{}", failed.why);
+        assert_eq!((text(&root, "gone.txt").unwrap().as_str(), text(&root, "new.txt").unwrap()).0, "mine\n");
+        // Without changes in it, that is no trouble.
+        write(&root, "gone.txt", "x\n");
+        assert_eq!(put(&root, "other").unwrap(), "Now on other. 1 file of main is put aside");
+        remove(&root);
+    }
+
+    #[test]
+    fn files_that_were_left_out_only_by_a_change_can_stay() {
+        let Some(root) = with_branches("aside-ignored") else { return };
+        write(&root, ".gitignore", "build/\n");
+        std::fs::create_dir(root.join("build")).unwrap();
+        write(&root, "build/out.txt", "made\n");
+        assert_eq!(put(&root, "other").unwrap(), "Now on other. 1 file of main is put aside");
+        assert_eq!((text(&root, "build/out.txt").unwrap(), text(&root, ".gitignore")), ("made\n".into(), None));
+        git(&root, &["switch", "-q", "main"]);
+        let id = read(&root).unwrap().asides[0].id.clone();
+        assert_eq!(bring_back(&root, &id, false).unwrap(), "Your file is back");
+        remove(&root);
+    }
+
+    #[test]
+    fn a_hook_that_fails_does_not_undo_the_switch() {
+        let Some(root) = with_branches("aside-hook") else { return };
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        write(&root, ".git/hooks/post-checkout", "#!/bin/sh\nexit 1\n");
+        write(&root, "new.txt", "new\n");
+        assert_eq!(put(&root, "other").unwrap(), "Now on other. 1 file of main is put aside");
+        let there = read(&root).unwrap();
+        assert_eq!((there.branch.as_str(), there.listed.len(), there.asides.len()), ("other", 0, 1));
+        let said = bring_back(&root, &there.asides[0].id, true).unwrap();
+        assert_eq!(said, "Your changes are back on the new branch main-put-aside");
+        assert_eq!(text(&root, "new.txt").unwrap(), "new\n");
+        work(&root, &Action::Switch("main".into())).unwrap();
+        work(&root, &Action::Create("third".into())).unwrap();
+        // This one is there already, and one is on it.
+        assert!(work(&root, &Action::Create("third".into())).is_err());
+        remove(&root);
+    }
+
+    #[test]
+    fn a_file_in_the_place_of_a_folder_is_in_the_way() {
+        let Some(root) = with_branches("aside-folder") else { return };
+        std::fs::create_dir(root.join("docs")).unwrap();
+        write(&root, "docs/x.txt", "x\n");
+        write(&root, "gone.txt", "x\ny\n");
+        put(&root, "other").unwrap();
+        let _ = std::fs::remove_dir(root.join("docs"));
+        write(&root, ".git/info/exclude", "docs\n");
+        write(&root, "docs", "a file\n");
+        let id = read(&root).unwrap().asides[0].id.clone();
+        let failed = bring_back(&root, &id, false).unwrap_err();
+        assert_eq!((failed.clash, names(&failed)), (Some(Clash::Now), vec!["docs"]));
+        let left = ["docs", "gone.txt"].map(|name| text(&root, name).unwrap());
+        assert_eq!(left, ["a file\n", "x\n"]);
+        // The same if it is in a commit by now.
+        git(&root, &["add", "-f", "docs"]);
+        git(&root, &["commit", "-q", "-m", "Docs"]);
+        let failed = bring_back(&root, &id, false).unwrap_err();
+        assert_eq!((failed.clash, names(&failed)), (Some(Clash::Commits), vec!["docs"]));
+        assert_eq!(text(&root, "gone.txt").unwrap(), "x\n");
+        remove(&root);
+    }
+
+    #[test]
+    fn a_file_in_use_that_the_other_branch_changes_stops_it_too() {
+        let Some(root) = with_branches("aside-other") else { return };
+        write(&root, "new.txt", "new\n");
+        let busy = OpenOptions::new().read(true).share_mode(1).open(root.join("src/a.txt")).unwrap();
+        let failed = put(&root, "other").unwrap_err();
+        assert_eq!(failed.why, "src\\a.txt is in use by another program. Nothing was changed.");
+        assert!(work(&root, &Action::Switch("other".into())).unwrap_err().contains("in use"));
+        drop(busy);
+        let there = read(&root).unwrap();
+        assert_eq!((there.branch.as_str(), there.listed.len(), there.asides.len()), ("main", 1, 0));
+        remove(&root);
+    }
+
+    #[test]
+    fn only_the_right_one_is_deleted() {
+        let Some(root) = with_branches("aside-number") else { return };
+        for name in ["older", "mine"] {
+            write(&root, "src/a.txt", name);
+            git(&root, &["stash", "push", "-q", "-m", name]);
+        }
+        // Something between them that isn't like one of Git, which the list leaves out.
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        let who = ["user.name=Test".to_string(), "user.email=test@example.com".into()];
+        let odd = run(&root, &who, &["commit-tree", &tree, "-m", "odd"]).unwrap().stdout;
+        let odd = String::from_utf8_lossy(&odd).trim().to_string();
+        git(&root, &["update-ref", "--create-reflog", "-m", "odd", "refs/stash", &odd]);
+        let all = read(&root).unwrap().asides;
+        let older = all.iter().find(|aside| aside.name.as_deref() == Some("older")).unwrap();
+        forget(&root, &older.id).unwrap();
+        let left: Vec<_> = read(&root).unwrap().asides.into_iter().filter_map(|aside| aside.name).collect();
+        assert_eq!(left, ["mine"]);
         remove(&root);
     }
 

@@ -122,7 +122,7 @@ pub(super) struct Review {
     bars: [ScrollBar; 2],
     /// The box for what the commit is about.
     pub edit: HWND,
-    files: RefCell<Vec<Listed>>,
+    pub(super) files: RefCell<Vec<Listed>>,
     /// The files that aren't for the next commit, by their paths in small letters. All others are.
     pub(super) unticked: RefCell<HashSet<String>>,
     /// The branch that files are in the way of.
@@ -137,6 +137,8 @@ pub(super) struct Review {
     pub(super) both: RefCell<Option<Both>>,
     /// Whether the caret goes to the first change of the file when its texts are there.
     pub(super) reaches: Cell<bool>,
+    /// Whether the next texts are others than before, also if they are of the same file.
+    pub(super) is_other: Cell<bool>,
     /// Why a file has no texts.
     pub(super) trouble: Cell<&'static str>,
     /// Counts the questions, so that an answer about another file isn't used.
@@ -195,6 +197,7 @@ impl Review {
                 wanted: RefCell::default(),
                 both: RefCell::default(),
                 reaches: Cell::default(),
+                is_other: Cell::default(),
                 trouble: Cell::default(),
                 number: Cell::default(),
                 answered: Cell::default(),
@@ -350,15 +353,13 @@ impl App {
     /// Git has answered: there may be other files.
     pub(super) fn list_changes(&self, root: Option<PathBuf>, mut files: Vec<Listed>) {
         let review = &self.panel.review;
-        let (selected, strip) = (review.list.selected(), self.panel.strip.get());
+        let selected = review.list.selected();
         review.root.replace(root);
         self.forget_reached();
         // The others keep their order.
         files.sort_by_key(|file| !self.is_in_the_way(&file.path));
         review.files.replace(files);
-        if self.strip_height() != strip && self.panel_height() > 0 {
-            self.arrange();
-        }
+        self.arrange_strip();
         match self.panel.page.get() {
             Page::Changes => self.fill_changes(selected),
             Page::Aside => self.fill_asides(),
@@ -436,7 +437,8 @@ impl App {
             return;
         }
         review.answered.set(texts.number);
-        let is_same = review.both.borrow().as_ref().is_some_and(|both| both.path == texts.path);
+        let is_path = review.both.borrow().as_ref().is_some_and(|both| both.path == texts.path);
+        let is_same = !review.is_other.take() && is_path;
         match texts.both {
             Ok((old, new, changes)) => {
                 review.trouble.set("");
@@ -703,7 +705,7 @@ impl App {
             true => (&self.panel.aside.list, &review.list),
             false => (&review.list, &self.panel.aside.list),
         };
-        let count = if is_aside { self.aside_count() } else { review.count() };
+        let count = if is_aside { self.aside_rows().len() } else { review.count() };
         let height = (room.bottom - room.top).max(0);
         let is_shown = is_shown && count > 0;
         let width = room.right - room.left;
@@ -736,6 +738,9 @@ impl App {
                 let _ = SetFocus(Some(if is_shown { list.hwnd } else { self.panel.hwnd }));
             } else if (had_focus || has_box) && !is_shown {
                 let _ = SetFocus(Some(self.panel.hwnd));
+            } else if is_shown && GetFocus() == self.panel.hwnd {
+                // There was nothing to choose before.
+                let _ = SetFocus(Some(list.hwnd));
             }
             let _ = ShowWindow(other.hwnd, SW_HIDE);
         }
@@ -921,19 +926,25 @@ impl App {
                 self.notify("Committed");
             }
             Action::Switch(name) | Action::Create(name) => {
-                self.reached(name.clone());
+                self.reached(root, name.clone());
                 self.notify(&format!("Now on {name}"));
             }
             Action::PutAside(name) => {
-                self.reached(name);
+                self.reached(root, name);
                 self.notify(&said);
             }
-            Action::BringBack { .. } => {
-                self.set_panel_page(Page::Changes);
+            Action::BringBack { id, .. } => {
+                self.is_gone(&root, &id);
+                if self.panel.page.get() == Page::Aside {
+                    self.set_panel_page(Page::Changes);
+                }
                 self.check_file();
                 self.notify(&said);
             }
-            Action::Forget(_) => self.notify(&said),
+            Action::Forget(id) => {
+                self.is_gone(&root, &id);
+                self.notify(&said);
+            }
             Action::Restore { .. } => {
                 let is_kept = restored.as_ref().is_some_and(|(_, is_kept)| *is_kept);
                 self.show_restored(restored.map(|(path, _)| path));
@@ -943,9 +954,9 @@ impl App {
     }
 
     /// Another branch is there.
-    fn reached(&self, name: String) {
+    fn reached(&self, root: PathBuf, name: String) {
         self.end_blocked();
-        self.offer_on(name);
+        self.offer_on(root, name);
         self.check_file();
     }
 

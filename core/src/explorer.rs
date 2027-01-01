@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The name in the row of something new, until it is typed. No file can have it.
 pub const NEW: &str = "?";
@@ -274,9 +274,26 @@ pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     is_in.then(|| if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
 }
 
+/// The same place without `..` in it, as Windows reads it, and without a slash at the end.
+pub fn straight(path: &Path) -> PathBuf {
+    let mut all = PathBuf::new();
+    for part in path.components() {
+        match (part, all.components().next_back()) {
+            (Component::ParentDir, Some(Component::Normal(_))) => {
+                all.pop();
+            }
+            // There is nothing above a drive.
+            (Component::ParentDir, Some(Component::RootDir)) => {}
+            _ => all.push(part),
+        }
+    }
+    all
+}
+
 /// Whether an open file closes together with `folder`. What is in the folder that is opened instead stays open.
 pub fn closes_with(path: &Path, folder: &Path, next: Option<&Path>) -> bool {
-    let is_in = |folder: &Path| moved(path, folder, folder).is_some();
+    let path = straight(path);
+    let is_in = |folder: &Path| moved(&path, folder, folder).is_some();
     is_in(folder) && !next.is_some_and(is_in)
 }
 

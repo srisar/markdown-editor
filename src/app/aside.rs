@@ -24,15 +24,17 @@ const WORDS: i32 = 34;
 
 pub(super) struct Asides {
     pub list: RowList,
-    /// The files of everything that was put aside, by the names of their commits.
+    /// The files of everything that was put aside, by the names of their commits, and where the repository is. Another
+    /// folder for the same one has the same commits.
     files: RefCell<HashMap<String, Vec<Kept>>>,
+    root: RefCell<Option<PathBuf>>,
     /// The one that shows its files, and which of these is shown, if it isn't just the first.
     opened: RefCell<String>,
     chosen: Cell<Option<usize>>,
     /// The branches where somebody closed the strip, until the next switch.
-    closed: RefCell<Vec<String>>,
+    closed: RefCell<Vec<(PathBuf, String)>>,
     /// The branch that somebody went to just now, until Git says that it is there.
-    reached: RefCell<Option<String>>,
+    reached: RefCell<Option<(PathBuf, String)>>,
 }
 
 impl Asides {
@@ -42,6 +44,7 @@ impl Asides {
         Ok(Asides {
             list,
             files: RefCell::default(),
+            root: RefCell::default(),
             opened: RefCell::default(),
             chosen: Cell::default(),
             closed: RefCell::default(),
@@ -67,7 +70,7 @@ extern "system" fn list_procedure(
 
 /// A row of the list.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Row {
+pub(super) enum Row {
     /// What was put aside together: its name, and below that where it is from.
     Name(usize),
     About(usize),
@@ -123,29 +126,38 @@ impl App {
 
     /// What Stryk put aside on this branch. Others may keep something there for other reasons.
     pub(super) fn aside_here(&self) -> Option<Aside> {
-        let branch = self.branch_name()?;
-        if self.panel.aside.closed.borrow().contains(&branch) {
+        let here = self.branch_here()?;
+        if self.panel.aside.closed.borrow().contains(&here) {
             return None;
         }
-        self.asides().into_iter().find(|aside| aside.count.is_some() && aside.branch.as_ref() == Some(&branch))
+        self.asides().into_iter().find(|aside| aside.count.is_some() && aside.branch.as_ref() == Some(&here.1))
+    }
+
+    /// The repository that is shown, and its branch.
+    fn branch_here(&self) -> Option<(PathBuf, String)> {
+        self.panel.review.root().zip(self.branch_name())
     }
 
     /// Takes the strip away until somebody comes back to this branch.
     pub(super) fn forget_offer(&self) {
-        self.panel.aside.closed.borrow_mut().extend(self.branch_name());
+        self.panel.aside.closed.borrow_mut().extend(self.branch_here());
         self.arrange();
     }
 
     /// Somebody went to this branch. Once Git says what is there, the strip comes if there is something for it.
-    pub(super) fn offer_on(&self, branch: String) {
-        self.panel.aside.closed.borrow_mut().retain(|closed| *closed != branch);
-        self.panel.aside.reached.replace(Some(branch));
+    pub(super) fn offer_on(&self, root: PathBuf, branch: String) {
+        let place = (root, branch);
+        self.panel.aside.closed.borrow_mut().retain(|closed| *closed != place);
+        self.panel.aside.reached.replace(Some(place));
+        // Git can have said so already, while it still did the rest.
+        self.arrange_strip();
+        self.offer_asides();
     }
 
     /// Git has answered.
     pub(super) fn offer_asides(&self) {
         let reached = &self.panel.aside.reached;
-        if reached.borrow().is_none() || *reached.borrow() != self.branch_name() {
+        if reached.borrow().is_none() || *reached.borrow() != self.branch_here() {
             return;
         }
         reached.take();
@@ -185,7 +197,7 @@ impl App {
         self.panel.aside.files.borrow().get(&aside.id).map(Vec::len)
     }
 
-    fn aside_rows(&self) -> Vec<Row> {
+    pub(super) fn aside_rows(&self) -> Vec<Row> {
         let Some((index, aside)) = self.opened_aside() else { return Vec::new() };
         rows(self.aside_count(), index, self.known_files(&aside).unwrap_or(0))
     }
@@ -197,6 +209,10 @@ impl App {
         if self.opened_aside().is_none() {
             own.opened.replace(first.id.clone());
             own.chosen.set(None);
+        }
+        if *own.root.borrow() != self.panel.review.root() {
+            own.root.replace(self.panel.review.root());
+            own.files.borrow_mut().clear();
         }
         if let Some(root) = self.panel.review.root()
             && all.iter().any(|aside| self.known_files(aside).is_none())
@@ -263,7 +279,10 @@ impl App {
             }
             Some(Row::Name(index) | Row::About(index)) => {
                 if let Some(aside) = self.asides().get(*index) {
-                    own.opened.replace(aside.id.clone());
+                    if own.opened.replace(aside.id.clone()) != aside.id {
+                        // Its first file can be one that was shown before, with another text.
+                        self.panel.review.is_other.set(true);
+                    }
                     own.chosen.set(None);
                     self.fill_asides();
                 }
@@ -479,7 +498,16 @@ impl App {
             None => "Everything is still put aside".into(),
         };
         let (was, has) = if files.len() == 1 { ("was", "has") } else { ("were", "have") };
+        // Git doesn't know a new one that it leaves out on purpose.
+        let is_known = files.iter().any(|file| self.is_changed(&file.path));
+        let is = if files.len() == 1 { "is" } else { "are" };
         let (first, text, note, buttons) = match clash {
+            Clash::Now if !is_known => (
+                format!("{what} {is} there already"),
+                format!("Nothing was overwritten, and nothing was changed. {all}."),
+                "Move what is there now to another place, or delete it, and then try again.",
+                [(IDOK, "Open file"), (IDCANCEL, "Close")],
+            ),
             Clash::Now => (
                 format!("{what} {has} changes now"),
                 format!("They would be overwritten, so nothing was changed. {all}."),
@@ -514,12 +542,19 @@ impl App {
             _ => {
                 let index = if let Answer::File(index) = answer { index } else { 0 };
                 match files.get(index) {
-                    Some(file) if is_here && clash == Clash::Now => self.show_changes_of(&file.path),
+                    Some(file) if is_here && clash == Clash::Now && self.is_changed(&file.path) => {
+                        self.show_changes_of(&file.path);
+                    }
                     Some(file) => self.open_file(&file.path),
                     None => {}
                 }
             }
         }
+    }
+
+    /// Whether a file is in the list of changes.
+    fn is_changed(&self, path: &Path) -> bool {
+        self.panel.review.files.borrow().iter().any(|file| file.path == path)
     }
 
     pub(super) fn delete_chosen(&self) {

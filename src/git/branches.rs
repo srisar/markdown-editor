@@ -64,7 +64,8 @@ fn files_of(common: &Path) -> io::Result<Files> {
     let mut folders = vec![common.join("refs").join("heads")];
     while let Some(folder) = folders.pop() {
         let inside = match std::fs::read_dir(folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            // With tables, there is a file in its place.
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
             inside => inside?,
         };
         for entry in inside {

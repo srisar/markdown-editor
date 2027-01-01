@@ -1,6 +1,8 @@
 //! The question where a folder should open if there is something in the window already.
 use std::cell::Cell;
+use std::path::Path;
 
+use mdcore::explorer::moved;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO, IDOK};
 use windows::core::Result;
@@ -24,15 +26,27 @@ struct Question {
     answer: Cell<Option<Place>>,
 }
 
-/// Returns nothing if the folder shouldn't open after all. `closes` is the name of the folder that would close.
+/// What opening `next` here does to the folder `name` at `root`.
+pub fn closing(name: &str, root: &Path, next: &Path) -> String {
+    let is_in = |one: &Path, other: &Path| moved(one, other, other).is_some();
+    if is_in(root, next) {
+        // They are in the other one as well.
+        format!("Opening it here closes \"{name}\". Its files stay open.")
+    } else if is_in(next, root) {
+        format!("Opening it here closes \"{name}\" and its other files.")
+    } else {
+        format!("Opening it here closes \"{name}\" and its files.")
+    }
+}
+
+/// Returns nothing if the folder shouldn't open after all. `closes` says what would close.
 pub fn ask(owner: HWND, look: Look, name: &str, closes: Option<&str>) -> Result<Option<Place>> {
     let (width, line) = (WIDTH - 2 * PAD, if closes.is_some() { LINE } else { 0 });
     let top = PAD - 6 + FIELD + line + PAD;
     let dialog = Dialog::new(owner, look, "Open folder", WIDTH, top + FIELD + PAD)?;
     dialog.long_label(&format!("Open \"{name}\"?"), PAD, PAD - 6, width)?;
     if let Some(closes) = closes {
-        let text = format!("Opening it here closes \"{closes}\" and its files.");
-        dialog.help(&text, PAD, PAD - 6 + FIELD, width, LINE)?;
+        dialog.help(closes, PAD, PAD - 6 + FIELD, width, LINE)?;
     }
     let right = WIDTH - PAD;
     let here = dialog.button(IDOK.0, "Open here", right - 3 * BUTTON - 16, top, BUTTON)?;
@@ -60,5 +74,18 @@ impl Content for Question {
             _ => return,
         });
         dialog.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_says_what_closes() {
+        let says = |next: &str| closing("site", Path::new("C:/work/site"), Path::new(next));
+        assert_eq!(says("C:/work/other"), "Opening it here closes \"site\" and its files.");
+        assert_eq!(says("C:/work"), "Opening it here closes \"site\". Its files stay open.");
+        assert_eq!(says("C:/work/site/docs"), "Opening it here closes \"site\" and its other files.");
     }
 }

@@ -467,6 +467,8 @@ impl App {
         if self.panel.page.replace(page) == page {
             return;
         }
+        self.panel.review.is_other.set(true);
+        self.arrange_strip();
         if self.panel.is_shown.get() {
             // What was searched for has marks in the text only while it can be seen.
             self.look_up();
@@ -475,6 +477,13 @@ impl App {
             Page::Search => self.arrange_panel(),
             Page::Changes => self.fill_changes(None),
             Page::Aside => self.fill_asides(),
+        }
+    }
+
+    /// The strip can be there now, or not any more. In a low panel, that changes how much room the text has.
+    pub(super) fn arrange_strip(&self) {
+        if self.strip_height() != self.panel.strip.get() && self.panel_height() > 0 {
+            self.arrange();
         }
     }
 
@@ -790,6 +799,7 @@ impl App {
         match part {
             Some(Part::Case) => panel.tip.show(0, places.case, "Match case (Alt+C)"),
             Some(Part::Word) => panel.tip.show(1, places.word, "Whole word (Alt+W)"),
+            Some(Part::Close) if panel.page.get() == Page::Aside => panel.tip.show(2, places.close, "Close"),
             Some(Part::Close) => panel.tip.show(2, places.close, "Close (Esc)"),
             Some(Part::Commit) => panel.tip.show(6, self.commit_places().button, "Commit the ticked files (Ctrl+Enter)"),
             Some(Part::More) => panel.tip.show(3, places.more, "More"),

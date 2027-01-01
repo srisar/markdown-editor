@@ -53,7 +53,8 @@ to the other side, or to close the folder. Drag the edge of the explorer to chan
 elsewhere and documents without a name stay open.
 
 If you open a folder while something else is open, you can choose: **Open here** shows it beside your other files, and
-closes the folder that was open before. **New window** leaves this window as it is.
+closes the folder that was open before and its files. Files that are in the new folder too stay open. **New window**
+leaves this window as it is. For folders that you open from Windows, **File > Settings > Files** says where they open.
 
 **File > Recent folders** has the last ten folders, to go back to another one.
 
@@ -339,13 +340,12 @@ Commit or discard them, and then click **Switch again** in the strip above the l
 
 **Put aside and switch** keeps all your changes for later, also new files, and goes to the other branch. Back on the
 first branch, a strip above the list says so, and **Bring back** in it puts everything where it was. **Put aside** at
-the top of that list shows all that was put aside, also with `git stash` on the command line. There, **Delete** or the
-Del key forgets what you don't need anymore. If a file was changed in the same place since then, nothing happens, and
-Stryk can bring the changes back on a new branch.
+the top of that list, or **View > Put aside**, shows all that was put aside, also with `git stash` on the command line.
+There, **Delete** or the Del key forgets what you don't need anymore. If a file was changed in the same place since
+then, nothing happens, and Stryk can bring the changes back on a new branch.
 
 The first time in each repository, click **Show Git changes** in the status bar and say yes. Only do that for folders you
-trust, as Git follows what is in them. **File > Settings > Files** switches
-it off.
+trust, as Git follows what is in them. **File > Settings > Files** switches it off.
 
 **Go to** lists the headings of markdown, or the functions, classes and other named parts of code. Type a few letters and
 press Enter, or choose one with the arrow keys or the mouse. A number goes to that line, and 12:5 also to the column. If

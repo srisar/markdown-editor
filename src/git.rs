@@ -1,7 +1,7 @@
 //! Asks Git what changed since the last commit, on a thread of its own. It uses the Git that is installed. Without one,
 //! there is nothing to show.
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
@@ -233,6 +233,12 @@ fn checked<T>(look: impl FnOnce(&mut Checked) -> T) -> T {
 }
 
 fn read(root: &Path) -> io::Result<Repository> {
+    read_as(root, false)
+}
+
+/// The same for a change that somebody asked for. `may_run` is whether the filters of the repository are used: without
+/// them, a file can look changed that isn't.
+fn read_as(root: &Path, may_run: bool) -> io::Result<Repository> {
     // Git would run programs that the repository names. Just opening a folder must not do that.
     let mut off = Vec::new();
     let Looked { filters, common, .. } = look_into(root)?;
@@ -243,7 +249,12 @@ fn read(root: &Path) -> io::Result<Repository> {
     let status = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=all"];
     let (answer, asides) = std::thread::scope(|scope| {
         let asides = scope.spawn(|| aside::all(root, &common));
-        (run(root, &off, &status), asides.join().unwrap_or_default())
+        let answer = if may_run {
+            plain(root).args(["-c", "core.fsmonitor=false"]).args(status).stdin(Stdio::null()).output().map_err(why_not)
+        } else {
+            run(root, &off, &status)
+        };
+        (answer, asides.join().unwrap_or_default())
     });
     let answer = answer?;
     if !answer.status.success() {
@@ -407,7 +418,11 @@ fn why_not(error: io::Error) -> io::Error {
 
 /// Git for a question that must not change or start anything.
 fn asking(root: &Path, options: &[String], arguments: &[&str]) -> Command {
-    let mut command = with(direct(), root);
+    let (program, path) = direct();
+    let mut command = with(program.as_os_str(), root);
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
     let always = ["core.fsmonitor=false", "core.hooksPath=NUL", "safe.bareRepository=explicit", "core.quotePath=false"];
     for option in always.into_iter().chain(options.iter().map(String::as_str)) {
         command.args(["-c", option]);
@@ -578,8 +593,11 @@ fn work(root: &Path, action: &Action) -> Result<(), String> {
             with(&["add"], new)?;
             with(&["commit", "--quiet", "--only", "-m", message], files)
         }
-        Action::Switch(name) => command(root, &["switch", "--quiet", "--no-guess", name], &[]),
-        Action::Create(name) => command(root, &["switch", "--quiet", "--create", name], &[]),
+        Action::Switch(name) => {
+            aside::can_go(root, &format!("refs/heads/{name}"))?;
+            go_to(root, name, &["--no-guess", name])
+        }
+        Action::Create(name) => go_to(root, name, &["--create", name]),
         Action::Restore { files, new } => {
             with(&["rm", "--quiet", "--cached", "--ignore-unmatch"], new)?;
             with(&["restore", "--source=HEAD", "--staged", "--worktree"], files)
@@ -589,16 +607,30 @@ fn work(root: &Path, action: &Action) -> Result<(), String> {
     }
 }
 
+/// Goes to a branch.
+fn go_to(root: &Path, branch: &str, arguments: &[&str]) -> Result<(), String> {
+    let Err(why) = command(root, &[&["switch", "--quiet"], arguments].concat(), &[]) else { return Ok(()) };
+    // A hook can fail after Git did all of it, and then Git says that it failed too.
+    let is_there = || {
+        let answer = run(root, &[], &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        answer.is_ok_and(|answer| String::from_utf8_lossy(&answer.stdout).trim_end() == branch)
+    };
+    if !why.contains("already exists") && is_there() { Ok(()) } else { Err(why) }
+}
+
 /// Those of the files that the next commit wouldn't have anymore, although they are still there.
 fn taken_out(root: &Path, files: &[String]) -> Result<Vec<String>, String> {
+    Ok(all_taken_out(root)?.into_iter().filter(|file| files.contains(file)).collect())
+}
+
+fn all_taken_out(root: &Path) -> Result<Vec<String>, String> {
     let list = ["diff", "--cached", "--name-only", "--diff-filter=D", "--find-renames", "--no-ext-diff", "-z"];
     let answer = run(root, &[], &list).map_err(|error| error.to_string())?;
     if !answer.status.success() {
         return Err(String::from_utf8_lossy(&answer.stderr).into_owned());
     }
     let all = String::from_utf8_lossy(&answer.stdout);
-    let is_out = |file: &&str| files.iter().any(|own| own == file) && is_there(root, file);
-    Ok(all.split_terminator('\0').filter(is_out).map(str::to_string).collect())
+    Ok(all.split_terminator('\0').filter(|file| is_there(root, file)).map(str::to_string).collect())
 }
 
 /// Runs Git as it is set up, with the hooks and filters of the repository, which a commit may need. Only for what
@@ -653,10 +685,20 @@ fn program() -> &'static OsStr {
     .as_os_str()
 }
 
-/// The same Git for questions, in half the time if `program` only starts another one.
-fn direct() -> &'static OsStr {
-    static DIRECT: OnceLock<PathBuf> = OnceLock::new();
-    DIRECT.get_or_init(|| behind(Path::new(program())).unwrap_or_else(|| program().into())).as_os_str()
+/// The same Git for questions, in half the time if `program` only starts another one. That one also says where the
+/// other programs of Git are, which filters can need, so this is done here.
+fn direct() -> &'static (PathBuf, Option<OsString>) {
+    static DIRECT: OnceLock<(PathBuf, Option<OsString>)> = OnceLock::new();
+    DIRECT.get_or_init(|| {
+        let real = behind(Path::new(program())).and_then(|real| {
+            let own = real.parent()?.to_path_buf();
+            let others = own.parent()?.with_file_name(r"usr\bin");
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let path = std::env::join_paths([own, others].into_iter().chain(std::env::split_paths(&path))).ok()?;
+            Some((real, Some(path)))
+        });
+        real.unwrap_or_else(|| (program().into(), None))
+    })
 }
 
 /// Git for Windows has a small program in the path. It finds the other programs of Git, which only a change needs, and
@@ -882,6 +924,18 @@ pub(crate) mod tests {
         make(r"mingw64\bin\git.exe");
         assert_eq!(behind(&small), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_real_program_finds_the_others() {
+        // Filters that are set up for all repositories need them, such as those for large files.
+        if behind(Path::new(program())).is_none() {
+            return;
+        }
+        let command = asking(Path::new("."), &[], &[]);
+        let path = command.get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, path)| path).unwrap();
+        let has = |name: &str| std::env::split_paths(path).any(|folder| folder.join(name).is_file());
+        assert!(has("sh.exe") && Path::new(command.get_program()).parent().is_some_and(|it| it.ends_with("bin")));
     }
 
     #[test]

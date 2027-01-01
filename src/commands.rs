@@ -49,6 +49,8 @@ pub const COPY_LINK: u16 = 333;
 pub const SPACES: u16 = 70;
 /// Shows or hides the lines at the indentation of code.
 pub const INDENT_LINES: u16 = 335;
+/// The page of the panel with what was put aside.
+pub const ASIDES: u16 = 336;
 /// What the document is shown as.
 pub const PLAIN: u16 = 71;
 pub const MARKDOWN: u16 = 72;

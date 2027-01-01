@@ -55,11 +55,18 @@ fn strip_text(left: usize, branch: &str) -> String {
 }
 
 /// What the dialog says about the button that puts all aside. `all` is how many files changed, if that is known.
-fn aside_note(blocking: usize, all: Option<usize>, branch: &str) -> String {
+/// Without a branch, there is none to come back to.
+fn aside_note(blocking: usize, all: Option<usize>, branch: Option<&str>) -> String {
     let only = if blocking == 1 { "this one" } else { &format!("these {blocking}") };
     match all.filter(|all| *all > blocking) {
-        Some(all) => format!("“Put aside” keeps all {all} changed files of {branch} for later, not only {only}."),
-        None => format!("“Put aside” keeps all your changes for later, until you are back on {branch}."),
+        Some(all) => {
+            let of = branch.map_or(String::new(), |branch| format!(" of {branch}"));
+            format!("“Put aside” keeps all {all} changed files{of} for later, not only {only}.")
+        }
+        None => {
+            let until = branch.map_or(String::new(), |branch| format!(", until you are back on {branch}"));
+            format!("“Put aside” keeps all your changes for later{until}.")
+        }
     }
 }
 
@@ -88,7 +95,8 @@ impl App {
         };
         let is_shown = self.panel.review.root().as_ref() == Some(&root);
         let all = is_shown.then(|| self.panel.review.count());
-        let note = aside_note(files.len(), all, &self.branch_name().unwrap_or("this branch".into()));
+        let here = self.branch_name().filter(|_| is_shown && self.is_on_branch());
+        let note = aside_note(files.len(), all, here.as_deref());
         let buttons: [(MESSAGEBOX_RESULT, &str); 3] =
             [(IDYES, "Put aside and switch"), (IDOK, "Show changes"), (IDCANCEL, "Close")];
         let answer = self.ask_about(&Message {
@@ -102,7 +110,8 @@ impl App {
             main: IDYES,
         });
         if answer == Answer::Button(IDYES) {
-            return self.act(root, Action::PutAside(branch.to_string()));
+            // Something can have been typed since then.
+            return self.switch_to(root, Action::PutAside(branch.to_string()));
         }
         let chosen = match answer {
             Answer::File(index) => blocking.get(index),
@@ -229,11 +238,13 @@ mod tests {
 
     #[test]
     fn the_dialog_says_what_is_put_aside() {
-        let all = aside_note(2, Some(8), "main");
+        let all = aside_note(2, Some(8), Some("main"));
         assert_eq!(all, "“Put aside” keeps all 8 changed files of main for later, not only these 2.");
-        assert!(aside_note(1, Some(2), "main").ends_with("not only this one."));
+        assert!(aside_note(1, Some(2), Some("main")).ends_with("not only this one."));
         let same = "“Put aside” keeps all your changes for later, until you are back on main.";
-        assert_eq!((aside_note(2, Some(2), "main").as_str(), aside_note(2, None, "main").as_str()), (same, same));
+        assert_eq!([Some(2), None].map(|all| aside_note(2, all, Some("main"))), [same, same]);
+        // Another repository can be in front by now, or there is no branch.
+        assert_eq!(aside_note(2, None, None), "“Put aside” keeps all your changes for later.");
     }
 
     #[test]

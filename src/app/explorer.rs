@@ -493,6 +493,14 @@ impl App {
     /// something in this window. Returns whether the folder is open here now.
     pub(super) fn open_wanted_folder(&self, folder: &Path, files: &[PathBuf]) -> bool {
         let folder: PathBuf = folder.components().collect();
+        if self.shows_guide() {
+            // Folders are for the windows with documents, and what came with this one goes there too.
+            let all = std::iter::once(folder.as_path()).chain(files.iter().map(PathBuf::as_path));
+            if let Err(error) = self.open_another(all) {
+                self.notify(&format!("Can't open a window: {error}"));
+            }
+            return false;
+        }
         let root = self.folder_root();
         let is_same = |root: &PathBuf| tree::moved(&folder, root, root).as_ref() == Some(root);
         // One that isn't there any more has nothing to show.
@@ -501,7 +509,7 @@ impl App {
         let mut place = Place::Here;
         if is_used && !root.as_ref().is_some_and(is_same) {
             let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-            let closes = root.as_deref().map(name);
+            let closes = root.as_deref().map(|root| folder_box::closing(&name(root), root, &folder));
             match folder_box::ask(self.hwnd, self.menu_look(), &name(&folder), closes.as_deref()) {
                 Ok(Some(answer)) => place = answer,
                 Ok(None) => return false,

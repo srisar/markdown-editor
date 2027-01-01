@@ -2618,8 +2618,10 @@ impl App {
                 menu.separator();
                 let files = self.explorer_state();
                 menu.item(cmd::EXPLORER, "Explorer\tCtrl+Shift+B", files.is_some(), files == Some(true));
-                let shows_changes = self.is_page_shown(panel::Page::Changes) || self.is_page_shown(panel::Page::Aside);
+                let shows_changes = self.is_page_shown(panel::Page::Changes);
                 menu.item(cmd::SHOW_CHANGES, "Changed files\tCtrl+Shift+G", self.has_repository(), shows_changes);
+                let shows_asides = self.is_page_shown(panel::Page::Aside);
+                menu.item(cmd::ASIDES, "Put aside…", self.aside_count() > 0, shows_asides);
                 let has_branches = self.has_repository() && !self.may_trust_git();
                 menu.item(cmd::BRANCHES, "Branches…", has_branches, false);
                 menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
