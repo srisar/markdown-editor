@@ -255,9 +255,9 @@ fn can_be_kept(own: &Repository, mut out: Vec<String>, hidden: Vec<String>) -> R
     if !hidden.is_empty() {
         return Err(format!(
             "Git was told not to look at changes in these files (assume-unchanged), and would overwrite them:\n\n{}\n\n\
-             Nothing was changed. This makes Git look at one again:\ngit update-index --no-assume-unchanged \"{}\"",
-            hidden.join("\n"),
-            hidden[0]
+             Nothing was changed. This makes Git look at one again:\ngit update-index --no-assume-unchanged <file>",
+            // Not as a part of the command: a name can have something in it that a command line would run.
+            hidden.join("\n")
         ));
     }
     Ok(())
@@ -317,8 +317,12 @@ fn other_ones(root: &Path, files: Vec<(String, String)>, how: &[&str]) -> Result
     Ok(files.into_iter().filter(|(before, _)| now.next() != Some(before.as_str())).collect())
 }
 
-/// The files in a folder, if all of them are in this list and there is at least one.
+/// The files in a folder, if all of them are in this list and there is at least one. A link isn't a folder here, as
+/// reading it would go to where it leads.
 fn only_these(root: &Path, folder: &Path, list: &HashSet<String>) -> Option<Vec<String>> {
+    if !folder.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
     let mut files = Vec::new();
     for entry in folder.read_dir().ok()? {
         let entry = entry.ok()?;
@@ -403,8 +407,10 @@ fn apply(root: &Path, aside: &Aside) -> Result<bool, Failed> {
             let is_own = is_unknown(kept) || !deleted.contains(&file.to_lowercase());
             return vec![(file, is_own)];
         }
-        let Ok(about) = kept.file.path.symlink_metadata() else { return Vec::new() };
-        match only_these(root, &kept.file.path, &deleted).filter(|_| about.is_dir()) {
+        if kept.file.path.symlink_metadata().is_err() {
+            return Vec::new();
+        }
+        match only_these(root, &kept.file.path, &deleted) {
             Some(files) => files.into_iter().map(|file| (file, false)).collect(),
             None => vec![(name(kept), is_unknown(kept))],
         }
@@ -924,6 +930,9 @@ mod tests {
         let path = root.join("led").join("deep").join("a.txt");
         assert_eq!(is_free(&root, [path.as_path()].into_iter()), Ok(()));
         assert_eq!(count_lines(&root, &path), None);
+        let list = HashSet::from(["led/deep/a.txt".to_string(), "src/a.txt".into()]);
+        assert_eq!(only_these(&root, &root.join("led"), &list), None);
+        assert_eq!(only_these(&root, &root.join("src"), &list), Some(vec!["src/a.txt".to_string()]));
         drop(busy);
         std::fs::remove_dir(root.join("led")).unwrap();
         std::fs::remove_dir_all(&place).unwrap();
