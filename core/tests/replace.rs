@@ -104,8 +104,14 @@ fn what_was_left_out_stays_so_in_the_next_search() {
     let mut before = results(&texts);
     before.leave_out(0, Some(1), true);
     before.leave_out(2, None, true);
-    let mut left_out = before.left_out();
+    let mut left_out = before.left_out(Vec::new());
     let mut now = results(&[("b", "city"), ("C", "city")]);
+    now.leave_out_again(&mut left_out);
+    assert_eq!((now.chosen(), left_out.len()), ((1, 1), 1));
+    // Another search starts before this one is done.
+    left_out = now.left_out(left_out);
+    assert_eq!(left_out.len(), 2);
+    now = results(&[("b", "city"), ("C", "city")]);
     now.leave_out_again(&mut left_out);
     assert_eq!((now.chosen(), left_out.len()), ((1, 1), 1));
     now.add("a".into(), found("city\n\nb city"));

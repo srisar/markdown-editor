@@ -42,6 +42,17 @@ fn it_goes_on_in_the_next_piece() {
 }
 
 #[test]
+fn whole_pixels_leave_no_gaps() {
+    let late = Row { top: 25.0, ..row(1, 0.0, 90.0) };
+    let early = Row { top: 47.0, ..row(2, 0.0, 90.0) };
+    let rows = joined(&[row(0, 0.0, 90.0), late, early]);
+    assert_eq!(rows.iter().map(|row| row.bottom).collect::<Vec<_>>(), [25.0, 47.0, 72.0]);
+    // Another paragraph.
+    let apart = Row { top: 28.0, ..row(1, 0.0, 90.0) };
+    assert_eq!(joined(&[row(0, 0.0, 90.0), apart])[0].bottom, 24.0);
+}
+
+#[test]
 fn parts_of_a_line_are_joined() {
     let parts = [row(1, 0.0, 20.0), row(0, 30.0, 60.0), row(0, 0.0, 30.2), row(0, 80.0, 90.0)];
     assert_eq!(joined(&parts), [row(0, 0.0, 60.0), row(0, 80.0, 90.0), row(1, 0.0, 20.0)]);

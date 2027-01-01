@@ -1234,6 +1234,8 @@ impl State {
     fn draw(&mut self) -> Result<()> {
         self.ensure_target()?;
         self.settle();
+        // The shape of what is selected depends on the block below.
+        self.walk(|_, _, _, _| None::<()>);
         let Some(target) = self.gfx.target.clone() else { return Ok(()) };
         let left = self.column_x();
         unsafe {

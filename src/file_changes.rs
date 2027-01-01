@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use mdcore::folder_search::{Line, Query};
 use mdcore::replace::{State, Undo, apply};
 use mdcore::text;
-use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, HWND};
+use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED, HWND, WIN32_ERROR};
 
 use crate::file_work::long;
 use crate::files;
@@ -18,7 +19,13 @@ use crate::folder::send;
 /// Why nothing was done in a text.
 pub const IS_OTHER: &str = "it was changed since the search";
 pub const WAS_CHANGED: &str = "it was changed since then";
+const NO_TEXT: &str = "it isn't a text file";
+const IS_IN_USE: &str = "another program uses it";
 const NO_ENCODING: &str = "its encoding can't hold the new text";
+
+/// How long to wait before trying a file again that another program has open, such as one that looks for viruses. Most
+/// have it open for a moment only.
+const PAUSES: [Duration; 3] = [Duration::from_millis(20), Duration::from_millis(60), Duration::from_millis(120)];
 
 /// What is looked for, and what to put there.
 pub struct New {
@@ -94,18 +101,21 @@ pub struct Done {
     /// How many matches were replaced or taken back, and in how many files.
     pub count: (usize, usize),
     pub failed: Vec<Failed>,
+    /// In how many tabs the text isn't saved now.
+    pub unsaved: usize,
 }
 
 impl Done {
     pub fn one(path: PathBuf, edit: Edit) -> Done {
         let changed = edit.undo.into_iter().map(|undo| (path.clone(), undo)).collect();
-        Done { changed, count: (edit.count, 1), failed: Vec::new() }
+        Done { changed, count: (edit.count, 1), ..Default::default() }
     }
 
     pub fn add(&mut self, other: Done) {
         self.changed.extend(other.changed);
         self.count = (self.count.0 + other.count.0, self.count.1 + other.count.1);
         self.failed.extend(other.failed);
+        self.unsaved += other.unsaved;
     }
 }
 
@@ -126,7 +136,15 @@ fn work(files: Vec<(PathBuf, What)>) -> Done {
             let index = next.fetch_add(1, Ordering::Relaxed);
             let Some((file, slot)) = files.get(index).zip(slots.get(index)) else { return };
             let Some((path, what)) = file.lock().ok().and_then(|mut file| file.take()) else { continue };
-            let done = match rewrite(&path, &what) {
+            let mut result = rewrite(&path, &what);
+            for pause in PAUSES {
+                if !result.as_ref().is_err_and(|why| why == IS_IN_USE) {
+                    break;
+                }
+                std::thread::sleep(pause);
+                result = rewrite(&path, &what);
+            }
+            let done = match result {
                 Ok(edit) => Done::one(path, edit),
                 Err(why) => what.failed(path, why),
             };
@@ -155,9 +173,13 @@ fn rewrite(path: &Path, what: &What) -> Result<Edit, String> {
     };
     let bytes = std::fs::read(&real).map_err(reason)?;
     if !text::is_text(&bytes) {
-        return Err(IS_OTHER.into());
+        return Err(NO_TEXT.into());
     }
     let (before, encoding) = text::decode(&bytes);
+    if encoding == text::Encoding::Windows1252 && before.contains('\0') {
+        // UTF-16 that is damaged. To change one letter would shift all others by a byte.
+        return Err(NO_TEXT.into());
+    }
     let edit = what.edit(&before)?;
     if !edit.edits.is_empty() {
         let (bytes, used) = text::encode(&apply(&before, &edit.edits), encoding);
@@ -172,11 +194,14 @@ fn rewrite(path: &Path, what: &What) -> Result<Edit, String> {
     Ok(edit)
 }
 
+/// What Windows says about a file that is open, and about one that can't be put aside.
+const IN_USE: [WIN32_ERROR; 2] = [ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED];
+
 fn reason(error: io::Error) -> String {
     match error.kind() {
         ErrorKind::NotFound => "it isn't there any more".into(),
         ErrorKind::PermissionDenied => "it is protected from changes".into(),
-        _ if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => "another program uses it".into(),
+        _ if IN_USE.iter().any(|number| error.raw_os_error() == Some(number.0 as i32)) => IS_IN_USE.into(),
         _ => error.to_string(),
     }
 }
@@ -235,6 +260,48 @@ mod tests {
         assert_eq!((done.failed[0].why.as_str(), done.failed[0].undo.is_none()), (WAS_CHANGED, true));
         (0..3).for_each(|index| assert_eq!(read(index), before[index].1));
         assert_eq!(read(3), "Dörfer!".as_bytes());
+        clean(&paths);
+    }
+
+    #[test]
+    fn what_is_not_quite_a_text_stays_as_it_is() {
+        // UTF-16 that ends in the middle of a letter, and something else after a start that is text.
+        let cut: Vec<u8> = "\u{FEFF}ab".encode_utf16().flat_map(u16::to_le_bytes).chain([b'a']).collect();
+        let late = [&[b'a'; 9000][..], &b"\0"[..]].concat();
+        let jobs = files("no-text", "xy", &[("cut", &cut), ("late", &late)]);
+        let paths: Vec<_> = jobs.iter().map(|(path, _)| path.clone()).collect();
+        let query = Query::new("a", false, false).unwrap();
+        let again = |(path, _): (PathBuf, What)| {
+            let lines = query.lines(&text::decode(&std::fs::read(&path).unwrap()).0, 100).lines;
+            let new = Arc::new(New { query: Query::new("a", false, false).unwrap(), with: "xy".into() });
+            (path, What::Replace(Chosen { left_out: vec![false; lines.len()], lines, most: 100, new }))
+        };
+        let done = work(jobs.into_iter().map(again).collect());
+        let why: Vec<_> = done.failed.iter().map(|failed| failed.why.as_str()).collect();
+        assert_eq!(why, [NO_TEXT, NO_TEXT]);
+        assert_eq!((std::fs::read(&paths[0]).unwrap(), std::fs::read(&paths[1]).unwrap()), (cut, late));
+        clean(&paths);
+    }
+
+    #[test]
+    fn a_file_that_is_read_by_another_program_is_tried_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let jobs = files("busy", "town", &[("a", b"city"), ("b", b"city")]);
+        let paths: Vec<_> = jobs.iter().map(|(path, _)| path.clone()).collect();
+        // As most programs open a file: others may change it, but not put another one in its place.
+        let open = |path: &Path| std::fs::OpenOptions::new().read(true).share_mode(3).open(path).unwrap();
+        let (soon, always) = (open(&paths[0]), open(&paths[1]));
+        let closes = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(soon);
+        });
+        let done = work(jobs);
+        closes.join().unwrap();
+        let why: Vec<_> = done.failed.iter().map(|failed| failed.why.as_str()).collect();
+        assert_eq!((done.count, why), ((1, 1), vec!["another program uses it"]));
+        drop(always);
+        let read = |index: usize| std::fs::read(&paths[index]).unwrap();
+        assert_eq!((read(0), read(1)), (b"town".to_vec(), b"city".to_vec()));
         clean(&paths);
     }
 

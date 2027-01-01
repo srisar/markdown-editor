@@ -159,7 +159,8 @@ impl Ticker {
                 }
                 if !is_asked.swap(true, Ordering::Relaxed) {
                     let window = Some(HWND(window as _));
-                    let _ = unsafe { PostMessageW(window, WM_FRAME, WPARAM(0), LPARAM(0)) };
+                    let is_sent = unsafe { PostMessageW(window, WM_FRAME, WPARAM(0), LPARAM(0)) }.is_ok();
+                    is_asked.fetch_and(is_sent, Ordering::Relaxed);
                 }
             }
         };

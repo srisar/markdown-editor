@@ -472,7 +472,9 @@ impl Results {
     }
 
     /// What is left out, to do that again after the next search.
-    pub fn left_out(&self) -> Vec<LeftOut> {
+    /// Which lines are left out. Those in `before` still count for files that aren't found again yet.
+    pub fn left_out(&self, mut before: Vec<LeftOut>) -> Vec<LeftOut> {
+        before.retain(|old| self.file_at(&old.path).is_none());
         let files = self.files.iter().filter(|file| file.left_out.contains(&true));
         files
             .map(|file| LeftOut {
@@ -480,6 +482,7 @@ impl Results {
                 lines: file.lines.clone(),
                 left_out: file.left_out.clone(),
             })
+            .chain(before)
             .collect()
     }
 

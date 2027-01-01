@@ -5,7 +5,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use mdcore::insert::free_name;
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
+use windows::Win32::Foundation::WIN32_ERROR;
+use windows::Win32::Storage::FileSystem::{
+    GetDriveTypeW, MOVE_FILE_FLAGS, MoveFileExW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+};
 use windows::core::{HSTRING, PCWSTR};
 
 /// What Windows calls a drive that is on another computer.
@@ -115,13 +118,48 @@ pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// The same, but leaves the file as it is if that isn't possible.
 pub fn swap(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = temporary_name(target);
-    let written = write_new(&temporary, bytes).and_then(|()| {
-        if target.exists() { replace(target, &temporary) } else { std::fs::rename(&temporary, target) }
-    });
-    if written.is_err() {
+    if let Err(error) = write_new(&temporary, bytes) {
         let _ = std::fs::remove_file(&temporary);
+        return Err(error);
     }
-    written
+    if target.exists() {
+        return replace(target, &temporary).or_else(|error| settle(target, &temporary, error));
+    }
+    std::fs::rename(&temporary, target).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
+}
+
+/// After a file couldn't be replaced. Windows can stop halfway, for example if another program opens the new file at
+/// that moment. Then the old one is gone, and the new one is the only one with the text.
+fn settle(target: &Path, temporary: &Path, error: io::Error) -> io::Result<()> {
+    for pause in [0, 20, 100, 500] {
+        std::thread::sleep(Duration::from_millis(pause));
+        match target.try_exists() {
+            Ok(true) => {
+                let _ = std::fs::remove_file(temporary);
+                return Err(error);
+            }
+            // This doesn't replace a file that somebody else has put there meanwhile.
+            Ok(false) if rename_new(temporary, target).is_ok() => return Ok(()),
+            _ => {}
+        }
+    }
+    let name = temporary.file_name().unwrap_or_default().to_string_lossy();
+    Err(io::Error::other(format!("its text is in {name} now ({error})")))
+}
+
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (HSTRING::from(from), HSTRING::from(to));
+    unsafe { MoveFileExW(&from, &to, MOVE_FILE_FLAGS(0)) }.map_err(plain)
+}
+
+/// The error with the number that the functions for files of `std` give it.
+fn plain(error: windows::core::Error) -> io::Error {
+    match WIN32_ERROR::from_error(&error) {
+        Some(number) => io::Error::from_raw_os_error(number.0 as i32),
+        None => io::Error::other(error),
+    }
 }
 
 /// Puts a picture into `folder` and returns where it went. An existing file is never
@@ -162,13 +200,36 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 fn replace(target: &Path, replacement: &Path) -> io::Result<()> {
     let (target, replacement) = (HSTRING::from(target), HSTRING::from(replacement));
     let flags = REPLACEFILE_IGNORE_MERGE_ERRORS;
-    unsafe { ReplaceFileW(&target, &replacement, PCWSTR::null(), flags, None, None) }
-        .map_err(io::Error::other)
+    unsafe { ReplaceFileW(&target, &replacement, PCWSTR::null(), flags, None, None) }.map_err(plain)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_not_lost_if_windows_stops_halfway() {
+        let dir = folder("halfway");
+        let (target, temporary) = (dir.join("a.txt"), dir.join(".a.txt.1.tmp"));
+        let error = || io::Error::other("stopped");
+        std::fs::write(&temporary, "new").unwrap();
+        assert!(settle(&target, &temporary, error()).is_ok());
+        assert_eq!((std::fs::read(&target).unwrap(), temporary.exists()), (b"new".to_vec(), false));
+        // The old one is still there.
+        std::fs::write(&temporary, "newer").unwrap();
+        assert_eq!(settle(&target, &temporary, error()).unwrap_err().to_string(), "stopped");
+        assert_eq!((std::fs::read(&target).unwrap(), temporary.exists()), (b"new".to_vec(), false));
+        // Another program keeps the new one from getting its name.
+        std::fs::remove_file(&target).unwrap();
+        std::fs::write(&temporary, "newest").unwrap();
+        use std::os::windows::fs::OpenOptionsExt;
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&temporary).unwrap();
+        let told = settle(&target, &temporary, error()).unwrap_err().to_string();
+        assert_eq!(told, "its text is in .a.txt.1.tmp now (stopped)");
+        drop(lock);
+        assert_eq!(std::fs::read(&temporary).unwrap(), b"newest");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn it_does_not_wait_for_other_computers() {

@@ -108,7 +108,7 @@ fn counted(count: usize, one: &str, more: &str) -> String {
     format!("{} {}", with_commas(count), if count == 1 { one } else { more })
 }
 
-/// What was done. `unsaved` is the number of tabs in which something was replaced.
+/// What was done. `unsaved` is the number of tabs with text that isn't saved now.
 fn tell(is_back: bool, count: (usize, usize), unsaved: usize, failed: &[(String, String)]) -> Told {
     let what = format!("{} in {}", counted(count.0, "match", "matches"), counted(count.1, "file", "files"));
     let mut text = match (is_back, count.1) {
@@ -220,7 +220,6 @@ impl App {
         if files.is_empty() {
             return self.notify("Tick the matches to replace first");
         }
-        replace.changed.take();
         let files = files.into_iter().map(|(path, chosen)| (path, What::Replace(chosen), false));
         self.change_files(files.collect(), false);
     }
@@ -318,7 +317,7 @@ impl App {
                 self.write(&path);
             }
         }
-        Done::one(path, edit)
+        Done { unsaved: self.modified() as usize, ..Done::one(path, edit) }
     }
 
     /// Takes it back as Ctrl+Z does, after which a text that was saved is so again. Only if that does exactly this.
@@ -341,7 +340,6 @@ impl App {
         replace.wait();
         replace.is_running.set(false);
         let (mut all, is_back) = (replace.in_tabs.take(), replace.is_back.get());
-        let unsaved = all.changed.len();
         let mut changed: Vec<_> =
             all.changed.drain(..).map(|(path, undo)| Changed { path, undo, is_saved: false }).collect();
         all.add(done);
@@ -352,8 +350,11 @@ impl App {
             failed.push((name, why));
             changed.extend(undo.map(|undo| Changed { path, undo, is_saved: true }));
         }
-        replace.changed.replace(changed);
-        let told = tell(is_back, all.count, unsaved, &failed);
+        // If nothing was replaced, the last time before can still be taken back.
+        if is_back || !changed.is_empty() {
+            replace.changed.replace(changed);
+        }
+        let told = tell(is_back, all.count, all.unsaved, &failed);
         let is_seen = self.is_page_shown(Page::Search);
         self.notify(if is_seen { "" } else { &told.text });
         self.set_told(Some(told));

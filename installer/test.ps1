@@ -49,6 +49,12 @@ foreach ($key in $menu, $folderMenu) {
 }
 $types = Get-Associations
 Check 'offered as default app' ($types.'.md' -eq 'MarkdownEditor.Document' -and $types.'.txt' -eq 'MarkdownEditor.Text')
+# What opens a file without the tick for source code stays as it is, such as what runs a .js file.
+function Test-SourceEntry([string]$ending) {
+    (Get-Item "HKCU:\Software\Classes\$ending\OpenWithProgids" -ErrorAction Ignore).Property -contains 'Stryk.Source'
+}
+Check 'no source files without the tick' (
+    -not $types.'.rs' -and -not $types.'.js' -and -not (Test-SourceEntry .rs) -and -not (Test-SourceEntry .js))
 
 $running = Start-Process $exe -PassThru
 $null = $running.Handle # Keeps the exit code available.
@@ -64,6 +70,8 @@ Remove-Item -LiteralPath $menu, $folderMenu -Recurse
 Set-ItemProperty 'HKCU:\Software\Stryk' RightClickMenu off
 Invoke-Quietly $Setup
 Check 'update leaves the right-click menu switched off' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $true)
+Invoke-Quietly $Setup '/MERGETASKS=!openfiles'
+Check 'another task leaves it switched off too' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $true)
 Remove-ItemProperty 'HKCU:\Software\Stryk' RightClickMenu
 Invoke-Quietly $Setup
 Check 'right-click menu back' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $false)
@@ -95,6 +103,11 @@ $kept = '.bat', '.cmd', '.ps1', '.py', '.html' | ForEach-Object { Get-Opener $_ 
 Check 'leaves what runs as it is' ($kept -notcontains 'Stryk.Source')
 $types = Get-Associations
 Check 'offered for source files' ($types.'.rs' -eq 'Stryk.Source' -and $types.'.js' -eq 'Stryk.Source')
+Check 'offered under Open with for source files' ((Test-SourceEntry .rs) -and (Test-SourceEntry .js))
+Invoke-Quietly $Setup '/TASKS=rightclick,openfiles'
+Check 'source files given back without the tick' ((Get-Opener .css) -eq 'Other.Sheet' -and -not (Get-Opener .rs) -and
+    -not (Test-SourceEntry .js) -and -not (Get-Associations).'.js')
+Invoke-Quietly $Setup '/TASKS=rightclick,openfiles,opensources'
 Check 'not offered as default app for what runs' (-not $types.'.bat' -and -not $types.'.cmd' -and -not $types.'.py')
 # With such an entry, Windows asks at a double click instead of running the file.
 Check 'not offered under Open with for what runs' (
@@ -122,6 +135,8 @@ Check 'program removed' (-not (Test-Path $app))
 Check 'Start menu entry removed' (-not (Test-Path $shortcut))
 Check 'files given back at the end' ((Get-Opener .md) -eq 'Other.Document' -and -not (Get-Opener .txt))
 Check 'source files given back at the end' ((Get-Opener .css) -eq 'Other.Sheet' -and -not (Get-Opener .rs))
+Check 'no keys left for source files' (-not (Test-Path 'HKCU:\Software\Classes\.rs') -and
+    -not (Test-Path 'HKCU:\Software\Classes\.css\OpenWithProgids'))
 Check 'file type removed' (-not (Test-Path $command) -and -not (Test-OpenWith))
 Check 'right-click menu removed' (
     (Test-Path -LiteralPath $menu, $folderMenu) -notcontains $true -and -not (Test-Path $anyFile))

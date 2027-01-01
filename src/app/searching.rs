@@ -421,10 +421,14 @@ impl App {
         };
         let back = || {
             let results = search.results.borrow();
-            let closed = results.files().iter().filter(|file| !file.is_open).map(|file| file.path.clone()).collect();
-            let selected = search.list.selected().and_then(|row| search.place_of(row));
-            let left_out = results.left_out();
-            Back { selected, first: search.list.scroll().first, closed, left_out }
+            // If the last search isn't done, not everything is there again.
+            let before = search.back.take();
+            let first = before.as_ref().map_or(search.list.scroll().first, |back| back.first);
+            let (was_selected, mut closed, left_out) =
+                before.map(|back| (back.selected, back.closed, back.left_out)).unwrap_or_default();
+            closed.extend(results.files().iter().filter(|file| !file.is_open).map(|file| file.path.clone()));
+            let selected = search.list.selected().and_then(|row| search.place_of(row)).or(was_selected);
+            Back { selected, first, closed, left_out: results.left_out(left_out) }
         };
         let are_others = !is_same || search.are_others.get();
         search.back.replace((!are_others).then(back));

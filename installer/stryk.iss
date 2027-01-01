@@ -104,14 +104,18 @@ Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueN
 Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "{#FileType}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".txt"; ValueData: "{#TextType}"
 Root: HKA; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: string; ValueName: "{#TextType}"; ValueData: ""; Flags: uninsdeletevalue
-; The same two for each ending of source code.
+; The same two for each ending of source code, but only with the tick. Or Windows would ask at a double click on a .js
+; file, which it runs otherwise.
 #define Ending
 #define Rest
 #sub OfferSource
   #expr Ending = Copy(Rest, 1, Pos(" ", Rest) - 1)
 #if Pos(" " + Ending + " ", " " + Kept + " ") == 0
-Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: "{#Ending}"; ValueData: "{#SourceType}"
-Root: HKA; Subkey: "Software\Classes\{#Ending}\OpenWithProgids"; ValueType: string; ValueName: "{#SourceType}"; ValueData: ""; Flags: uninsdeletevalue
+; The first two are for uninstalling, also for what the program wrote itself.
+Root: HKA; Subkey: "Software\Classes\{#Ending}"; ValueType: none; Flags: dontcreatekey uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\{#Ending}\OpenWithProgids"; ValueType: none; ValueName: "{#SourceType}"; Flags: dontcreatekey uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: "{#Ending}"; ValueData: "{#SourceType}"; Tasks: opensources
+Root: HKA; Subkey: "Software\Classes\{#Ending}\OpenWithProgids"; ValueType: string; ValueName: "{#SourceType}"; ValueData: ""; Tasks: opensources
 #else
 ; Versions before 0.77.1 wrote these.
 Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: none; ValueName: "{#Ending}"; Flags: deletevalue
@@ -165,7 +169,8 @@ begin
   if (Page <> wpSelectTasks) or IsMenuTickSet then
     exit;
   IsMenuTickSet := True;
-  if (ExpandConstant('{param:TASKS|?}') <> '?') or (ExpandConstant('{param:MERGETASKS|?}') <> '?') then
+  if (ExpandConstant('{param:TASKS|?}') <> '?') or
+    (Pos('rightclick', Lowercase(ExpandConstant('{param:MERGETASKS|}'))) > 0) then
     exit;
   if RegQueryStringValue(HKA, 'Software\Stryk', 'RightClickMenu', Switch) and (Switch = 'off') then
     WizardSelectTasks('!rightclick')
@@ -192,6 +197,10 @@ begin
       RegWriteStringValue(HKA, Classes + Ending, '', Old)
     else
       RegDeleteValue(HKA, Classes + Ending, '');
+    if Task = 'opensources' then begin
+      RegDeleteValue(HKA, Classes + Ending + '\OpenWithProgids', Kind);
+      RegDeleteValue(HKA, '{#Capabilities}\FileAssociations', Ending);
+    end;
   end;
 end;
 

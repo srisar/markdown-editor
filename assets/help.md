@@ -87,7 +87,8 @@ once.
 
 The setup can also have Stryk open your markdown and text files, and your source code, with a double click. Files that
 Windows runs or shows in a browser, such as `.bat`, `.py` and `.html`, stay as they are, also if you choose
-Stryk in the settings of Windows. To edit one, use **Open with Stryk** in that menu.
+Stryk in the settings of Windows. To edit one, use **Open with Stryk** in that menu. `.js` and `.xml` files do count as
+source code: with that tick, they open in Stryk.
 
 ## The minimap
 
@@ -146,6 +147,8 @@ What helps with writing code, and only there:
   block with the caret. The group Blocks of the toolbar and **View > Folding** can also do it for all of them at once.
   Of a collapsed block, the first line stays, and the closing bracket if it has one. A click on the three dots after
   the line expands it.
+
+A new document is plain text, until you save it with another ending, such as `.md`, or choose what it is.
 
 The status bar says what the document is. Click there to choose something else from the list, and type a few letters to
 find it. **View > Language** opens the same list.
@@ -248,7 +251,7 @@ A click on a line goes there, and a click on a file hides or shows its lines. Dr
 its height. The button with the three dots has a menu to give it the full width, or only that of the text.
 
 What a `.gitignore` file lists, such as folders with generated files, is left out too. **Leave out what .gitignore
-lists** in the menu with the three dots changes that.
+lists** in the menu with the three dots changes that. What Git keeps in `.git` is never searched or replaced.
 
 ### Replace in all files
 

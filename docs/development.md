@@ -42,7 +42,9 @@ The test about cancelling is for running on its own: `cargo test cancelling -- -
   setup that the user has switched it off, and the setup sets it too, if the tick for the menu is taken out.
 - With its ticks for `.md`, `.markdown` and `.txt` files and for source code, the setup writes the default value of
   these endings, and gives it back later. The endings of source code are those in `core/src/languages.rs`: with a new
-  language, a test says what to write into `installer/stryk.iss`. `Kept` there has those that the tick leaves alone.
+  language, a test says what to write into `installer/stryk.iss`. `Kept` there and `KEPT` in
+  `src/default_app.rs` have those that Windows runs or shows in a browser. Stryk isn't registered for them at all,
+  because Windows then asks at a double click instead of running the file.
   What the user chose in Windows comes before that, and only the user can change it. In that case the last page of the
   setup offers to show the settings of Windows.
 - Up to version 0.5.0 the program was called Markdown Editor. The installer's `AppId` and the file types

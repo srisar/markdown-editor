@@ -45,6 +45,8 @@ const PAD: i32 = 12;
 
 /// How long the rows of a folder may take to come and still slide in. The first time, a drive can be slow.
 const LATE: Duration = Duration::from_secs(3);
+/// How far the mouse may move between two fast clicks on the same row, in pixels.
+const SAME_PLACE: i32 = 4;
 
 /// What can be clicked besides the rows.
 #[derive(Clone, Copy, PartialEq)]
@@ -98,6 +100,8 @@ pub(super) struct Explorer {
     wants_focus: Cell<bool>,
     /// The folder that somebody opened or closed just now. Its rows slide.
     folded: RefCell<Option<(PathBuf, Instant)>>,
+    /// The last row that was clicked, with the place and the time.
+    last_press: RefCell<Option<(PathBuf, (i32, i32), Instant)>>,
 }
 
 impl Explorer {
@@ -141,6 +145,7 @@ impl Explorer {
                 had_focus: Cell::default(),
                 wants_focus: Cell::default(),
                 folded: RefCell::default(),
+                last_press: RefCell::default(),
             })
         }
     }
@@ -663,7 +668,15 @@ impl App {
     /// Gives the list the keyboard, and selects the row at a place. The rows can move when a name is no longer typed.
     fn press_row(&self, x: i32, y: i32) -> Option<usize> {
         let panel = &self.explorer;
-        let path = panel.list.row_at(x, y).map(|row| panel.rows.borrow()[row].path.clone());
+        // The first of two fast clicks can move the rows, and the second one is for the same row.
+        let limit = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+        let is_again = |at: (i32, i32), when: Instant| {
+            (at.0 - x).abs() <= SAME_PLACE && (at.1 - y).abs() <= SAME_PLACE && when.elapsed() < limit
+        };
+        let again = panel.last_press.take().filter(|(_, at, when)| is_again(*at, *when)).map(|(path, ..)| path);
+        let again = again.filter(|path| tree::position(&panel.rows.borrow(), path).is_some());
+        let path = again.or_else(|| panel.list.row_at(x, y).map(|row| panel.rows.borrow()[row].path.clone()));
+        panel.last_press.replace(path.clone().map(|path| (path, (x, y), Instant::now())));
         self.end_naming();
         panel.focus();
         let row = path.and_then(|path| tree::position(&panel.rows.borrow(), &path))?;
@@ -812,6 +825,7 @@ impl App {
             }
             WM_MOUSELEAVE => panel.list.set_hot(None),
             WM_MOUSEWHEEL => {
+                panel.last_press.take();
                 panel.list.turn_wheel(wparam);
                 let mut at = POINT { x, y };
                 unsafe {

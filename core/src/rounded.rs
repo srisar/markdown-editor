@@ -11,11 +11,14 @@ pub struct Row {
 
 /// Lines this close to each other touch.
 const NEAR: f32 = 0.5;
+/// Two lines may be this far apart after each was put on whole pixels.
+const ROUNDED_OFF: f32 = 1.5;
 /// The size of a corner for the height of its line, and at most.
 const SHARE: f32 = 1.0 / 6.0;
 const MOST: f32 = 6.0;
 
-/// Puts parts of a line together that touch, such as text in several fonts.
+/// Puts parts of a line together that touch, such as text in several fonts, and closes the gaps between lines that are
+/// only there because of whole pixels.
 pub fn joined(rows: &[Row]) -> Vec<Row> {
     let mut rows = rows.to_vec();
     rows.sort_by(|a, b| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
@@ -27,6 +30,13 @@ pub fn joined(rows: &[Row]) -> Vec<Row> {
         }
         is_same
     });
+    for index in 0..rows.len() {
+        let Row { top, bottom, .. } = rows[index];
+        let next = rows[index + 1..].iter().find(|next| next.top - top >= NEAR);
+        if let Some(next) = next.filter(|next| (next.top - bottom).abs() < ROUNDED_OFF) {
+            rows[index].bottom = next.top;
+        }
+    }
     rows
 }
 

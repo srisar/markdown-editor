@@ -17,7 +17,8 @@ three dots, and after it the brackets that close the block, which `src/code_colo
 
 The fourth, in `src/EditView.cxx`: the lines at the indentation (`DrawIndentGuide`) are not dotted, and are also in the
 first column and beside the rest of a wrapped line. `WhiteSpace::VisibleInSelection` (`include/ScintillaTypes.h`) shows
-spaces and tabs only where they are selected. The heads of the arrows for tabs are half as large.
+spaces and tabs only where they are selected. The heads of the arrows for tabs are half as large. `NotifyModified` in
+`src/Editor.cxx` also draws the empty lines beside a changed line again, as their lines depend on it.
 
 The fifth: `SelectedSpans` and `DrawSelectionCorners` in `src/EditView.cxx` round the corners of what is selected, and
 `InvalidateSelection` in `src/Editor.cxx` also draws the lines beside it again. This is for one colour behind the text

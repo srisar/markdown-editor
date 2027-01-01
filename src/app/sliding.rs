@@ -44,7 +44,8 @@ impl App {
     pub(super) fn stop_sliding(&self) {
         self.sliding.ticker.take();
         let (explorer, panel) = (self.sliding.explorer.take(), self.sliding.panel.take());
-        if explorer.is_some() || panel.is_some() {
+        // A minimised window has no size. It is arranged as soon as it has one again.
+        if (explorer.is_some() || panel.is_some()) && !unsafe { IsIconic(self.hwnd) }.as_bool() {
             self.arrange();
         }
     }
@@ -55,6 +56,9 @@ impl App {
         let parts = [&sliding.explorer, &sliding.panel];
         if parts.iter().all(|part| part.get().is_none()) {
             return;
+        }
+        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            return self.stop_sliding();
         }
         if parts.iter().all(|part| part.get().is_none_or(|slide| slide.is_over())) {
             self.stop_sliding();
