@@ -10,7 +10,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mdcore::changes::{Change, changes};
-use mdcore::git::{File, State, Status, filters, in_the_way, is_elsewhere, is_safe, plain_answer};
+use mdcore::git::{Aside, File, State, Status, filters, in_the_way, is_elsewhere, is_safe, plain_answer};
 use mdcore::languages::Kind;
 use mdcore::text;
 use windows::Win32::Foundation::HWND;
@@ -19,6 +19,8 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use crate::code_colours::styles_of;
 use crate::folder::{is_online, send};
 use crate::message;
+
+pub mod aside;
 
 /// Larger files are no text that anyone compares.
 const LARGEST: usize = 20 << 20;
@@ -45,6 +47,8 @@ pub struct Repository {
     /// The same by their whole paths in small letters, and the folders that they are in.
     pub files: HashMap<String, State>,
     pub folders: HashMap<String, ()>,
+    /// What was put aside, the last first.
+    pub asides: Vec<Aside>,
 }
 
 /// A file that changed.
@@ -62,7 +66,7 @@ pub struct Texts {
     pub number: usize,
     pub path: PathBuf,
     /// The text in the last commit and the one now, or why they can't be shown.
-    pub both: Result<(Arc<str>, Arc<str>, Vec<Change>), &'static str>,
+    pub both: Result<Both, &'static str>,
     /// The styles for the colours of each, if it has some.
     pub styles: [Option<Styles>; 2],
 }
@@ -126,21 +130,29 @@ fn root_of(folder: &Path) -> Option<PathBuf> {
 /// which gets the name and a proof of the password of whoever is signed in. When in doubt, it fails too. Returns the
 /// filters that the repository brings, which are to be switched off.
 fn check(root: &Path) -> io::Result<Vec<String>> {
-    look_into(root).map(|(filters, _)| filters)
+    look_into(root).map(|looked| looked.filters)
 }
 
 /// Whether Git can change something now, or why not. Another program can be at it.
 pub fn may_change(root: &Path) -> Result<(), String> {
-    let (_, folder) = look_into(root).map_err(|error| error.to_string())?;
-    match folder.join("index.lock").symlink_metadata() {
+    let looked = look_into(root).map_err(|error| error.to_string())?;
+    match looked.folder.join("index.lock").symlink_metadata() {
         Ok(_) => Err("another program is using Git in this folder".into()),
         Err(_) => Ok(()),
     }
 }
 
-/// The same as `check`, and the folder of Git.
-fn look_into(root: &Path) -> io::Result<(Vec<String>, PathBuf)> {
-    let unsafe_ = |what: &str| -> io::Result<(Vec<String>, PathBuf)> {
+/// What is known about a repository that is safe.
+struct Looked {
+    filters: Vec<String>,
+    /// The folder of Git, and the one that all folders for the same repository share.
+    folder: PathBuf,
+    common: PathBuf,
+}
+
+/// The same as `check`, and the folders of Git.
+fn look_into(root: &Path) -> io::Result<Looked> {
+    let unsafe_ = |what: &str| -> io::Result<Looked> {
         Err(io::Error::other(format!("the repository isn't safe to use: {what}")))
     };
     // Follows a file that has the path of the real folder.
@@ -199,7 +211,7 @@ fn look_into(root: &Path) -> io::Result<(Vec<String>, PathBuf)> {
         found.extend(own.iter().cloned());
         checked(|all| all.insert(file, (text, own)));
     }
-    Ok((found, folder))
+    Ok(Looked { filters: found, folder, common })
 }
 
 /// The settings that were found to be safe, with all of their text, and the filters in them.
@@ -213,12 +225,17 @@ fn checked<T>(look: impl FnOnce(&mut Checked) -> T) -> T {
 fn read(root: &Path) -> io::Result<Repository> {
     // Git would run programs that the repository names. Just opening a folder must not do that.
     let mut off = Vec::new();
-    for name in check(root)? {
+    let Looked { filters, common, .. } = look_into(root)?;
+    for name in filters {
         off.extend([format!("filter.{name}.clean="), format!("filter.{name}.process=")]);
         off.push(format!("filter.{name}.required=false"));
     }
     let status = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=all"];
-    let answer = run(root, &off, &status)?;
+    let (answer, asides) = std::thread::scope(|scope| {
+        let asides = scope.spawn(|| aside::all(root, &common));
+        (run(root, &off, &status), asides.join().unwrap_or_default())
+    });
+    let answer = answer?;
     if !answer.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&answer.stderr).into_owned()));
     }
@@ -230,6 +247,7 @@ fn read(root: &Path) -> io::Result<Repository> {
         listed: Vec::with_capacity(files.len()),
         files: HashMap::new(),
         folders: HashMap::new(),
+        asides,
     };
     for File { path, state, from } in files.into_iter().filter(|file| is_inside(&file.path)) {
         let path = root.join(path.replace('/', "\\"));
@@ -264,14 +282,14 @@ pub fn lower(path: &Path) -> String {
 /// The text of a file in the last commit.
 fn text_before(root: &Path, file: &Path) -> Option<Arc<str>> {
     let path = file.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
-    let bytes = bytes_before(root, &path)?;
+    let bytes = bytes_of(root, "HEAD", &path)?;
     (bytes.len() <= LARGEST).then(|| Arc::from(text::decode(&bytes).0))
 }
 
-/// What a file had in it in the last commit. Only after `read`, which has checked the repository. Of one that is too
-/// large, this is only a little more than `LARGEST`, as a small repository can have enormous files.
-fn bytes_before(root: &Path, path: &str) -> Option<Vec<u8>> {
-    let mut command = asking(root, &[], &["cat-file", "blob", &format!("HEAD:{path}")]);
+/// What a file had in it in a commit. Only after `read`, which has checked the repository. Of one that is too large,
+/// this is only a little more than `LARGEST`, as a small repository can have enormous files.
+fn bytes_of(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
+    let mut command = asking(root, &[], &["cat-file", "blob", &format!("{commit}:{path}")]);
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut bytes = Vec::new();
     let read = child.stdout.take()?.take(LARGEST as u64 + 1).read_to_end(&mut bytes);
@@ -313,32 +331,41 @@ pub fn compare(window: HWND, message: u32, number: usize, root: PathBuf, file: L
     // Without a thread, the texts from before stay.
     let _ = std::thread::Builder::new().spawn(move || {
         let both = both_texts(&root, &file, unsaved);
-        let styles = |text: &Arc<str>| styles_of(&file.path, text);
-        let styles = both.as_ref().map_or([None, None], |(old, new, _)| [styles(old), styles(new)]);
-        send(window, message, Texts { number, path: file.path, both, styles });
+        send(window, message, Texts::new(number, file.path, both));
     });
 }
 
-fn both_texts(
-    root: &Path, file: &Listed, unsaved: Option<Arc<str>>,
-) -> Result<(Arc<str>, Arc<str>, Vec<Change>), &'static str> {
-    let text = |bytes: Vec<u8>| -> Result<Arc<str>, &'static str> {
-        if bytes.len() > LARGEST {
-            return Err("This file is too large to compare");
-        }
-        let has_mark = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
-        if !has_mark && bytes[..bytes.len().min(8000)].contains(&0) {
-            return Err("This file isn't text");
-        }
-        Ok(Arc::from(text::decode(&bytes).0))
-    };
+impl Texts {
+    fn new(number: usize, path: PathBuf, both: Result<Both, &'static str>) -> Texts {
+        let styles = |text: &Arc<str>| styles_of(&path, text);
+        let styles = both.as_ref().map_or([None, None], |(old, new, _)| [styles(old), styles(new)]);
+        Texts { number, path, both, styles }
+    }
+}
+
+/// The text of a file, or why it can't be compared.
+fn text_of(bytes: Vec<u8>) -> Result<Arc<str>, &'static str> {
+    if bytes.len() > LARGEST {
+        return Err("This file is too large to compare");
+    }
+    let has_mark = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    if !has_mark && bytes[..bytes.len().min(8000)].contains(&0) {
+        return Err("This file isn't text");
+    }
+    Ok(Arc::from(text::decode(&bytes).0))
+}
+
+/// The old and the new text of a file, and what is different in them.
+type Both = (Arc<str>, Arc<str>, Vec<Change>);
+
+fn both_texts(root: &Path, file: &Listed, unsaved: Option<Arc<str>>) -> Result<Both, &'static str> {
     let Ok(own) = file.path.strip_prefix(root) else { return Err("This file is somewhere else") };
     let own = own.to_string_lossy().replace('\\', "/");
     let before = match file.state {
         State::New => Vec::new(),
-        _ => bytes_before(root, file.from.as_deref().unwrap_or(&own)).unwrap_or_default(),
+        _ => bytes_of(root, "HEAD", file.from.as_deref().unwrap_or(&own)).unwrap_or_default(),
     };
-    let old = text(before)?;
+    let old = text_of(before)?;
     let new = match unsaved {
         Some(text) => text,
         None if file.state == State::Deleted => Arc::from(""),
@@ -353,7 +380,7 @@ fn both_texts(
             if is_online(about.file_attributes()) {
                 return Err("This file isn't on this computer yet");
             }
-            text(std::fs::read(&file.path).map_err(|_| "This file can't be read now")?)?
+            text_of(std::fs::read(&file.path).map_err(|_| "This file can't be read now")?)?
         }
     };
     let found = changes(&old, &new);
@@ -407,18 +434,48 @@ pub enum Action {
     Create(String),
     /// Brings files back as they were in the last commit, and forgets others that it doesn't have.
     Restore { files: Vec<String>, new: Vec<String> },
+    /// Puts all changes aside, and then goes to this branch.
+    PutAside(String),
+    /// Brings back what was put aside, on a new branch if that is said.
+    BringBack { id: String, is_apart: bool },
+    /// Forgets what was put aside.
+    Forget(String),
 }
 
 pub struct Done {
     pub root: PathBuf,
     pub action: Action,
-    /// What Git said if it didn't work.
-    pub result: Result<(), String>,
-    /// The files that it stopped at, as their changes would be lost with another branch.
-    pub blocking: Vec<Blocking>,
+    /// What to say about it, or what went wrong.
+    pub result: Result<String, Failed>,
 }
 
-/// A file with changes that another branch would overwrite.
+/// Why something didn't work.
+#[derive(Debug, Default, PartialEq)]
+pub struct Failed {
+    /// What Git said.
+    pub why: String,
+    /// What it stopped at, if it was because of files. Nothing was changed then.
+    pub clash: Option<Clash>,
+    pub files: Vec<Blocking>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Clash {
+    /// Their changes would be lost with another branch.
+    Branch,
+    /// They were changed in the same place as what was put aside, in commits since then.
+    Commits,
+    /// They have changes now that what was put aside would overwrite.
+    Now,
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed { why, ..Default::default() }
+    }
+}
+
+/// A file that something stopped at.
 #[derive(Debug, PartialEq)]
 pub struct Blocking {
     pub path: PathBuf,
@@ -428,14 +485,20 @@ pub struct Blocking {
     pub lines: Option<[usize; 2]>,
 }
 
-/// The files that Git named in its answer. Only the lines of the ones that are shown are counted.
-fn blocking(root: &Path, answer: &str) -> Vec<Blocking> {
+/// The files of these names, from the folder of the repository.
+fn named(root: &Path, names: Vec<String>) -> Vec<Blocking> {
     let of = |name: String| {
         let name = name.replace('/', "\\");
         Blocking { path: root.join(&name), name, lines: None }
     };
-    let mut files: Vec<Blocking> = in_the_way(answer).into_iter().filter(|name| is_inside(name)).map(of).collect();
+    let mut files: Vec<Blocking> = names.into_iter().filter(|name| is_inside(name)).map(of).collect();
     files.sort_by_cached_key(|file| in_order(&file.path));
+    files
+}
+
+/// The files that Git named in its answer. Only the lines of the ones that are shown are counted.
+fn blocking(root: &Path, answer: &str) -> Vec<Blocking> {
+    let mut files = named(root, in_the_way(answer));
     // Git starts once for each of them, so they don't wait for each other.
     std::thread::scope(|scope| {
         for file in files.iter_mut().take(message::ROWS) {
@@ -458,12 +521,16 @@ fn count_lines(root: &Path, path: &Path) -> Option<[usize; 2]> {
 pub fn act(window: HWND, message: u32, root: PathBuf, action: Action) -> bool {
     let window = window.0 as isize;
     let work = move || {
-        let result = work(&root, &action);
-        let blocking = match (&action, &result) {
-            (Action::Switch(_), Err(answer)) => blocking(&root, answer),
-            _ => Vec::new(),
+        let result = match &action {
+            Action::PutAside(branch) => aside::put(&root, branch),
+            Action::BringBack { id, is_apart } => aside::bring_back(&root, id, *is_apart),
+            Action::Forget(id) => aside::forget(&root, id).map_err(Failed::from),
+            _ => work(&root, &action).map(|()| String::new()).map_err(|why| {
+                let files = if let Action::Switch(_) = action { blocking(&root, &why) } else { Vec::new() };
+                Failed { clash: (!files.is_empty()).then_some(Clash::Branch), why, files }
+            }),
         };
-        send(window, message, Done { root, action, result, blocking });
+        send(window, message, Done { root, action, result });
     };
     std::thread::Builder::new().spawn(work).is_ok()
 }
@@ -502,6 +569,8 @@ fn work(root: &Path, action: &Action) -> Result<(), String> {
             with(&["rm", "--quiet", "--cached", "--ignore-unmatch"], new)?;
             with(&["restore", "--source=HEAD", "--staged", "--worktree"], files)
         }
+        // These are in `aside`.
+        Action::PutAside(_) | Action::BringBack { .. } | Action::Forget(_) => Ok(()),
     }
 }
 
@@ -521,23 +590,38 @@ fn taken_out(root: &Path, files: &[String]) -> Result<Vec<String>, String> {
 /// somebody asked for, in a folder that they said yes to, after being told that Git can start programs there.
 fn command(root: &Path, arguments: &[&str], files: &[String]) -> Result<(), String> {
     let mut command = plain(root);
-    // The answers are read, so they have to be in English. No file is meant to be a pattern.
-    command.env("LC_ALL", "C").env("GIT_LITERAL_PATHSPECS", "1");
-    command.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let run = || -> io::Result<Output> {
-        let mut child = command.spawn()?;
-        if let Some(mut input) = child.stdin.take() {
-            // If it stops before it has read all, its answer says why.
-            let _ = input.write_all(files.join("\0").as_bytes());
-        }
-        child.wait_with_output()
-    };
-    let output = { run }().map_err(|error| why_not(error).to_string())?;
+    // No file is meant to be a pattern.
+    command.env("GIT_LITERAL_PATHSPECS", "1");
+    succeed(command, arguments, files)
+}
+
+/// Runs this to its end, or says what Git said.
+fn succeed(mut command: Command, arguments: &[&str], files: &[String]) -> Result<(), String> {
+    // The answers are read, so they have to be in English.
+    command.env("LC_ALL", "C");
+    command.args(arguments);
+    let output = give(&mut command, files.join("\0").as_bytes()).map_err(|error| why_not(error).to_string())?;
     if output.status.success() {
         return Ok(());
     }
     // Hooks can write to either.
     Err([output.stderr, output.stdout].map(|text| String::from_utf8_lossy(&text).into_owned()).concat())
+}
+
+/// Runs this with an input.
+fn give(command: &mut Command, bytes: &[u8]) -> io::Result<Output> {
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let input = child.stdin.take();
+    std::thread::scope(|scope| {
+        // Beside reading the answer, as Git can start with that before it has read all.
+        scope.spawn(move || {
+            if let Some(mut input) = input {
+                // If it stops before it has read all, its answer says why.
+                let _ = input.write_all(bytes);
+            }
+        });
+        child.wait_with_output()
+    })
 }
 
 /// The branches of a repository, the one with the latest commit first, or why they can't be read.
@@ -578,11 +662,11 @@ fn program() -> &'static OsStr {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A new repository in a folder for tests.
-    fn repository(name: &str) -> Option<PathBuf> {
+    pub fn repository(name: &str) -> Option<PathBuf> {
         let root = std::env::temp_dir().join(format!("stryk-git-{}-{name}", std::process::id()));
         std::fs::create_dir_all(root.join("src")).unwrap();
         let git = |arguments: &[&str]| {
@@ -601,7 +685,7 @@ mod tests {
         Some(root)
     }
 
-    fn remove(root: &Path) {
+    pub fn remove(root: &Path) {
         // Git makes its files read-only.
         fn clean(folder: &Path) {
             for entry in std::fs::read_dir(folder).unwrap().flatten() {
@@ -751,9 +835,9 @@ mod tests {
         told(&root, &["add", "large.txt"]);
         let who = ["user.name=T".to_string(), "user.email=t@example.com".into(), "commit.gpgsign=false".into()];
         assert!(run(&root, &who, &["commit", "-q", "-m", "x"]).unwrap().status.success());
-        assert_eq!(bytes_before(&root, "large.txt").map(|bytes| bytes.len()), Some(LARGEST + 1));
+        assert_eq!(bytes_of(&root, "HEAD", "large.txt").map(|bytes| bytes.len()), Some(LARGEST + 1));
         assert_eq!(text_before(&root, &root.join("large.txt")), None);
-        assert_eq!(bytes_before(&root, "nothing.txt"), None);
+        assert_eq!(bytes_of(&root, "HEAD", "nothing.txt"), None);
         remove(&root);
     }
 

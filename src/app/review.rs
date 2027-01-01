@@ -23,7 +23,7 @@ use crate::picker::{self, List, Picked, keep_steady, name_window, paint_cue};
 use crate::scroll_bar::Marks;
 
 /// Sizes at 96 dots per inch: a row of the list, the least width of that, and the row above the texts.
-const ROW: i32 = 26;
+pub(super) const ROW: i32 = 26;
 const LEAST_LIST: i32 = 120;
 /// What is left for the texts beside the list, and how far from the edge between them the mouse can take it.
 const LEAST_TEXTS: i32 = 200;
@@ -39,7 +39,7 @@ const ABOVE: usize = 2;
 const TICK: i32 = 15;
 const TICK_ROOM: i32 = 34;
 /// Below the list: around the box for the message, how high that is, and the button. A low panel has a lower box.
-const AROUND: i32 = 8;
+pub(super) const AROUND: i32 = 8;
 const MESSAGE: i32 = 54;
 const LOW_MESSAGE: i32 = 27;
 const BUTTON: i32 = 28;
@@ -58,7 +58,7 @@ const TICK_NONE: u16 = 4;
 const LONGEST: usize = 2000;
 
 /// Both texts of a file.
-struct Both {
+pub(super) struct Both {
     path: PathBuf,
     texts: [Arc<str>; 2],
     styles: [Option<git::Styles>; 2],
@@ -127,19 +127,19 @@ pub(super) struct Review {
     /// The branch that files are in the way of.
     pub(super) blocked: RefCell<Option<Blocked>>,
     /// Whether Git is doing something that was asked for.
-    is_busy: Cell<bool>,
+    pub(super) is_busy: Cell<bool>,
     /// The file that gets its text from the last commit again, and whether the one before is in the Recycle Bin.
     restored: RefCell<Option<(PathBuf, bool)>>,
-    root: RefCell<Option<PathBuf>>,
+    pub(super) root: RefCell<Option<PathBuf>>,
     /// The file that is to be shown.
-    wanted: RefCell<Option<PathBuf>>,
-    both: RefCell<Option<Both>>,
+    pub(super) wanted: RefCell<Option<PathBuf>>,
+    pub(super) both: RefCell<Option<Both>>,
     /// Whether the caret goes to the first change of the file when its texts are there.
-    reaches: Cell<bool>,
+    pub(super) reaches: Cell<bool>,
     /// Why a file has no texts.
-    trouble: Cell<&'static str>,
+    pub(super) trouble: Cell<&'static str>,
     /// Counts the questions, so that an answer about another file isn't used.
-    number: Cell<usize>,
+    pub(super) number: Cell<usize>,
     /// The last question that was answered.
     answered: Cell<usize>,
     first: Cell<usize>,
@@ -349,7 +349,7 @@ impl App {
     /// Git has answered: there may be other files.
     pub(super) fn list_changes(&self, root: Option<PathBuf>, mut files: Vec<Listed>) {
         let review = &self.panel.review;
-        let (selected, strip) = (review.list.selected(), self.strip_height());
+        let (selected, strip) = (review.list.selected(), self.panel.strip.get());
         review.root.replace(root);
         self.forget_reached();
         // The others keep their order.
@@ -358,9 +358,12 @@ impl App {
         if self.strip_height() != strip && self.panel_height() > 0 {
             self.arrange();
         }
-        if self.panel.page.get() == Page::Changes {
-            self.fill_changes(selected);
+        match self.panel.page.get() {
+            Page::Changes => self.fill_changes(selected),
+            Page::Aside => self.fill_asides(),
+            Page::Search => {}
         }
+        self.offer_asides();
         self.panel.redraw_top();
     }
 
@@ -693,23 +696,31 @@ impl App {
     /// Puts the list and the texts into the panel.
     pub(super) fn arrange_review(&self, is_shown: bool) {
         let (review, room) = (&self.panel.review, self.panel_room());
-        let (count, height) = (review.count(), (room.bottom - room.top).max(0));
+        // The page with what was put aside has a list of its own at the same place.
+        let is_aside = self.panel.page.get() == Page::Aside;
+        let (list, other) = match is_aside {
+            true => (&self.panel.aside.list, &review.list),
+            false => (&review.list, &self.panel.aside.list),
+        };
+        let count = if is_aside { self.aside_count() } else { review.count() };
+        let height = (room.bottom - room.top).max(0);
         let is_shown = is_shown && count > 0;
         let width = room.right - room.left;
         let wide = self.list_width();
         let places = self.commit_places();
-        let height = (places.field.top - self.scale(AROUND) - room.top).min(height).max(0);
+        let below = if is_aside { places.button.top } else { places.field.top };
+        let height = (below - self.scale(AROUND) - room.top).min(height).max(0);
         let is_long = count as i32 * self.scale(ROW) > height;
         let bottom = room.top + height;
         let bar = RECT { left: wide - self.scale(scroll_bar::ROOM), right: wide, bottom, ..room };
         // The mouse can take the edge from both sides.
         let list_width = if is_long { bar.left } else { wide - self.scale(REACH) };
-        review.list.bar.leave_free(self.scale(REACH));
+        list.bar.leave_free(self.scale(REACH));
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | if is_shown { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
         let top = room.top - self.scale(EDGE);
         unsafe {
-            let had_focus = GetFocus() == review.list.hwnd;
-            let _ = SetWindowPos(review.list.hwnd, None, room.left, room.top, list_width, height, flags);
+            let (had_focus, other_had) = (GetFocus() == list.hwnd, GetFocus() == other.hwnd);
+            let _ = SetWindowPos(list.hwnd, None, room.left, room.top, list_width, height, flags);
             let texts = (width - wide).max(0);
             let _ = SetWindowPos(review.hwnd, None, room.left + wide, top, texts, room.bottom - top, flags);
             let (field, inset) = (places.field, self.scale(6));
@@ -717,12 +728,19 @@ impl App {
             let (width, height) = (field.right - inset - left, field.bottom - self.scale(4) - top);
             let has_box = GetFocus() == review.edit;
             let _ = SetWindowPos(review.edit, None, left, top, width.max(0), height, flags);
-            if (had_focus || has_box) && !is_shown {
+            if is_aside {
+                let _ = ShowWindow(review.edit, SW_HIDE);
+            }
+            if has_box && is_aside || other_had {
+                let _ = SetFocus(Some(if is_shown { list.hwnd } else { self.panel.hwnd }));
+            } else if (had_focus || has_box) && !is_shown {
                 let _ = SetFocus(Some(self.panel.hwnd));
             }
+            let _ = ShowWindow(other.hwnd, SW_HIDE);
         }
-        review.list.bar.place((is_shown && is_long).then_some(bar));
-        review.list.scroll_to(review.list.scroll().first);
+        other.bar.place(None);
+        list.bar.place((is_shown && is_long).then_some(bar));
+        list.scroll_to(list.scroll().first);
         self.arrange_texts();
     }
 
@@ -747,6 +765,7 @@ impl App {
             unsafe {
                 let _ = UpdateWindow(self.panel.hwnd);
                 let _ = UpdateWindow(self.panel.review.list.hwnd);
+                let _ = UpdateWindow(self.panel.aside.list.hwnd);
                 let _ = UpdateWindow(self.panel.review.hwnd);
             }
         }
@@ -822,7 +841,7 @@ impl App {
 
     /// Asks what to do with text that isn't saved, for the files that `is_meant` says. Returns false if somebody wants
     /// to stay.
-    fn save_for_git(&self, is_meant: impl Fn(&Path) -> bool, question: &str) -> bool {
+    pub(super) fn save_for_git(&self, is_meant: impl Fn(&Path) -> bool, question: &str) -> bool {
         let count = self.tab_count();
         let is_meant = |tab: usize| self.path_of(tab).is_some_and(|path| is_meant(&path));
         let is_unsaved = |tab: &usize| self.is_tab_modified(*tab) && is_meant(*tab);
@@ -847,6 +866,7 @@ impl App {
             first: &first,
             text: question,
             files: &files,
+            note: "",
             buttons: &[(IDYES, "Save"), (IDNO, "Don't save"), (IDCANCEL, "Cancel")],
             main: IDYES,
         });
@@ -866,7 +886,7 @@ impl App {
         is_done
     }
 
-    fn act(&self, root: PathBuf, action: Action) {
+    pub(super) fn act(&self, root: PathBuf, action: Action) {
         let review = &self.panel.review;
         if review.is_busy.get() {
             return self.notify("Git is still busy");
@@ -879,7 +899,7 @@ impl App {
         }
     }
 
-    pub(super) fn git_done(&self, git::Done { root, action, result, blocking }: git::Done) {
+    pub(super) fn git_done(&self, git::Done { root, action, result }: git::Done) {
         let review = &self.panel.review;
         review.is_busy.set(false);
         self.panel.redraw_top();
@@ -887,25 +907,10 @@ impl App {
         self.ask_git_soon();
         self.check_folder();
         let restored = review.restored.take();
-        if let Err(answer) = result {
-            let mut why = plain_answer(&answer);
-            if why.is_empty() {
-                why = "Git didn't say why.".into();
-            }
-            let name = restored.as_ref().and_then(|(path, _)| Some(path.file_name()?.to_string_lossy().into_owned()));
-            let name = name.unwrap_or_default();
-            if restored.is_some_and(|(path, is_kept)| is_kept && path.symlink_metadata().is_err()) {
-                why += &format!("\n\n{name} as it was is in the Recycle Bin.");
-            }
-            let warning = icons::WARNING;
-            return match &action {
-                Action::Switch(name) if !blocking.is_empty() => self.say_blocked(root, name, &blocking),
-                Action::Switch(name) => self.say_why("Can't switch branch", icons::BRANCH, name, &why),
-                Action::Create(name) => self.say_why("Can't make the branch", icons::BRANCH, name, &why),
-                Action::Commit { .. } => self.say_why("Can't commit", warning, "Nothing was committed", &why),
-                Action::Restore { .. } => self.say_why("Can't discard the changes", warning, &name, &why),
-            };
-        }
+        let said = match result {
+            Ok(said) => said,
+            Err(failed) => return self.say_failed(root, action, failed, restored),
+        };
         match action {
             Action::Commit { message, .. } => {
                 // It can be the next one already.
@@ -915,15 +920,61 @@ impl App {
                 self.notify("Committed");
             }
             Action::Switch(name) | Action::Create(name) => {
-                self.end_blocked();
-                self.check_file();
+                self.reached(name.clone());
                 self.notify(&format!("Now on {name}"));
             }
+            Action::PutAside(name) => {
+                self.reached(name);
+                self.notify(&said);
+            }
+            Action::BringBack { .. } => {
+                self.set_panel_page(Page::Changes);
+                self.check_file();
+                self.notify(&said);
+            }
+            Action::Forget(_) => self.notify(&said),
             Action::Restore { .. } => {
                 let is_kept = restored.as_ref().is_some_and(|(_, is_kept)| *is_kept);
                 self.show_restored(restored.map(|(path, _)| path));
                 self.notify(if is_kept { "Done. The file as it was is in the Recycle Bin" } else { "Done" });
             }
+        }
+    }
+
+    /// Another branch is there.
+    fn reached(&self, name: String) {
+        self.end_blocked();
+        self.offer_on(name);
+        self.check_file();
+    }
+
+    /// Says why Git didn't do something. `restored` is as in `Review`.
+    fn say_failed(
+        &self, root: PathBuf, action: Action, failed: git::Failed, restored: Option<(PathBuf, bool)>,
+    ) {
+        let mut why = plain_answer(&failed.why);
+        if why.is_empty() {
+            why = "Git didn't say why.".into();
+        }
+        let name = restored.as_ref().and_then(|(path, _)| Some(path.file_name()?.to_string_lossy().into_owned()));
+        let name = name.unwrap_or_default();
+        if restored.is_some_and(|(path, is_kept)| is_kept && path.symlink_metadata().is_err()) {
+            why += &format!("\n\n{name} as it was is in the Recycle Bin.");
+        }
+        let warning = icons::WARNING;
+        match (&action, failed.clash) {
+            (Action::Switch(name), Some(_)) => self.say_blocked(root, name, &failed.files),
+            (Action::BringBack { id, .. }, Some(clash)) => self.say_clash(root, id, clash, &failed.files),
+            (Action::Switch(name) | Action::PutAside(name), _) => {
+                self.say_why("Can't switch branch", icons::BRANCH, name, &why);
+            }
+            (Action::Create(name), _) => self.say_why("Can't make the branch", icons::BRANCH, name, &why),
+            (Action::Commit { .. }, _) => self.say_why("Can't commit", warning, "Nothing was committed", &why),
+            (Action::Restore { .. }, _) => self.say_why("Can't discard the changes", warning, &name, &why),
+            (Action::BringBack { .. }, _) => {
+                self.say_why("Can't bring the changes back", warning, "That didn't work", &why);
+            }
+            (Action::Forget(_), _) => self.say_why("Can't delete the changes", warning, "That didn't work", &why),
         }
     }
 
@@ -1041,8 +1092,8 @@ impl App {
         let first = if first.is_empty() { name.to_string() } else { format!("{first}{name}?") };
         let buttons = [(IDYES, button), (IDNO, "Cancel")];
         // Enter changes nothing.
-        let message =
-            Message { title, icon: icons::WARNING, first: &first, text, files: &[], buttons: &buttons, main: IDNO };
+        let icon = icons::WARNING;
+        let message = Message { title, icon, first: &first, text, files: &[], note: "", buttons: &buttons, main: IDNO };
         if self.ask_about(&message) != Answer::Button(IDYES) {
             return;
         }
@@ -1263,7 +1314,9 @@ impl App {
             }
             WM_PAINT => self.paint_texts(),
             WM_LBUTTONDOWN => {
-                let _ = unsafe { SetFocus(Some(review.list.hwnd)) };
+                let is_aside = self.panel.page.get() == Page::Aside;
+                let list = if is_aside { &self.panel.aside.list } else { &review.list };
+                let _ = unsafe { SetFocus(Some(list.hwnd)) };
             }
             WM_BAR_MOVED if review.bars[1].sent(lparam) => self.scroll_across(wparam.0 as i32),
             WM_BAR_MOVED => self.scrolled_by_hand(wparam.0),
@@ -1367,7 +1420,9 @@ impl App {
             let (wide, edge) = if is_held { (look.held_edge(), look.accent()) } else { (pixel, theme.border) };
             canvas.fill(RECT { right: wide, ..client }, &[edge]);
             canvas.show(dc);
-            for (name, side) in ["Last commit", "Now"].into_iter().zip(&sides) {
+            let is_aside = self.panel.page.get() == Page::Aside;
+            let names = if is_aside { ["Before", "Put aside"] } else { ["Last commit", "Now"] };
+            for (name, side) in names.into_iter().zip(&sides) {
                 let head = RECT { left: side.start + look.scale(GAP), top: 0, right: side.end, bottom: area.top };
                 write(dc, name, look.font(), head, theme.muted, single | DT_END_ELLIPSIS);
             }

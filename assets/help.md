@@ -337,6 +337,12 @@ from where you are. If that would overwrite something that isn't committed, noth
 in the way. A click on one shows its changes. In the list of changed files they are first, and only they are ticked.
 Commit or discard them, and then click **Switch again** in the strip above the list. The cross closes the strip.
 
+**Put aside and switch** keeps all your changes for later, also new files, and goes to the other branch. Back on the
+first branch, a strip above the list says so, and **Bring back** in it puts everything where it was. **Put aside** at
+the top of that list shows all that was put aside, also with `git stash` on the command line. There, **Delete** or the
+Del key forgets what you don't need anymore. If a file was changed in the same place since then, nothing happens, and
+Stryk can bring the changes back on a new branch.
+
 The first time in each repository, click **Show Git changes** in the status bar and say yes. Only do that for folders you
 trust, as Git follows what is in them. **File > Settings > Files** switches
 it off.

@@ -1,9 +1,10 @@
 //! What happens when a branch can't be used yet, as files with changes are in its way: a dialog says which, and a strip
-//! on the page of the changes stays until the other branch is there.
+//! on the page of the changes stays until the other branch is there. All changes can be put aside instead.
 use std::collections::HashSet;
 
-use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK, MESSAGEBOX_RESULT};
+use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK, IDYES, MESSAGEBOX_RESULT};
 
+use super::aside::offer_text;
 use super::explorer::file_icon;
 use super::panel::Page;
 use super::*;
@@ -12,6 +13,16 @@ use crate::message::{self, Answer, File, Message};
 
 /// The height of the strip at 96 dots per inch.
 const STRIP: i32 = 34;
+
+/// What the strip says, and its button.
+pub(super) struct Strip {
+    pub text: String,
+    pub button: &'static str,
+    /// Whether the button is what comes next.
+    pub is_main: bool,
+    /// Whether it is about what was put aside, and not about a branch.
+    pub is_aside: bool,
+}
 
 /// Paths are whole and in small letters.
 pub(super) struct Blocked {
@@ -43,6 +54,15 @@ fn strip_text(left: usize, branch: &str) -> String {
     }
 }
 
+/// What the dialog says about the button that puts all aside. `all` is how many files changed, if that is known.
+fn aside_note(blocking: usize, all: Option<usize>, branch: &str) -> String {
+    let only = if blocking == 1 { "this one" } else { &format!("these {blocking}") };
+    match all.filter(|all| *all > blocking) {
+        Some(all) => format!("“Put aside” keeps all {all} changed files of {branch} for later, not only {only}."),
+        None => format!("“Put aside” keeps all your changes for later, until you are back on {branch}."),
+    }
+}
+
 impl App {
     /// Asks or says something in the look of the program.
     pub(super) fn ask_about(&self, message: &Message) -> Answer {
@@ -55,7 +75,7 @@ impl App {
     /// Says that something didn't work, and why.
     pub(super) fn say_why(&self, title: &str, icon: &'static str, first: &str, text: &str) {
         let buttons = [(IDOK, "OK")];
-        self.ask_about(&Message { title, icon, first, text, files: &[], buttons: &buttons, main: IDOK });
+        self.ask_about(&Message { title, icon, first, text, files: &[], note: "", buttons: &buttons, main: IDOK });
     }
 
     /// Says which files are in the way of a branch, and goes to them if that is wanted.
@@ -66,16 +86,24 @@ impl App {
             1 => "Switching would overwrite your changes in this file:".to_string(),
             count => format!("Switching would overwrite your changes in these {count} files:"),
         };
-        let buttons: [(MESSAGEBOX_RESULT, &str); 2] = [(IDOK, "Show changes"), (IDCANCEL, "Close")];
+        let is_shown = self.panel.review.root().as_ref() == Some(&root);
+        let all = is_shown.then(|| self.panel.review.count());
+        let note = aside_note(files.len(), all, &self.branch_name().unwrap_or("this branch".into()));
+        let buttons: [(MESSAGEBOX_RESULT, &str); 3] =
+            [(IDYES, "Put aside and switch"), (IDOK, "Show changes"), (IDCANCEL, "Close")];
         let answer = self.ask_about(&Message {
             title: "Can't switch branch",
             icon: icons::BRANCH,
             first: branch,
             text: &text,
             files: &files,
+            note: &note,
             buttons: &buttons,
-            main: IDOK,
+            main: IDYES,
         });
+        if answer == Answer::Button(IDYES) {
+            return self.act(root, Action::PutAside(branch.to_string()));
+        }
         let chosen = match answer {
             Answer::File(index) => blocking.get(index),
             Answer::Button(IDOK) => blocking.first(),
@@ -108,15 +136,38 @@ impl App {
         Some((own.branch.clone(), review.count_of(&own.files)))
     }
 
-    /// What the strip says, and whether the branch is free now.
-    pub(super) fn strip(&self) -> Option<(String, bool)> {
-        let (branch, left) = self.blocked()?;
-        Some((strip_text(left, &branch), left == 0))
+    /// The strip above the files, if there is one.
+    pub(super) fn strip(&self) -> Option<Strip> {
+        if self.panel.page.get() != Page::Changes {
+            return None;
+        }
+        if let Some((branch, left)) = self.blocked() {
+            let text = strip_text(left, &branch);
+            return Some(Strip { text, button: "Switch again", is_main: left == 0, is_aside: false });
+        }
+        let text = offer_text(&self.aside_here()?);
+        Some(Strip { text, button: "Bring back", is_main: true, is_aside: true })
     }
 
     pub(super) fn strip_height(&self) -> i32 {
-        let is_there = self.panel.page.get() == Page::Changes && self.blocked().is_some();
-        if is_there { self.scale(STRIP) } else { 0 }
+        if self.strip().is_some() { self.scale(STRIP) } else { 0 }
+    }
+
+    /// A click on the button of the strip.
+    pub(super) fn use_strip(&self) {
+        if self.blocked().is_some() {
+            self.switch_again();
+        } else if let Some(aside) = self.aside_here() {
+            self.bring_back(&aside, false);
+        }
+    }
+
+    /// A click on the cross of the strip.
+    pub(super) fn close_strip(&self) {
+        if self.blocked().is_some() {
+            return self.end_blocked();
+        }
+        self.forget_offer();
     }
 
     /// Puts the files in the way first, and ticks only them.
@@ -157,7 +208,7 @@ impl App {
         blocked.as_ref().is_some_and(|own| own.files.contains(&git::lower(path)))
     }
 
-    pub(super) fn switch_again(&self) {
+    fn switch_again(&self) {
         let root = self.panel.review.root();
         if let (Some((branch, _)), Some(root)) = (self.blocked(), root) {
             self.switch_to(root, Action::Switch(branch));
@@ -174,6 +225,15 @@ mod tests {
         assert_eq!(strip_text(2, "a/b"), "2 files are in the way of a/b. Commit or discard them.");
         assert_eq!(strip_text(1, "a/b"), "1 file is in the way of a/b. Commit or discard it.");
         assert_eq!(strip_text(0, "a/b"), "Nothing is in the way of a/b anymore.");
+    }
+
+    #[test]
+    fn the_dialog_says_what_is_put_aside() {
+        let all = aside_note(2, Some(8), "main");
+        assert_eq!(all, "“Put aside” keeps all 8 changed files of main for later, not only these 2.");
+        assert!(aside_note(1, Some(2), "main").ends_with("not only this one."));
+        let same = "“Put aside” keeps all your changes for later, until you are back on main.";
+        assert_eq!((aside_note(2, Some(2), "main").as_str(), aside_note(2, None, "main").as_str()), (same, same));
     }
 
     #[test]

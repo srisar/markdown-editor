@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use mdcore::changes::{Change, changes, lines};
-use mdcore::git::State;
+use mdcore::git::{Aside, State};
 
 use super::explorer::write;
 use super::panel::Page;
@@ -168,6 +168,7 @@ impl App {
             first: &format!("Show what changed in {name} since the last commit?"),
             text: &text,
             files: &[],
+            note: "",
             buttons: &[(IDYES, "Use Git here"), (IDNO, "Not now")],
             main: IDNO,
         });
@@ -327,7 +328,7 @@ impl App {
     }
 
     pub(super) fn go_to_change(&self, forward: bool) {
-        if self.panel.has_focus() && self.is_page_shown(Page::Changes) {
+        if self.panel.has_focus() && (self.is_page_shown(Page::Changes) || self.is_page_shown(Page::Aside)) {
             return self.step_in_review(forward);
         }
         if self.is_blank() || self.view() == View::Preview {
@@ -474,6 +475,11 @@ impl App {
 
     pub(super) fn branch_name(&self) -> Option<String> {
         self.changes.repositories.borrow().first().map(|repository| repository.branch.clone())
+    }
+
+    /// What was put aside in the repository that the panel shows, the last first.
+    pub(super) fn asides(&self) -> Vec<Aside> {
+        self.changes.repositories.borrow().first().map_or(Vec::new(), |repository| repository.asides.clone())
     }
 
     /// Whether there is a repository, also one that nobody said yes to yet.

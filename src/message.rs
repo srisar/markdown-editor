@@ -43,6 +43,8 @@ pub struct Message<'a> {
     pub first: &'a str,
     pub text: &'a str,
     pub files: &'a [File],
+    /// Below the files.
+    pub note: &'a str,
     /// From the left.
     pub buttons: &'a [(MESSAGEBOX_RESULT, &'a str)],
     /// The button that Enter presses.
@@ -108,7 +110,13 @@ pub fn ask(owner: HWND, look: Look, message: &Message) -> Result<Answer> {
     let list_top = words + high + AROUND;
     let lines = rows + usize::from(rows < files.len());
     let list_height = if lines == 0 { 0 } else { lines as i32 * ROW + 2 * FRAME };
-    let buttons = list_top + list_height + if lines == 0 { GAP } else { AROUND + GAP };
+    let note = if message.note.is_empty() { 0 } else { height_of(&look, message.note, WIDTH - 2 * PAD, false) };
+    let note_top = list_top + list_height + if lines == 0 { 0 } else { AROUND - GAP };
+    let buttons = match (note, lines) {
+        (0, 0) => list_top + GAP,
+        (0, _) => list_top + list_height + AROUND + GAP,
+        _ => note_top + note + AROUND + GAP,
+    };
     let dialog = Dialog::new(owner, look, message.title, WIDTH, buttons + FIELD + PAD - 4)?;
     let is_long = all > high;
     if is_long {
@@ -131,6 +139,9 @@ pub fn ask(owner: HWND, look: Look, message: &Message) -> Result<Answer> {
         let top = list_top + FRAME + rows as i32 * ROW;
         let text = format!("and {} more", files.len() - rows);
         dialog.help(&text, PAD + FRAME + ROW_ICON, top, WIDTH - 2 * (PAD + FRAME) - ROW_ICON, ROW)?;
+    }
+    if note > 0 {
+        dialog.long_help(message.note, [PAD, note_top, WIDTH - 2 * PAD, note])?;
     }
     let widths = message.buttons.iter().map(|(_, text)| (dialog.width_of(text) + 2 * BUTTON_PAD).max(BUTTON));
     let widths: Vec<i32> = widths.collect();
