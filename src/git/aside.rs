@@ -115,7 +115,7 @@ pub(super) fn put(root: &Path, branch: &str) -> Result<String, Failed> {
     let place = format!("refs/heads/{branch}");
     let (own, can_go, out, hidden) = std::thread::scope(|scope| {
         let can_go = scope.spawn(|| can_go(root, &place));
-        let out = scope.spawn(|| all_taken_out(root));
+        let out = scope.spawn(|| all_taken_out(root, "--no-renames"));
         let hidden = scope.spawn(|| hidden(root));
         let failed = "Git can't be asked now.";
         let own = read_now(root);
@@ -179,8 +179,11 @@ pub(super) fn bring_back(root: &Path, id: &str, is_apart: bool) -> Result<String
             if read_now(root).is_ok_and(|now| now.listed == own.listed) {
                 // Nothing was changed yet, so there is a way back.
                 let commit = own.commit.unwrap_or_default();
-                let to_branch = command(root, &["switch", "--quiet", "--no-guess", &own.branch], &[]);
-                let back = to_branch.or_else(|_| command(root, &["switch", "--quiet", "--detach", &commit], &[]));
+                let back = go_to(root, &own.branch, &["--no-guess", &own.branch]).or_else(|_| {
+                    let result = command(root, &["switch", "--quiet", "--detach", &commit], &[]);
+                    // Also if only a hook failed.
+                    if head(root).is_none() { Ok(()) } else { result }
+                });
                 if back.is_ok() {
                     let _ = command(root, &["branch", "--quiet", "-D", &name], &[]);
                 }
@@ -241,14 +244,42 @@ fn can_be_kept(own: &Repository, mut out: Vec<String>, hidden: Vec<String>) -> R
             out.join("\n")
         ));
     }
+    let lost = without_a_place(own)?;
+    if !lost.is_empty() {
+        return Err(format!(
+            "A folder is in the place of a file now, and Git doesn't know these files in it. It couldn't bring them \
+             back:\n\n{}\n\nCommit that first. Nothing was changed.",
+            lost.join("\n")
+        ));
+    }
     if !hidden.is_empty() {
         return Err(format!(
             "Git was told not to look at changes in these files (assume-unchanged), and would overwrite them:\n\n{}\n\n\
-             Nothing was changed.",
-            hidden.join("\n")
+             Nothing was changed. This makes Git look at one again:\ngit update-index --no-assume-unchanged \"{}\"",
+            hidden.join("\n"),
+            hidden[0]
         ));
     }
     Ok(())
+}
+
+/// The files that Git doesn't know in a folder that has the place of one of its files.
+fn without_a_place(own: &Repository) -> Result<Vec<String>, String> {
+    let of = |state: State| own.listed.iter().filter(move |file| file.state == state);
+    let gone: HashSet<&Path> = of(State::Deleted).map(|file| file.path.as_path()).collect();
+    let is_below = |file: &&Listed| file.path.ancestors().skip(1).any(|folder| gone.contains(folder));
+    let mut files: Vec<String> = of(State::New).filter(is_below).map(|file| name_of(&own.root, &file.path)).collect();
+    if !files.is_empty() {
+        let known = known(&own.root)?;
+        files.retain(|name| !known.contains(&name.to_lowercase()));
+    }
+    Ok(files)
+}
+
+/// The files that Git knows, in small letters.
+fn known(root: &Path) -> Result<HashSet<String>, String> {
+    let answer = run(root, &[], &["ls-files", "-z"]).map_err(|error| error.to_string())?;
+    Ok(String::from_utf8_lossy(&answer.stdout).split_terminator('\0').map(str::to_lowercase).collect())
 }
 
 /// The files with changes that Git was told not to look at.
@@ -265,14 +296,39 @@ fn hidden(root: &Path) -> Result<Vec<String>, String> {
     if all.is_empty() {
         return Ok(Vec::new());
     }
-    let names: Vec<&str> = all.iter().map(|(_, name)| name.as_str()).collect();
+    // With line ends that Git would change, a file is the same only as it is.
+    let changed = other_ones(root, all, &["--stdin-paths"])?;
+    let changed = other_ones(root, changed, &["--stdin-paths", "--no-filters"])?;
+    Ok(changed.into_iter().map(|(_, name)| name).collect())
+}
+
+/// Those of the files that have another content than the one with this name in Git.
+fn other_ones(root: &Path, files: Vec<(String, String)>, how: &[&str]) -> Result<Vec<(String, String)>, String> {
+    if files.is_empty() {
+        return Ok(files);
+    }
+    let names: String = files.iter().map(|(_, name)| format!("{name}\n")).collect();
     let mut command = plain(root);
-    command.args(["hash-object", "--stdin-paths"]);
-    let now = give(&mut command, (names.join("\n") + "\n").as_bytes()).map_err(|error| error.to_string())?;
+    command.arg("hash-object").args(how);
+    let now = give(&mut command, names.as_bytes()).map_err(|error| error.to_string())?;
     let now = String::from_utf8_lossy(&now.stdout);
     let mut now = now.lines();
     // Without an answer, it could be another one.
-    Ok(all.into_iter().filter(|(before, _)| now.next() != Some(before.as_str())).map(|(_, name)| name).collect())
+    Ok(files.into_iter().filter(|(before, _)| now.next() != Some(before.as_str())).collect())
+}
+
+/// The files in a folder, if all of them are in this list and there is at least one.
+fn only_these(root: &Path, folder: &Path, list: &HashSet<String>) -> Option<Vec<String>> {
+    let mut files = Vec::new();
+    for entry in folder.read_dir().ok()? {
+        let entry = entry.ok()?;
+        if entry.file_type().ok()?.is_dir() {
+            files.extend(only_these(root, &entry.path(), list)?);
+        } else {
+            files.push(Some(name_of(root, &entry.path())).filter(|name| list.contains(&name.to_lowercase()))?);
+        }
+    }
+    (!files.is_empty()).then_some(files)
 }
 
 /// Its path from the folder of the repository, as Git writes it.
@@ -283,7 +339,8 @@ fn name_of(root: &Path, path: &Path) -> String {
 /// Whether all files can be replaced that are other ones there. Git goes on without those in use, and says that it
 /// worked.
 pub(super) fn can_go(root: &Path, place: &str) -> Result<(), String> {
-    let list = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "HEAD", place, "--"];
+    let how = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=all", "-z"];
+    let list = [&how[..], &["HEAD", place, "--"]].concat();
     // In a repository without a commit there is nothing to compare. If the place is wrong, Git says so later.
     let Ok(answer) = run(root, &[], &list) else { return Ok(()) };
     let names = String::from_utf8_lossy(&answer.stdout);
@@ -333,23 +390,31 @@ fn apply(root: &Path, aside: &Aside) -> Result<bool, Failed> {
     }
     // Other files with the names of new ones: Git either has them in a commit by now, or leaves them out on purpose.
     // A file can also be in the place of a folder that is needed.
-    let in_place = |kept: &Kept| -> Option<(String, bool)> {
+    // That one and the files of such a folder can also be deleted together with this, and then they aren't in the way.
+    let is_unknown = |kept: &Kept| Some(&kept.commit) == aside.new.as_ref();
+    let deleted = kept.iter().filter(|kept| kept.file.state == State::Deleted && !is_unknown(kept));
+    let deleted: HashSet<String> = deleted.map(|kept| name(kept).to_lowercase()).collect();
+    let in_place = |kept: &Kept| -> Vec<(String, bool)> {
         let is_file = |folder: &&Path| folder.symlink_metadata().is_ok_and(|about| !about.is_dir());
         let folders = kept.file.path.ancestors().skip(1).take_while(|folder| *folder != root);
-        if let Some(file) = folders.filter(is_file).last() {
-            return Some((name_of(root, file), true));
+        // From the outer one on, so that nothing behind a link is looked at.
+        if let Some(file) = folders.collect::<Vec<_>>().into_iter().rev().find(is_file) {
+            let file = name_of(root, file);
+            let is_own = is_unknown(kept) || !deleted.contains(&file.to_lowercase());
+            return vec![(file, is_own)];
         }
-        let is_unknown = Some(&kept.commit) == aside.new.as_ref();
-        kept.file.path.symlink_metadata().is_ok().then(|| (name(kept), is_unknown))
+        let Ok(about) = kept.file.path.symlink_metadata() else { return Vec::new() };
+        match only_these(root, &kept.file.path, &deleted).filter(|_| about.is_dir()) {
+            Some(files) => files.into_iter().map(|file| (file, false)).collect(),
+            None => vec![(name(kept), is_unknown(kept))],
+        }
     };
     let new = kept.iter().filter(|kept| kept.file.state == State::New);
-    let mut taken: Vec<(String, bool)> = new.filter_map(in_place).collect();
+    let mut taken: Vec<(String, bool)> = new.flat_map(in_place).collect();
     taken.sort();
     taken.dedup();
     if !taken.is_empty() {
-        let known = run(root, &[], &["ls-files", "-z"]).map_err(failed)?.stdout;
-        let known: HashSet<String> =
-            String::from_utf8_lossy(&known).split_terminator('\0').map(str::to_lowercase).collect();
+        let known = known(root)?;
         let (committed, others): (Vec<_>, Vec<_>) =
             taken.into_iter().partition(|(name, _)| known.contains(&name.to_lowercase()));
         if !others.is_empty() {
@@ -408,8 +473,9 @@ fn is_finished(folder: &Path) -> Result<(), String> {
 
 /// Whether the files can be replaced. Another program can have one in use, and then Git would stop in the middle.
 fn is_free<'a>(root: &Path, files: impl Iterator<Item = &'a Path>) -> Result<(), String> {
-    for path in files {
-        // All others may read, write and delete it meanwhile. Nothing behind a link is opened.
+    // Nothing behind a link is opened, as it could lead to another computer. Git doesn't follow one here either.
+    for path in files.filter(|path| path.parent().is_some_and(|folder| is_real(root, folder))) {
+        // All others may read, write and delete it meanwhile. A link is opened itself.
         let flags = FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0;
         let result = OpenOptions::new().access_mode(DELETE.0).share_mode(7).custom_flags(flags).open(path);
         if result.is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)) {
@@ -749,6 +815,118 @@ mod tests {
         drop(busy);
         let there = read(&root).unwrap();
         assert_eq!((there.branch.as_str(), there.listed.len(), there.asides.len()), ("main", 1, 0));
+        remove(&root);
+    }
+
+    #[test]
+    fn a_hook_that_fails_does_not_stop_the_way_back() {
+        let Some(root) = with_branches("aside-hook-back") else { return };
+        write(&root, "new.txt", "new\n");
+        put(&root, "other").unwrap();
+        write(&root, ".git/info/exclude", "new.txt\n");
+        write(&root, "new.txt", "mine\n");
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        write(&root, ".git/hooks/post-checkout", "#!/bin/sh\nexit 1\n");
+        let id = read(&root).unwrap().asides[0].id.clone();
+        let branches = || git(&root, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
+        let failed = bring_back(&root, &id, true).unwrap_err();
+        assert_eq!((failed.clash, names(&failed)), (Some(Clash::Now), vec!["new.txt"]));
+        assert_eq!((read(&root).unwrap().branch.as_str(), branches().as_str()), ("other", "main\nother"));
+        // The same without a branch.
+        git(&root, &["-c", "core.hooksPath=NUL", "switch", "-q", "--detach", "main"]);
+        let before = status(&root);
+        bring_back(&root, &id, true).unwrap_err();
+        assert_eq!((status(&root), branches().as_str()), (before, "main\nother"));
+        // A tag can have the name of a branch.
+        git(&root, &["tag", "other"]);
+        work(&root, &Action::Switch("other".into())).unwrap();
+        remove(&root);
+    }
+
+    #[test]
+    fn a_folder_can_take_the_place_of_a_file() {
+        let Some(root) = with_branches("aside-places") else { return };
+        let there_and_back = || {
+            let before = status(&root);
+            put(&root, "other").unwrap();
+            work(&root, &Action::Switch("main".into())).unwrap();
+            let id = read(&root).unwrap().asides[0].id.clone();
+            bring_back(&root, &id, false).unwrap();
+            assert_eq!((status(&root), read(&root).unwrap().asides.len()), (before, 0));
+        };
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        std::fs::create_dir(root.join("gone.txt")).unwrap();
+        write(&root, "gone.txt/x.txt", "x\n");
+        // Git can't bring these back as long as it doesn't know the new one.
+        let before = status(&root);
+        let failed = put(&root, "other").unwrap_err();
+        assert!(failed.why.contains("gone.txt/x.txt"), "{}", failed.why);
+        assert_eq!((status(&root), read(&root).unwrap().asides.len()), (before, 0));
+        git(&root, &["add", "-A"]);
+        there_and_back();
+        assert_eq!(text(&root, "gone.txt/x.txt").unwrap(), "x\n");
+        // And a file in the place of a folder.
+        git(&root, &["commit", "-q", "-m", "Folder"]);
+        std::fs::remove_file(root.join("gone.txt/x.txt")).unwrap();
+        std::fs::remove_dir(root.join("gone.txt")).unwrap();
+        write(&root, "gone.txt", "a file\n");
+        there_and_back();
+        assert_eq!(text(&root, "gone.txt").unwrap(), "a file\n");
+        // But not if there is more in the folder.
+        put(&root, "other").unwrap();
+        work(&root, &Action::Switch("main".into())).unwrap();
+        write(&root, ".git/info/exclude", "own.txt\n");
+        write(&root, "gone.txt/own.txt", "mine\n");
+        let id = read(&root).unwrap().asides[0].id.clone();
+        let failed = bring_back(&root, &id, false).unwrap_err();
+        assert_eq!((failed.clash, names(&failed)), (Some(Clash::Now), vec!["gone.txt"]));
+        assert_eq!(text(&root, "gone.txt/own.txt").unwrap(), "mine\n");
+        remove(&root);
+    }
+
+    #[test]
+    fn a_new_file_with_the_old_name_is_seen() {
+        let Some(root) = with_branches("aside-renamed") else { return };
+        git(&root, &["mv", "gone.txt", "moved.txt"]);
+        write(&root, "gone.txt", "another one\n");
+        let failed = put(&root, "other").unwrap_err();
+        assert!(failed.why.contains("gone.txt") && failed.why.contains("taken out of Git"), "{}", failed.why);
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        // Only other capitals are no trouble.
+        git(&root, &["mv", "moved.txt", "Gone.txt"]);
+        put(&root, "other").unwrap();
+        remove(&root);
+    }
+
+    #[test]
+    fn line_ends_are_no_changes() {
+        let Some(root) = with_branches("aside-ends") else { return };
+        write(&root, "gone.txt", "x\r\n");
+        git(&root, &["commit", "-q", "-a", "-m", "Ends"]);
+        git(&root, &["config", "core.autocrlf", "true"]);
+        git(&root, &["update-index", "--assume-unchanged", "gone.txt"]);
+        assert_eq!(hidden(&root), Ok(Vec::new()));
+        write(&root, "gone.txt", "y\r\n");
+        assert_eq!(hidden(&root), Ok(vec!["gone.txt".to_string()]));
+        remove(&root);
+    }
+
+    #[test]
+    fn nothing_behind_a_link_is_opened() {
+        let Some(root) = with_branches("aside-link") else { return };
+        let place = root.with_extension("place");
+        std::fs::create_dir_all(place.join("deep")).unwrap();
+        std::fs::write(place.join("deep/a.txt"), "a\n").unwrap();
+        let link = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(root.join("led")).arg(&place).output().unwrap();
+        assert!(link.status.success());
+        // It would be in use, if somebody looked. The link could lead to another computer.
+        let busy = OpenOptions::new().read(true).share_mode(1).open(place.join("deep/a.txt")).unwrap();
+        let path = root.join("led").join("deep").join("a.txt");
+        assert_eq!(is_free(&root, [path.as_path()].into_iter()), Ok(()));
+        assert_eq!(count_lines(&root, &path), None);
+        drop(busy);
+        std::fs::remove_dir(root.join("led")).unwrap();
+        std::fs::remove_dir_all(&place).unwrap();
         remove(&root);
     }
 

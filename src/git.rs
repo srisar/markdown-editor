@@ -540,6 +540,9 @@ fn blocking(root: &Path, answer: &str) -> Vec<Blocking> {
 
 /// How many lines of a file are new since the last commit, and how many are gone.
 fn count_lines(root: &Path, path: &Path) -> Option<[usize; 2]> {
+    if !path.parent().is_some_and(|folder| is_real(root, folder)) {
+        return None;
+    }
     let is_gone = path.symlink_metadata().is_err();
     let state = if is_gone { State::Deleted } else { State::Changed };
     let (_, _, changes) = both_texts(root, &Listed { path: path.to_path_buf(), state, from: None }, None).ok()?;
@@ -611,20 +614,23 @@ fn work(root: &Path, action: &Action) -> Result<(), String> {
 fn go_to(root: &Path, branch: &str, arguments: &[&str]) -> Result<(), String> {
     let Err(why) = command(root, &[&["switch", "--quiet"], arguments].concat(), &[]) else { return Ok(()) };
     // A hook can fail after Git did all of it, and then Git says that it failed too.
-    let is_there = || {
-        let answer = run(root, &[], &["symbolic-ref", "--quiet", "--short", "HEAD"]);
-        answer.is_ok_and(|answer| String::from_utf8_lossy(&answer.stdout).trim_end() == branch)
-    };
+    let is_there = || head(root).is_some_and(|head| head.strip_prefix("refs/heads/") == Some(branch));
     if !why.contains("already exists") && is_there() { Ok(()) } else { Err(why) }
+}
+
+/// The full name of the branch where one is, if there is one.
+fn head(root: &Path) -> Option<String> {
+    let answer = run(root, &[], &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    answer.status.success().then(|| String::from_utf8_lossy(&answer.stdout).trim_end().to_string())
 }
 
 /// Those of the files that the next commit wouldn't have anymore, although they are still there.
 fn taken_out(root: &Path, files: &[String]) -> Result<Vec<String>, String> {
-    Ok(all_taken_out(root)?.into_iter().filter(|file| files.contains(file)).collect())
+    Ok(all_taken_out(root, "--find-renames")?.into_iter().filter(|file| files.contains(file)).collect())
 }
 
-fn all_taken_out(root: &Path) -> Result<Vec<String>, String> {
-    let list = ["diff", "--cached", "--name-only", "--diff-filter=D", "--find-renames", "--no-ext-diff", "-z"];
+fn all_taken_out(root: &Path, renames: &str) -> Result<Vec<String>, String> {
+    let list = ["diff", "--cached", "--name-only", "--diff-filter=D", renames, "--no-ext-diff", "-z"];
     let answer = run(root, &[], &list).map_err(|error| error.to_string())?;
     if !answer.status.success() {
         return Err(String::from_utf8_lossy(&answer.stderr).into_owned());

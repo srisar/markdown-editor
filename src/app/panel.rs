@@ -464,10 +464,14 @@ impl App {
 
     /// Which page the panel has, also while it isn't shown.
     pub(super) fn set_panel_page(&self, page: Page) {
-        if self.panel.page.replace(page) == page {
+        let before = self.panel.page.replace(page);
+        if before == page {
             return;
         }
-        self.panel.review.is_other.set(true);
+        // That page shows other texts for the same files.
+        if [before, page].contains(&Page::Aside) {
+            self.panel.review.is_other.set(true);
+        }
         self.arrange_strip();
         if self.panel.is_shown.get() {
             // What was searched for has marks in the text only while it can be seen.

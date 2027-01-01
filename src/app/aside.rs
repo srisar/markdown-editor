@@ -499,7 +499,7 @@ impl App {
         };
         let (was, has) = if files.len() == 1 { ("was", "has") } else { ("were", "have") };
         // Git doesn't know a new one that it leaves out on purpose.
-        let is_known = files.iter().any(|file| self.is_changed(&file.path));
+        let is_known = files.iter().any(|file| self.changed(&file.path).is_some());
         let is = if files.len() == 1 { "is" } else { "are" };
         let (first, text, note, buttons) = match clash {
             Clash::Now if !is_known => (
@@ -541,20 +541,23 @@ impl App {
             Answer::Button(IDCANCEL) => {}
             _ => {
                 let index = if let Answer::File(index) = answer { index } else { 0 };
-                match files.get(index) {
-                    Some(file) if is_here && clash == Clash::Now && self.is_changed(&file.path) => {
-                        self.show_changes_of(&file.path);
-                    }
-                    Some(file) => self.open_file(&file.path),
-                    None => {}
+                let Some(file) = files.get(index) else { return };
+                match self.changed(&file.path).filter(|_| is_here && clash == Clash::Now) {
+                    Some(path) => self.show_changes_of(&path),
+                    None => self.open_file(&file.path),
                 }
             }
         }
     }
 
-    /// Whether a file is in the list of changes.
-    fn is_changed(&self, path: &Path) -> bool {
-        self.panel.review.files.borrow().iter().any(|file| file.path == path)
+    /// The file in the list of changes that is this one, or was it before it got another name.
+    fn changed(&self, path: &Path) -> Option<PathBuf> {
+        let root = self.panel.review.root()?;
+        let is_it = |file: &&git::Listed| {
+            let before = || file.from.as_ref().map(|from| root.join(from.replace('/', "\\")));
+            file.path == path || before().is_some_and(|before| before == path)
+        };
+        self.panel.review.files.borrow().iter().find(is_it).map(|file| file.path.clone())
     }
 
     pub(super) fn delete_chosen(&self) {
