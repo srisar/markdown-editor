@@ -10,7 +10,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mdcore::changes::{Change, changes};
-use mdcore::git::{File, State, Status, filters, is_elsewhere, is_safe, plain_answer};
+use mdcore::git::{File, State, Status, filters, in_the_way, is_elsewhere, is_safe, plain_answer};
 use mdcore::languages::Kind;
 use mdcore::text;
 use windows::Win32::Foundation::HWND;
@@ -18,6 +18,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::code_colours::styles_of;
 use crate::folder::{is_online, send};
+use crate::message;
 
 /// Larger files are no text that anyone compares.
 const LARGEST: usize = 20 << 20;
@@ -241,11 +242,13 @@ fn read(root: &Path) -> io::Result<Repository> {
         let from = from.filter(|from| is_inside(from));
         repository.listed.push(Listed { path, state, from });
     }
-    repository.listed.sort_by_cached_key(|file| {
-        // Files come before the folders beside them, as nothing else says where those end.
-        (file.path.parent().map(lower), lower(&file.path))
-    });
+    repository.listed.sort_by_cached_key(|file| in_order(&file.path));
     Ok(repository)
+}
+
+/// What files are sorted by. They come before the folders beside them, as nothing else says where those end.
+fn in_order(path: &Path) -> (Option<String>, String) {
+    (path.parent().map(lower), lower(path))
 }
 
 /// Whether a path of Git is one in its folder for Windows too. On other systems, names can have these signs in them.
@@ -407,9 +410,48 @@ pub enum Action {
 }
 
 pub struct Done {
+    pub root: PathBuf,
     pub action: Action,
     /// What Git said if it didn't work.
     pub result: Result<(), String>,
+    /// The files that it stopped at, as their changes would be lost with another branch.
+    pub blocking: Vec<Blocking>,
+}
+
+/// A file with changes that another branch would overwrite.
+#[derive(Debug, PartialEq)]
+pub struct Blocking {
+    pub path: PathBuf,
+    /// Its path from the folder of the repository.
+    pub name: String,
+    /// How many lines are new since the last commit, and how many are gone, if that is known.
+    pub lines: Option<[usize; 2]>,
+}
+
+/// The files that Git named in its answer. Only the lines of the ones that are shown are counted.
+fn blocking(root: &Path, answer: &str) -> Vec<Blocking> {
+    let of = |name: String| {
+        let name = name.replace('/', "\\");
+        Blocking { path: root.join(&name), name, lines: None }
+    };
+    let mut files: Vec<Blocking> = in_the_way(answer).into_iter().filter(|name| is_inside(name)).map(of).collect();
+    files.sort_by_cached_key(|file| in_order(&file.path));
+    // Git starts once for each of them, so they don't wait for each other.
+    std::thread::scope(|scope| {
+        for file in files.iter_mut().take(message::ROWS) {
+            scope.spawn(|| file.lines = count_lines(root, &file.path));
+        }
+    });
+    files
+}
+
+/// How many lines of a file are new since the last commit, and how many are gone.
+fn count_lines(root: &Path, path: &Path) -> Option<[usize; 2]> {
+    let is_gone = path.symlink_metadata().is_err();
+    let state = if is_gone { State::Deleted } else { State::Changed };
+    let (_, _, changes) = both_texts(root, &Listed { path: path.to_path_buf(), state, from: None }, None).ok()?;
+    let count = |side: fn(&Change) -> usize| changes.iter().map(side).sum();
+    Some([count(|change| change.new.len()), count(|change| change.old.len())])
 }
 
 /// Does it on a thread of its own, and sends `message` with a `Box<Done>` in `lparam`. Returns false if it can't start.
@@ -417,7 +459,11 @@ pub fn act(window: HWND, message: u32, root: PathBuf, action: Action) -> bool {
     let window = window.0 as isize;
     let work = move || {
         let result = work(&root, &action);
-        send(window, message, Done { action, result });
+        let blocking = match (&action, &result) {
+            (Action::Switch(_), Err(answer)) => blocking(&root, answer),
+            _ => Vec::new(),
+        };
+        send(window, message, Done { root, action, result, blocking });
     };
     std::thread::Builder::new().spawn(work).is_ok()
 }
@@ -746,7 +792,13 @@ mod tests {
         // What isn't committed is never overwritten.
         std::fs::write(root.join("src/a.txt"), "mine\n").unwrap();
         let answer = work(&root, &Action::Switch("main".into())).unwrap_err();
-        assert_eq!(mdcore::git::in_the_way(&answer), ["src/a.txt"]);
+        let name = "src\\a.txt".to_string();
+        let own = Blocking { path: root.join("src").join("a.txt"), name, lines: Some([1, 1]) };
+        assert_eq!(blocking(&root, &answer), [own]);
+        // In the order of the page with the changes, and nothing outside of the folder.
+        let answer = "error: These would be overwritten by it:\n\tsrc/b.txt\n\t../out.txt\n\tZ.txt\n\tc:x\n\tb.txt\n";
+        let names: Vec<String> = blocking(&root, answer).into_iter().map(|file| file.name).collect();
+        assert_eq!(names, ["b.txt", "Z.txt", "src\\b.txt"]);
         assert_eq!(std::fs::read_to_string(root.join("src/a.txt")).unwrap(), "mine\n");
         let files = vec!["src/a.txt".to_string()];
         assert_eq!(work(&root, &Action::Restore { files, new: Vec::new() }), Ok(()));

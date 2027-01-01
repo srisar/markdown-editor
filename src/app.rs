@@ -38,6 +38,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
+mod blocked;
 mod changes;
 mod code_editing;
 mod completing;

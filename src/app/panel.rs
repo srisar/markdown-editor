@@ -51,6 +51,9 @@ const WORD_PAD: i32 = 9;
 const OPEN_FILE: &str = "Open file";
 const REPLACE: &str = "Replace";
 const UNDO: &str = "Undo";
+const AGAIN: &str = "Switch again";
+/// The line at the left of the strip about a branch.
+const STRIP_EDGE: i32 = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Page {
@@ -78,6 +81,9 @@ enum Part {
     Told,
     Undo,
     Forget,
+    /// In the strip about a branch: its button, and its cross.
+    Again,
+    Unblock,
     /// The edge between the list of files and their texts.
     Divider,
     /// The edge towards the text, for the height.
@@ -313,6 +319,28 @@ fn review_places(places: &Places, name: i32, open: i32, scale: impl Fn(i32) -> i
     ReviewPlaces { name, file, previous, next, open }
 }
 
+/// The strip about a branch that files are in the way of.
+struct StripPlaces {
+    row: RECT,
+    icon: RECT,
+    text: RECT,
+    again: RECT,
+    close: RECT,
+}
+
+/// The strip begins at `row`. `again` is the width of what is written on its button.
+fn strip_places(row: RECT, again: i32, scale: impl Fn(i32) -> i32) -> StripPlaces {
+    let high = scale(BUTTON_HEIGHT);
+    let top = (row.top + row.bottom - high) / 2;
+    let button = |right: i32, wide: i32| RECT { left: right - wide, top, right, bottom: top + high };
+    let close = button(row.right - scale(EDGE), scale(BUTTON));
+    let again = button(close.left - scale(EDGE), again + 2 * scale(BUTTON_PAD));
+    let icon = RECT { left: scale(PAD), right: scale(PAD + 18), ..row };
+    let left = icon.right + scale(6);
+    let text = RECT { left, right: (again.left - scale(GAP)).max(left), ..row };
+    StripPlaces { row, icon, text, again, close }
+}
+
 extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     app()
         .filter(|app| app.panel.hwnd == hwnd)
@@ -341,7 +369,7 @@ impl App {
         let replace = &self.panel.replace;
         let row = if replace.is_open() { REPLACE_ROW } else { 0 };
         let told = if replace.told().is_some() { TOLD } else { 0 };
-        self.scale(LEAST + row + told)
+        self.scale(LEAST + row + told) + self.strip_height()
     }
 
     /// Where the text ends, above the panel and the status bar.
@@ -555,7 +583,7 @@ impl App {
         let is_search = self.panel.page.get() == Page::Search;
         let row = if is_search && replace.is_open() { self.scale(REPLACE_ROW) } else { 0 };
         let told = if is_search && replace.told().is_some() { self.scale(TOLD) } else { 0 };
-        let top = self.panel_top() + row + self.scale(EDGE);
+        let top = self.panel_top() + row + self.strip_height() + self.scale(EDGE);
         RECT { left: 0, top, right: width, bottom: (height - told).max(top) }
     }
 
@@ -576,6 +604,12 @@ impl App {
         let undo = replace.can_take_back().then(|| look.text_width(UNDO));
         let wide = look.text_width(&told.text) + look.scale(2);
         Some(told_places(self.panel.size(), wide, undo, |size| look.scale(size)))
+    }
+
+    fn strip_places(&self) -> Option<StripPlaces> {
+        let (height, top, look) = (self.strip_height(), self.panel_top(), self.menu_look());
+        let row = RECT { left: 0, top, right: self.panel.size().0, bottom: top + height };
+        (height > 0).then(|| strip_places(row, look.text_width(AGAIN), |size| look.scale(size)))
     }
 
     /// How high the row at the top is, with the line above it.
@@ -614,6 +648,9 @@ impl App {
         let is_in = |area: RECT| (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
         let places = self.panel_places();
         let mut parts = vec![(Part::More, places.more), (Part::Close, places.close)];
+        if let Some(strip) = self.strip_places() {
+            parts.extend([(Part::Again, strip.again), (Part::Unblock, strip.close)]);
+        }
         match self.panel.page.get() {
             Page::Search => {
                 if let Some(told) = self.told_places() {
@@ -637,7 +674,7 @@ impl App {
 
     fn is_near_divider(&self, x: i32, y: i32) -> bool {
         let is_there = self.panel.page.get() == Page::Changes && self.panel.review.count() > 0;
-        is_there && y >= self.panel_top() && (x - self.list_width()).abs() <= self.scale(REACH)
+        is_there && y >= self.panel_top() + self.strip_height() && (x - self.list_width()).abs() <= self.scale(REACH)
     }
 
     /// Whether the mouse has the edge between the list and the texts, which shows that.
@@ -679,6 +716,13 @@ impl App {
                     Part::Forget => panel.tip.show(10, own.close, "Close"),
                     _ if !told.more.is_empty() => panel.tip.show(11, own.text, &told.more),
                     _ => panel.tip.hide(),
+                }
+            }
+            Some(part @ (Part::Again | Part::Unblock)) => {
+                let (Some(strip), Some((branch, _))) = (self.strip_places(), self.blocked()) else { return };
+                match part {
+                    Part::Again => panel.tip.show(12, strip.again, &format!("Try to switch to {branch} again")),
+                    _ => panel.tip.show(13, strip.close, "Stay on this branch"),
                 }
             }
             _ => panel.tip.hide(),
@@ -833,6 +877,11 @@ impl App {
                     Some(Part::Replace) => self.replace_in_files(),
                     Some(Part::Undo) => self.take_back_in_files(),
                     Some(Part::Forget) => self.forget_replaced(),
+                    Some(Part::Again) => self.switch_again(),
+                    Some(Part::Unblock) => {
+                        self.panel.tip.hide();
+                        self.end_blocked();
+                    }
                     Some(Part::Told) => {}
                     // Beside the parts, such as in the frame around the box.
                     None if panel.page.get() == Page::Search => {
@@ -904,6 +953,22 @@ impl App {
             look.draw_box(&mut canvas, commit.field, writes.then_some(gloss.accent));
             self.lay_button(&mut canvas, Part::Commit, commit.button, can_commit);
         }
+        let strip = self.strip_places().zip(self.strip());
+        if let Some((strip, (_, is_free))) = &strip {
+            let amber = theme.changes[0];
+            canvas.fill(strip.row, &[mix(theme.bar, amber, 26)]);
+            canvas.fill(RECT { top: strip.row.bottom - pixel, ..strip.row }, &[theme.border]);
+            canvas.fill(RECT { right: look.scale(STRIP_EDGE), ..strip.row }, &[amber]);
+            if *is_free {
+                self.lay_button(&mut canvas, Part::Again, strip.again, true);
+            } else {
+                let fill = if panel.hot.get() == Some(Part::Again) { hover_colour(&look) } else { theme.bar };
+                canvas.framed(strip.again, round, pixel, field_border(theme), &[fill]);
+            }
+            if panel.hot.get() == Some(Part::Unblock) {
+                canvas.shape(strip.close, round, &[skin.hover.0], skin.hover.1);
+            }
+        }
         let (row, told, replace) = (self.replace_places(), self.told_places(), self.replace_button());
         let can_replace = panel.replace.is_open() && is_search;
         if is_search {
@@ -958,6 +1023,13 @@ impl App {
                     let beside = RECT { left: own.file.left + wide + look.scale(GAP), ..own.file };
                     write(dc, &number, look.font(), beside, theme.muted, line);
                 }
+            }
+            if let Some((strip, (text, is_free))) = &strip {
+                let colour = if *is_free { gloss.on_glass } else { theme.text };
+                write(dc, icons::BRANCH, look.small_icons, strip.icon, theme.changes[0], DT_CENTER | line);
+                write(dc, text, look.font(), strip.text, theme.text, line);
+                write(dc, AGAIN, look.font(), strip.again, colour, DT_CENTER | line);
+                write(dc, icons::CLOSE, look.small_icons, strip.close, theme.muted, DT_CENTER | line);
             }
             if let Some(hint) = self.changes_hint().filter(|_| !is_search) {
                 let room = self.panel_room();
@@ -1037,6 +1109,12 @@ mod tests {
                 assert!(own.field.right < own.button.left && own.button.right < scale(width));
                 assert!(own.button.right - own.button.left >= scale(120), "{width} at {dpi}");
                 assert!(own.label.is_none_or(|label| label.left > 0 && label.right < own.field.left));
+
+                let strip = RECT { right: scale(width), bottom: scale(34), ..Default::default() };
+                let strip = strip_places(strip, scale(74), scale);
+                let row = [strip.icon, strip.text, strip.again, strip.close];
+                assert!(row.windows(2).all(|two| two[0].right <= two[1].left), "{width} at {dpi}");
+                assert!(strip.close.right < scale(width) && strip.again.top > 0 && strip.again.bottom < scale(34));
                 assert_eq!(own.label.is_some(), width >= 460);
             }
         }

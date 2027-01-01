@@ -26,6 +26,7 @@ mod instance;
 mod link_box;
 mod menu;
 mod menu_bar;
+mod message;
 mod motion;
 mod picker;
 mod printing;

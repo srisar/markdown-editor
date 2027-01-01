@@ -333,7 +333,9 @@ in the commit. A right click on a file has **Discard changes**, which brings bac
 to the Recycle Bin.
 
 **A click on the branch** in the status bar lists all branches. Choose one to go there, or type a new name to make a branch
-from where you are. If that would overwrite something that isn't committed, nothing happens and Stryk says why.
+from where you are. If that would overwrite something that isn't committed, nothing happens, and Stryk lists the files
+in the way. A click on one shows its changes. In the list of changed files they are first, and only they are ticked.
+Commit or discard them, and then click **Switch again** in the strip above the list. The cross closes the strip.
 
 The first time in each repository, click **Show Git changes** in the status bar and say yes. Only do that for folders you
 trust, as Git follows what is in them. **File > Settings > Files** switches

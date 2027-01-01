@@ -12,6 +12,7 @@ use super::*;
 use crate::change_view::{self, Answer};
 use crate::code_colours::CHANGES;
 use crate::git::{self, Repository, Request};
+use crate::message::{self, Message};
 
 /// The timers for asking Git, and for comparing the text after a change to it.
 pub(super) const ASK: usize = 40;
@@ -141,6 +142,11 @@ impl App {
         self.redraw_status();
         self.explorer.list.redraw();
         self.compare();
+        self.list_again();
+    }
+
+    /// Fills the page of the changes with what Git said last.
+    pub(super) fn list_again(&self) {
         let repository = |repository: &Repository| (Some(repository.root.clone()), repository.listed.clone());
         let (root, files) = self.changes.repositories.borrow().first().map(repository).unwrap_or_default();
         self.list_changes(root, files);
@@ -151,11 +157,21 @@ impl App {
     pub(super) fn trust_git(&self) {
         let Some(folder) = self.changes.asks_for.borrow().clone() else { return };
         let name = folder.file_name().map_or(folder.to_string_lossy(), |name| name.to_string_lossy());
-        let question = format!(
-            "Show what changed in {name} since the last commit?\n\nOnly say yes to folders you trust, such as your own \
-             projects. In a repository from somebody else, Git could start programs or connect to other computers."
+        let text = format!(
+            "{}\n\nOnly use Git in folders you trust, such as your own projects. In a repository from somebody else, \
+             it could start programs or connect to other computers.",
+            folder.display()
         );
-        if self.ask(&question, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
+        let answer = self.ask_about(&Message {
+            title: "Use Git here?",
+            icon: icons::WARNING,
+            first: &format!("Show what changed in {name} since the last commit?"),
+            text: &text,
+            files: &[],
+            buttons: &[(IDYES, "Use Git here"), (IDNO, "Not now")],
+            main: IDNO,
+        });
+        if answer == message::Answer::Button(IDYES) {
             self.follow_saved();
             let folder = git::lower(&folder);
             {

@@ -103,7 +103,9 @@ administrator rights. Its script is `installer/stryk.iss`.
   It does that only for folders that somebody said yes to, as a repository can make Git start programs or open files on
   other computers. `check` refuses the settings known for that as well. `core/src/changes.rs` compares the lines, `src/app/changes.rs` has the marks and
   the branch, `src/app/review.rs` the page of the panel with all files that changed, and `src/change_view.rs` the
-  window with the old lines.
+  window with the old lines. `src/app/blocked.rs` has what happens when files are in the way of another branch.
+- `src/message.rs`: a message or a question in the look of the program, perhaps with files that can be clicked. What is
+  about Git uses it; `App::ask` still shows the plain box of Windows.
 - Suggestions: `core/src/completion.rs` finds the words, `core/src/web.rs` has those of HTML and CSS and where they go,
   `src/app/completing.rs` says when, and `src/suggestions.rs` is
   the small list. It never takes the keyboard from the text. `src/tab_words.rs` collects the words of other tabs on a
