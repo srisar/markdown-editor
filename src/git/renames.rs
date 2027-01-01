@@ -96,9 +96,15 @@ fn tell(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
     // So that Git doesn't have to read all of them again for each question. It fails if one has changes, which is fine.
     // This would need the filters.
     if filters.is_empty() {
-        let _ = run(root, &[], &["update-index", "-q", "--refresh"]);
+        refresh(root);
     }
     Ok(())
+}
+
+/// Returns false if a file has changes. Other repositories in this one are left out, as their files can lead anywhere.
+fn refresh(root: &Path) -> bool {
+    let arguments = ["update-index", "--ignore-submodules", "--refresh"];
+    run(root, &[], &arguments).is_ok_and(|answer| answer.status.success())
 }
 
 #[cfg(test)]
@@ -149,6 +155,21 @@ mod tests {
         set("core.worktree", "//somewhere/else");
         assert!(tell(&root, &to, &from).is_err());
         remove(&root);
+    }
+
+    #[test]
+    fn a_repository_in_this_one_is_not_looked_into() {
+        let (Some(root), Some(inner)) = (repository("renames-outer"), repository("renames-inner")) else { return };
+        let git = |arguments: &[&str]| assert!(run(&root, &[], arguments).unwrap().status.success(), "{arguments:?}");
+        git(&["reset", "-q", "--hard"]);
+        // Its file says where it is, and that could be on another computer. Git sees another commit if it looks there.
+        std::fs::create_dir(root.join("sub")).unwrap();
+        let place = inner.join(".git").to_string_lossy().replace('\\', "/");
+        std::fs::write(root.join("sub/.git"), format!("gitdir: {place}\n")).unwrap();
+        git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},sub", "1".repeat(40))]);
+        assert!(refresh(&root));
+        remove(&root);
+        remove(&inner);
     }
 
     #[test]
