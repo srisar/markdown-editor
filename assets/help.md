@@ -327,8 +327,8 @@ the same colours, and the status bar has the branch. This needs Git on the compu
 **Ctrl+Shift+G**, or a click on **Changes** in the status bar, lists the changed files. The last commit and the text now
 are beside each other, also while you type. Drag the edge between the list and the texts to make the list wider or
 narrower; a double click on it brings the first width back. Above the texts are the name of the file and how many
-changes it has. The arrows there go from change to change, and **Open file**, a double click on a file or Enter opens it there.
-The letter of a file says what happened: **M** changed, **N** new, **D** deleted and **R** renamed. A renamed file has
+changes it has. The arrows there go from change to change, and **Open file**, a double click on a file or Enter opens it
+there. The letter of a file says what happened: **M** changed, **N** new, **D** deleted and **R** renamed. A renamed file has
 its old name above the texts too. Git knows about files that you rename in the explorer here, or with `git mv`. If
 another program renames one, the old name is deleted and the new one is new.
 
