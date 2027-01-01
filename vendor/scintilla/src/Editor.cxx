@@ -634,6 +634,11 @@ void Editor::InvalidateSelection(SelectionRange newMain, bool invalidateWholeSel
 			lastAffected = std::max(lastAffected, sel.Range(r).anchor.Position());
 		}
 	}
+	if (!sel.Empty() || !newMain.Empty()) {
+		// The corners of the lines beside it change too.
+		firstAffected = pdoc->LineStart(pdoc->SciLineFromPosition(firstAffected) - 1);
+		lastAffected = pdoc->LineStart(pdoc->SciLineFromPosition(lastAffected) + 2);
+	}
 	ContainerNeedsUpdate(Update::Selection);
 	InvalidateRange(firstAffected, lastAffected);
 }

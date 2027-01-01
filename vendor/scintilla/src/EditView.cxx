@@ -1239,6 +1239,23 @@ FoldEnd EndOfFold(const EditModel &model, Sci::Line line) {
 	return { text.substr(start, length), model.pdoc->StyleIndexAt(model.pdoc->LineStart(last) + start) };
 }
 
+// The sizes of the mark with three dots, and of the end of the block after it.
+struct FoldMark {
+	XYPOSITION dot;
+	XYPOSITION besideDots;
+	XYPOSITION beforeEnd;
+	XYPOSITION widthMark;
+	XYPOSITION width;
+	FoldMark(Surface *surface, const ViewStyle &vsDraw, const FoldEnd &end) :
+		dot(std::max(2.0, std::round(vsDraw.aveCharWidth * 0.2))),
+		besideDots(std::round(vsDraw.aveCharWidth * 0.4)),
+		beforeEnd(std::round(vsDraw.aveCharWidth * 0.6)),
+		widthMark(5 * dot + 2 * besideDots),
+		width(widthMark + (end.text.empty() ? 0 :
+			beforeEnd + std::ceil(surface->WidthText(vsDraw.styles[end.style].font.get(), end.text)))) {
+	}
+};
+
 }
 
 void EditView::DrawFoldDisplayText(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
@@ -1255,13 +1272,9 @@ void EditView::DrawFoldDisplayText(Surface *surface, const EditModel &model, con
 	// Not in the original: a small mark with three dots instead of the text, and then the end of the block.
 	const FoldEnd end = EndOfFold(model, line);
 	const Style &styleEnd = vsDraw.styles[end.style];
-	const XYPOSITION dot = std::max(2.0, std::round(vsDraw.aveCharWidth * 0.2));
-	const XYPOSITION besideDots = std::round(vsDraw.aveCharWidth * 0.4);
+	const FoldMark mark(surface, vsDraw, end);
+	const XYPOSITION dot = mark.dot;
 	const XYPOSITION aroundDots = std::round(vsDraw.aveCharWidth * 0.3);
-	const XYPOSITION widthMark = 5 * dot + 2 * besideDots;
-	const XYPOSITION beforeEnd = std::round(vsDraw.aveCharWidth * 0.6);
-	const XYPOSITION widthEnd = end.text.empty() ? 0 :
-		beforeEnd + std::ceil(surface->WidthText(styleEnd.font.get(), end.text));
 
 	InSelection eolInSelection = InSelection::inNone;
 	if (vsDraw.selection.visible) {
@@ -1272,7 +1285,7 @@ void EditView::DrawFoldDisplayText(Surface *surface, const EditModel &model, con
 	const XYPOSITION virtualSpace = static_cast<XYPOSITION>(model.VirtualSpaceForLine(line)) * spaceWidth;
 	rcSegment.left = xStart + ll->GetPosition(ll->numCharsInLine) - subLineStart + virtualSpace + vsDraw.aveCharWidth;
 	rcSegment.left = std::round(rcSegment.left);
-	rcSegment.right = rcSegment.left + widthMark + widthEnd;
+	rcSegment.right = rcSegment.left + mark.width;
 
 	const ColourOptional background = vsDraw.Background(model.GetMark(line), model.caret.active, ll->containsCaret);
 	const ColourOptional selectionFore = SelectionForeground(model, vsDraw, eolInSelection);
@@ -1295,14 +1308,14 @@ void EditView::DrawFoldDisplayText(Surface *surface, const EditModel &model, con
 		const XYPOSITION baseline = rcSegment.top + vsDraw.maxAscent;
 		// The middle of small letters.
 		const XYPOSITION topDots = std::round(baseline - vsDraw.aveCharWidth * 0.48 - dot / 2);
-		const PRectangle rcMark(rcSegment.left, topDots - aroundDots, rcSegment.left + widthMark, topDots + dot + aroundDots);
+		const PRectangle rcMark(rcSegment.left, topDots - aroundDots, rcSegment.left + mark.widthMark, topDots + dot + aroundDots);
 		surface->RoundedRectangle(rcMark, FillStroke(vsDraw.styles[StyleFoldDisplayText].fore));
 		for (int i = 0; i < 3; i++) {
-			const XYPOSITION left = rcMark.left + besideDots + 2 * i * dot;
+			const XYPOSITION left = rcMark.left + mark.besideDots + 2 * i * dot;
 			surface->FillRectangle(PRectangle(left, topDots, left + dot, topDots + dot), Fill(textBack));
 		}
 		if (!end.text.empty()) {
-			const PRectangle rcEnd(rcMark.right + beforeEnd, rcSegment.top, rcSegment.right, rcSegment.bottom);
+			const PRectangle rcEnd(rcMark.right + mark.beforeEnd, rcSegment.top, rcSegment.right, rcSegment.bottom);
 			surface->DrawTextTransparent(rcEnd, styleEnd.font.get(), baseline, end.text,
 				selectionFore.value_or(styleEnd.fore));
 		}
@@ -2484,6 +2497,144 @@ void EditView::DrawIndentGuidesOverEmpty(Surface *surface, const EditModel &mode
 	}
 }
 
+std::vector<Interval> EditView::SelectedSpans(Surface *surface, const EditModel &model, const ViewStyle &vsDraw,
+	const LineLayout *ll, Sci::Line line, Sci::Line lineVisible) {
+	if (lineVisible < 0 || lineVisible >= model.pcs->LinesDisplayed()) {
+		return {};
+	}
+	const Sci::Line lineDoc = model.pcs->DocFromDisplay(lineVisible);
+	const int subLine = static_cast<int>(lineVisible - model.pcs->DisplayFromDoc(lineDoc));
+	const Sci::Position posLineStart = model.pdoc->LineStart(lineDoc);
+	const SelectionPosition posNext(model.pdoc->LineStart(lineDoc + 1));
+	bool touched = false;
+	for (size_t r = 0; r < model.sel.Count() && !touched; r++) {
+		const SelectionRange &range = model.sel.Range(r);
+		touched = !range.Empty() && range.Start() <= posNext && range.End() >= SelectionPosition(posLineStart);
+	}
+	if (!touched) {
+		return {};
+	}
+	std::shared_ptr<LineLayout> other;
+	if (lineDoc != line) {
+		other = RetrieveLineLayout(lineDoc, model);
+		if (!other) {
+			return {};
+		}
+		LayoutLine(model, surface, vsDraw, other.get(), model.wrapWidth);
+		ll = other.get();
+	}
+	if (subLine >= ll->lines) {
+		return {};
+	}
+
+	// The same places as in DrawBackground, DrawEOL and DrawFoldDisplayText
+	const ForwardRange lineRange = ForwardRange(ll->SubLineRange(subLine, LineLayout::Scope::visibleOnly));
+	const XYPOSITION offset = (subLine > 0 ? static_cast<int>(ll->wrapIndent) : 0) - ll->GetPosition(lineRange.First());
+	const bool lastSubLine = subLine == (ll->lines - 1);
+	const Sci::Position virtualSpaces = lastSubLine ? model.VirtualSpaceForLine(lineDoc) : 0;
+	const XYPOSITION spaceWidth = vsDraw.styles[ll->EndLineStyle()].spaceWidth;
+	const SelectionSegment whole(SelectionPosition(posLineStart + lineRange.First()),
+		SelectionPosition(posLineStart + lineRange.Last(), virtualSpaces));
+	std::vector<Interval> spans;
+	for (size_t r = 0; r < model.sel.Count(); r++) {
+		const SelectionSegment portion = model.sel.Range(r).Intersect(whole);
+		if (!portion.Empty()) {
+			const auto place = [&](const SelectionPosition &position) noexcept {
+				return std::round(offset + ll->GetPosition(position.Position() - posLineStart) +
+					position.VirtualSpaceWidth(spaceWidth));
+			};
+			spans.push_back({ place(portion.start), place(portion.end) });
+		}
+	}
+	if (lastSubLine && lineDoc < model.pdoc->LinesTotal() - 1 && model.LineEndInSelection(lineDoc) != InSelection::inNone) {
+		const XYPOSITION xText = offset + static_cast<XYPOSITION>(virtualSpaces) * spaceWidth;
+		XYPOSITION right = std::round(xText + ll->GetPosition(ll->numCharsInLine) + vsDraw.aveCharWidth);
+		if (model.GetFoldDisplayText(lineDoc)) {
+			right += FoldMark(surface, vsDraw, EndOfFold(model, lineDoc)).width;
+		}
+		spans.push_back({ std::round(xText + ll->GetPosition(ll->numCharsBeforeEOL)), right });
+	}
+	std::sort(spans.begin(), spans.end(), [](const Interval &a, const Interval &b) noexcept { return a.left < b.left; });
+	std::vector<Interval> joined;
+	for (const Interval &span : spans) {
+		if (!joined.empty() && span.left <= joined.back().right) {
+			joined.back().right = std::max(joined.back().right, span.right);
+		} else if (!span.Empty()) {
+			joined.push_back(span);
+		}
+	}
+	return joined;
+}
+
+void EditView::DrawSelectionCorners(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
+	Sci::Line line, Sci::Line lineVisible, int xOrigin, PRectangle rcLine) {
+	const std::vector<Interval> spans = SelectedSpans(surface, model, vsDraw, ll, line, lineVisible);
+	if (spans.empty()) {
+		return;
+	}
+	const XYPOSITION radius = std::round(vsDraw.lineHeight / 5.0);
+	const ColourRGBA outside = vsDraw.styles[StyleDefault].back.Opaque();
+	const ColourRGBA inside = SelectionBackground(model, vsDraw, InSelection::inMain).Opaque();
+
+	// The part of a square that is outside of the circle in it, at the corner. It goes `across` and `down` from there.
+	const auto drawCorner = [&](XYPOSITION x, XYPOSITION y, XYPOSITION across, XYPOSITION down, XYPOSITION size, ColourRGBA colour) {
+		constexpr int steps = 8;
+		constexpr double quarter = 1.5707963267948966;
+		Point points[steps + 2];
+		points[0] = Point(x, y);
+		for (int i = 0; i <= steps; i++) {
+			const double angle = quarter * i / steps;
+			points[i + 1] = Point(x + across * size * (1.0 - std::sin(angle)), y + down * size * (1.0 - std::cos(angle)));
+		}
+		surface->Polygon(points, std::size(points), FillStroke(colour, colour, 0.0));
+	};
+
+	for (const int down : { 1, -1 }) {
+		// At the top of the line, and then at its bottom
+		const std::vector<Interval> beside = SelectedSpans(surface, model, vsDraw, ll, line, lineVisible - down);
+		const XYPOSITION y = (down > 0) ? rcLine.top : rcLine.bottom;
+		for (size_t s = 0; s < spans.size(); s++) {
+			for (const int out : { -1, 1 }) {
+				const XYPOSITION x = (out < 0) ? spans[s].left : spans[s].right;
+				bool coversIn = false;
+				bool coversOut = false;
+				for (const Interval &other : beside) {
+					const bool coversLeft = other.left < x && x <= other.right;
+					const bool coversRight = other.left <= x && x < other.right;
+					coversIn = coversIn || ((out < 0) ? coversRight : coversLeft);
+					coversOut = coversOut || ((out < 0) ? coversLeft : coversRight);
+				}
+				if (coversIn && !coversOut) {
+					continue;	// Goes straight on
+				}
+				const bool inner = coversIn && coversOut;
+				// Goes out of this span below a longer line, and else into it. Two curves share what is between them.
+				const int across = inner ? out : -out;
+				XYPOSITION room = inner ? radius * 2 : spans[s].Width();
+				for (const Interval &other : beside) {
+					for (const XYPOSITION edge : { other.left, other.right }) {
+						if ((edge - x) * across > 0) {
+							room = std::min(room, (edge - x) * across);
+						}
+					}
+				}
+				if (inner) {
+					for (const Interval &other : spans) {
+						const XYPOSITION edge = (out < 0) ? other.right : other.left;
+						if ((edge - x) * out > 0) {
+							room = std::min(room, (edge - x) * out);
+						}
+					}
+				}
+				const XYPOSITION size = std::min(radius, room / 2);
+				if (size >= 1) {
+					drawCorner(xOrigin + x, y, across, down, size, inner ? inside : outside);
+				}
+			}
+		}
+	}
+}
+
 void EditView::DrawLine(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
 	Sci::Line line, Sci::Line lineVisible, int xOrigin, PRectangle rcLine, int subLine, DrawPhase phase) {
 
@@ -2524,6 +2675,8 @@ void EditView::DrawLine(Surface *surface, const EditModel &model, const ViewStyl
 			phase = static_cast<DrawPhase>(static_cast<int>(phase) & ~static_cast<int>(DrawPhase::back));
 			DrawEOL(surface, model, vsDraw, ll,
 				line, xStart, rcLine, subLine, lineRange.Last(), subLineStart, background);
+			if (vsDraw.selection.visible && vsDraw.selection.layer == Layer::Base && !model.sel.Empty())
+				DrawSelectionCorners(surface, model, vsDraw, ll, line, lineVisible, xOrigin, rcLine);
 			if (vsDraw.IsLineFrameOpaque(model.caret.active, ll->containsCaret))
 				DrawCaretLineFramed(surface, vsDraw, ll, rcLine, subLine);
 		}

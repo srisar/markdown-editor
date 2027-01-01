@@ -156,6 +156,10 @@ private:
 		ColourOptional background);
 	void DrawIndentGuidesOverEmpty(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
 		Sci::Line line, int xStart, PRectangle rcLine, int subLine);
+	std::vector<Interval> SelectedSpans(Surface *surface, const EditModel &model, const ViewStyle &vsDraw,
+		const LineLayout *ll, Sci::Line line, Sci::Line lineVisible);
+	void DrawSelectionCorners(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
+		Sci::Line line, Sci::Line lineVisible, int xOrigin, PRectangle rcLine);
 	void DrawLine(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
 		Sci::Line line, Sci::Line lineVisible, int xOrigin, PRectangle rcLine, int subLine, DrawPhase phase);
 

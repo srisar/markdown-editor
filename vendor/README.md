@@ -1,6 +1,6 @@
 # Vendored code
 
-`scintilla/` is Scintilla 5.7.0, with four changes, from https://www.scintilla.org/scintilla570.zip
+`scintilla/` is Scintilla 5.7.0, with five changes, from https://www.scintilla.org/scintilla570.zip
 (SHA-256 `3c295e5d84694b35e5cb7094b78fad617fcc0287390935e381ec2b66d09bb32e`).
 Only `src`, `include`, `win32`, the licence and the version file are kept.
 
@@ -18,6 +18,10 @@ three dots, and after it the brackets that close the block, which `src/code_colo
 The fourth, in `src/EditView.cxx`: the lines at the indentation (`DrawIndentGuide`) are not dotted, and are also in the
 first column and beside the rest of a wrapped line. `WhiteSpace::VisibleInSelection` (`include/ScintillaTypes.h`) shows
 spaces and tabs only where they are selected. The heads of the arrows for tabs are half as large.
+
+The fifth: `SelectedSpans` and `DrawSelectionCorners` in `src/EditView.cxx` round the corners of what is selected, and
+`InvalidateSelection` in `src/Editor.cxx` also draws the lines beside it again. This is for one colour behind the text
+and one for everything that is selected.
 
 Make the same changes after updating Scintilla.
 
