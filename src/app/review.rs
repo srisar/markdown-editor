@@ -55,6 +55,18 @@ const DISCARD: u16 = 2;
 const TICK_ALL: u16 = 3;
 const TICK_NONE: u16 = 4;
 
+/// What is written above the texts.
+pub(super) struct Reviewed {
+    pub state: Option<State>,
+    /// With an arrow to the name that it has now.
+    pub before: String,
+    pub name: String,
+    /// How many changes, or which of them.
+    pub number: String,
+    /// All that can be there instead, for how wide it is. None of it if there is no number.
+    pub counts: Vec<String>,
+}
+
 /// Nobody reads further to the right than this, in letters.
 const LONGEST: usize = 2000;
 
@@ -471,26 +483,36 @@ impl App {
         }
     }
 
-    /// The file that is shown, with the name before if it has another one now, and which of its changes.
-    pub(super) fn reviewed_name(&self) -> Option<(String, String)> {
+    /// The file that is shown, and how many changes are in it.
+    pub(super) fn shown_file(&self) -> Option<Reviewed> {
         let review = &self.panel.review;
         let (wanted, root) = (review.wanted.borrow(), review.root.borrow());
         let path = wanted.as_deref()?;
         let name = path.strip_prefix(root.as_deref()?).unwrap_or(path).to_string_lossy().into_owned();
-        let both = review.both.borrow();
-        let count = both.as_ref().map_or(0, |both| both.starts.len());
-        let files = review.files.borrow();
         let is_page = self.panel.page.get() == Page::Changes;
-        let before = files.iter().find(|file| is_page && file.path == path).and_then(name_before);
-        let is_read = both.as_ref().is_some_and(|both| both.path == path);
-        let number = match (count, review.current.get()) {
-            (0, _) if before.is_some() && is_read => "Only the name changed".into(),
-            (0, _) => String::new(),
-            (_, Some(current)) => format!("{} of {count}", current + 1),
-            (1, None) => "1 change".into(),
-            (_, None) => format!("{count} changes"),
+        let (state, before) = if is_page {
+            let files = review.files.borrow();
+            let file = files.iter().find(|file| file.path == path);
+            (file.map(|file| file.state), file.and_then(name_before))
+        } else {
+            (self.state_aside(path), None)
         };
-        Some((before.map_or(name.clone(), |before| format!("{before} → {name}")), number))
+        let both = review.both.borrow();
+        let both = both.as_ref().filter(|both| both.path == path);
+        let (number, counts) = match (both.map_or(0, |both| both.starts.len()), review.current.get()) {
+            (0, _) if before.is_some() && both.is_some() => {
+                let text = "Only the name changed".to_string();
+                (text.clone(), vec![text])
+            }
+            (0, _) => (String::new(), Vec::new()),
+            (count, current) => {
+                let all = if count == 1 { "1 change".into() } else { format!("{count} changes") };
+                let number = current.map_or(all.clone(), |current| format!("{} of {count}", current + 1));
+                (number, vec![all, format!("{count} of {count}")])
+            }
+        };
+        let before = before.map_or(String::new(), |before| format!("{before} → "));
+        Some(Reviewed { state, before, name, number, counts })
     }
 
     /// Why there is nothing to see.
@@ -731,7 +753,7 @@ impl App {
         let list_width = if is_long { bar.left } else { wide - self.scale(REACH) };
         list.bar.leave_free(self.scale(REACH));
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | if is_shown { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-        let top = room.top - self.scale(EDGE);
+        let top = self.file_row().map_or(room.top - self.scale(EDGE), |row| row.bottom);
         unsafe {
             let (had_focus, other_had) = (GetFocus() == list.hwnd, GetFocus() == other.hwnd);
             let _ = SetWindowPos(list.hwnd, None, room.left, room.top, list_width, height, flags);

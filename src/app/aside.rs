@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mdcore::git::{Aside, age};
+use mdcore::git::{Aside, State, age};
 use windows::Win32::UI::Controls::ODS_SELECTED;
 
 use super::changes::{look_of, word_of};
@@ -367,6 +367,13 @@ impl App {
     fn opened_file(&self, file: usize) -> Option<git::Listed> {
         let own = &self.panel.aside;
         own.files.borrow().get(&*own.opened.borrow())?.get(file).map(|kept| kept.file.clone())
+    }
+
+    /// What happened to the file whose texts are shown.
+    pub(super) fn state_aside(&self, path: &Path) -> Option<State> {
+        let own = &self.panel.aside;
+        let files = own.files.borrow();
+        files.get(&*own.opened.borrow())?.iter().find(|kept| kept.file.path == path).map(|kept| kept.file.state)
     }
 
     pub(super) fn draw_aside(&self, item: &DRAWITEMSTRUCT) {
