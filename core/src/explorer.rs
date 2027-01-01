@@ -274,6 +274,12 @@ pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     is_in.then(|| if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
 }
 
+/// Whether an open file closes together with `folder`. What is in the folder that is opened instead stays open.
+pub fn closes_with(path: &Path, folder: &Path, next: Option<&Path>) -> bool {
+    let is_in = |folder: &Path| moved(path, folder, folder).is_some();
+    is_in(folder) && !next.is_some_and(is_in)
+}
+
 /// The name as Windows will keep it, or why there can't be one like this.
 pub fn check_name(typed: &str) -> Result<String, String> {
     // Windows leaves out dots and spaces at the end.

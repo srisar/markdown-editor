@@ -49,7 +49,12 @@ Right click on a file or folder for the rest: a new file or folder, copying the 
 the last file, the same menu is about the whole folder. The button with the three dots has a menu to move the explorer
 to the other side, or to close the folder. Drag the edge of the explorer to change its width.
 
-**File > Close folder** closes the folder and all open files. It asks first if something isn't saved.
+**File > Close folder** closes the folder and the files in it. It asks first if one of them isn't saved. Files from
+elsewhere and documents without a name stay open.
+
+If you open a folder while something else is open, you can choose: **Open here** shows it beside your other files, and
+closes the folder that was open before. **New window** leaves this window as it is.
+
 **File > Recent folders** has the last ten folders, to go back to another one.
 
 If another program deletes or renames a file that is open here, its text stays in the tab. Before Stryk closes that tab,

@@ -1683,12 +1683,16 @@ impl App {
         unsafe { DragFinish(drop) };
         let (pictures, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| insert::is_picture(path));
         if !others.is_empty() {
-            for path in others.iter().filter(|path| path.is_file()) {
-                self.open_file(path);
-            }
+            let files: Vec<_> = others.iter().filter(|path| path.is_file()).cloned().collect();
             // There is room for one.
             if let Some(folder) = others.iter().find(|path| path.is_dir()) {
-                self.open_folder(folder);
+                unsafe {
+                    // There can be a question, and the program that they came from is still in front.
+                    let _ = SetForegroundWindow(self.hwnd);
+                }
+                self.open_wanted_folder(folder, &files);
+            } else {
+                files.iter().for_each(|file| self.open_file(file));
             }
         } else if self.is_blank() {
             self.notify("Open the text first that the picture should go into");
@@ -2817,9 +2821,9 @@ impl App {
                 let index = (command - cmd::RECENT_FOLDER) as usize;
                 let path = self.settings.borrow().recent_folders.get(index).cloned();
                 match path {
-                    // It stays as it is.
-                    Some(path) if self.is_open_folder(Path::new(&path)) => self.show_explorer(true),
-                    Some(path) if Path::new(&path).is_dir() => self.open_folder(Path::new(&path)),
+                    Some(path) if Path::new(&path).is_dir() => {
+                        self.open_wanted_folder(Path::new(&path), &[]);
+                    }
                     Some(path) => self.notify(&format!("{path} can't be found")),
                     None => {}
                 }

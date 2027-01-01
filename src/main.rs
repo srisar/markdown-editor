@@ -15,6 +15,7 @@ mod file_work;
 mod files;
 mod find_bar;
 mod folder;
+mod folder_box;
 mod git;
 mod gloss;
 mod go_to;

@@ -85,7 +85,8 @@ administrator rights. Its script is `installer/stryk.iss`.
   window that is open; windows with different settings folders (`STRYK_CONFIG`) don't know each other.
 - The explorer: `src/app/explorer.rs` has the panel, `src/app/explorer/reading.rs` what it knows of the drive,
   `src/app/explorer/changing.rs` new, renamed and deleted files, and `src/app/explorer/finder.rs` the search. The rules
-  are in `core/src/explorer.rs` and `core/src/file_search.rs`. `src/folder.rs` reads, searches and watches folders on
+  are in `core/src/explorer.rs` and `core/src/file_search.rs`. `src/folder_box.rs` asks where a folder should open.
+  `src/folder.rs` reads, searches and watches folders on
   threads of their own, and `src/file_work.rs` changes files.
   `src/app/start_page.rs`: the hints while no file is open. `src/row_list.rs`: a list with drawn rows, for the explorer
   and the panel below the text. `src/motion.rs` lets the rows of a folder slide open and closed.

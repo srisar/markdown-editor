@@ -511,6 +511,12 @@ impl Dialog {
         self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, FIELD))
     }
 
+    /// The same for a text that may not fit, such as one with the name of a file.
+    pub fn long_label(&self, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
+        // And SS_ENDELLIPSIS.
+        self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x4000, -1, self.area(left, top, width, FIELD))
+    }
+
     /// The title of a part of the dialog.
     pub fn heading(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
         let heading = self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, height))?;
