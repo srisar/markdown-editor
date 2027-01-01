@@ -83,6 +83,7 @@ icons! {
     TOOLBAR = "\u{EAD7}";
     WRAP = "\u{EBDD}";
     LINE_NUMBERS = "\u{EABC}";
+    INDENT_LINES = "\u{FAFA}";
     ZOOM_IN = "\u{EB56}";
     ZOOM_OUT = "\u{EB57}";
     ZOOM_RESET = "\u{F295}";
@@ -301,6 +302,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::TOOLBAR => TOOLBAR,
         cmd::WRAP => WRAP,
         cmd::LINE_NUMBERS => LINE_NUMBERS,
+        cmd::INDENT_LINES => INDENT_LINES,
         cmd::ZOOM_IN => ZOOM_IN,
         cmd::ZOOM_OUT => ZOOM_OUT,
         cmd::ZOOM_RESET => ZOOM_RESET,

@@ -843,9 +843,10 @@ impl App {
         };
         self.sci.send(SCI_SETTABWIDTH, indent as usize, 0);
         self.set_indent(self.kind());
-        let spaces = self.settings.borrow().spaces as usize;
-        self.sci.send(SCI_SETVIEWWS, spaces, 0);
-        self.sci.send(SCI_SETVIEWEOL, spaces, 0);
+        let spaces = self.settings.borrow().spaces;
+        let shown = if spaces { SCWS_VISIBLEALWAYS } else { SCWS_VISIBLEINSELECTION };
+        self.sci.send(SCI_SETVIEWWS, shown as usize, 0);
+        self.sci.send(SCI_SETVIEWEOL, spaces as usize, 0);
         let policy = if typewriter { CARET_STRICT | CARET_EVEN } else { CARET_EVEN };
         self.sci.send(SCI_SETYCARETPOLICY, policy as usize, 0);
         // The last line can only be in the middle if there may be nothing below it.
@@ -2618,6 +2619,7 @@ impl App {
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.item(cmd::SPACES, "Spaces and line ends", true, settings.spaces);
+                menu.item(cmd::INDENT_LINES, "Indent lines", self.code().is_some(), settings.indent_lines);
                 menu.item(cmd::MINIMAP, "Minimap", view == View::Editor, settings.minimap);
                 self.add_folding(&mut menu)?;
                 menu.separator();
@@ -2762,12 +2764,13 @@ impl App {
             cmd::VIEW_EDITOR => self.set_view(View::Editor),
             cmd::VIEW_SPLIT => self.set_view(View::Split),
             cmd::VIEW_PREVIEW => self.set_view(View::Preview),
-            cmd::WRAP | cmd::LINE_NUMBERS | cmd::SPACES => {
+            cmd::WRAP | cmd::LINE_NUMBERS | cmd::SPACES | cmd::INDENT_LINES => {
                 {
                     let mut settings = self.settings.borrow_mut();
                     match command {
                         cmd::WRAP => settings.wrap = !settings.wrap,
                         cmd::SPACES => settings.spaces = !settings.spaces,
+                        cmd::INDENT_LINES => settings.indent_lines = !settings.indent_lines,
                         _ => settings.line_numbers = !settings.line_numbers,
                     }
                 }

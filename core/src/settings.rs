@@ -168,6 +168,8 @@ pub struct Settings {
     pub line_numbers: bool,
     /// Whether spaces, tabs and line ends can be seen.
     pub spaces: bool,
+    /// Whether code has thin lines at its indentation.
+    pub indent_lines: bool,
     /// Whether there is a small picture of the text instead of a scroll bar.
     pub minimap: bool,
     /// Without the thin scroll bar beside it.
@@ -287,6 +289,7 @@ impl Default for Settings {
             wrap: true,
             line_numbers: false,
             spaces: false,
+            indent_lines: true,
             minimap: true,
             minimap_width: 80,
             minimap_bar: true,
@@ -384,6 +387,7 @@ impl Settings {
                 ("wrap", _) => read_bool(value, &mut s.wrap),
                 ("line_numbers", _) => read_bool(value, &mut s.line_numbers),
                 ("spaces", _) => read_bool(value, &mut s.spaces),
+                ("indent_lines", _) => read_bool(value, &mut s.indent_lines),
                 ("toolbar", _) => read_bool(value, &mut s.toolbar),
                 ("toolbar_style", "groups") => s.toolbar_style = ToolbarStyle::Groups,
                 ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
@@ -549,6 +553,7 @@ impl Settings {
             ("light_bulb", self.light_bulb),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
+            ("indent_lines", self.indent_lines),
             ("minimap", self.minimap),
             ("minimap_bar", self.minimap_bar),
             ("coloured_icons", self.coloured_icons),

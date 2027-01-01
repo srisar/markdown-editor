@@ -141,6 +141,7 @@ What helps with writing code, and only there:
   partner.
 - **Ctrl+/** makes comments of the selected lines, or of the line with the caret, and turns them back.
 - **Enter** starts a deeper line after an opening bracket, with the indentation that the file has.
+- Thin lines show how deep each block is indented. **View > Indent lines** switches them off.
 - The arrows beside the line numbers collapse and expand blocks. **Ctrl+Shift+[** and **Ctrl+Shift+]** do it for the
   block with the caret. The group Blocks of the toolbar and **View > Folding** can also do it for all of them at once.
   Of a collapsed block, the first line stays, and the closing bracket if it has one. A click on the three dots after
@@ -342,8 +343,8 @@ changes the selected lines, or all of them if nothing is selected.
 
 The text can be scrolled until its last line is at the top. **File > Settings > Editor** switches that off.
 
-**View > Spaces and line ends** shows what can't be seen otherwise. A click on the line endings or the encoding in the
-status bar changes them.
+Spaces in the selected text are shown as dots, and tabs as arrows. **View > Spaces and line ends** shows them everywhere.
+A click on the line endings or the encoding in the status bar changes them.
 
 ## How it looks
 

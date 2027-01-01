@@ -1986,7 +1986,7 @@ void DrawTabArrow(Surface *surface, PRectangle rcTab, int ymid,
 
 	// Draw the arrow head if needed
 	if (vsDraw.tabDrawMode == TabDrawMode::LongArrow) {
-		XYPOSITION ydiff = std::floor(rcTab.Height() / 2);
+		XYPOSITION ydiff = std::floor(rcTab.Height() / 4);
 		XYPOSITION xhead = rightStroke - ydiff;
 		if (xhead <= rcTab.left) {
 			ydiff -= rcTab.left - xhead;
@@ -2181,16 +2181,13 @@ ColourRGBA InvertedLight(ColourRGBA orig) noexcept {
 
 }
 
-void EditView::DrawIndentGuide(Surface *surface, XYPOSITION start, PRectangle rcSegment, bool highlight, bool offset) const {
-	const Point from = Point::FromInts(0, offset ? 1 : 0);
-	const PRectangle rcCopyArea(start + 1, rcSegment.top,
-		start + 2, rcSegment.bottom);
-	surface->Copy(rcCopyArea, from,
-		highlight ? *pixmapIndentGuideHighlight : *pixmapIndentGuide);
+void EditView::DrawIndentGuide(Surface *surface, const ViewStyle &vsDraw, XYPOSITION start, PRectangle rcSegment) const {
+	const PRectangle rcGuide(start, rcSegment.top, start + 1, rcSegment.bottom);
+	surface->FillRectangleAligned(rcGuide, Fill(vsDraw.styles[StyleIndentGuide].fore));
 }
 
 void EditView::DrawForeground(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
-	int xStart, PRectangle rcLine, int subLine, Sci::Line lineVisible, ForwardRange lineRange, Sci::Position posLineStart,
+	int xStart, PRectangle rcLine, int subLine, ForwardRange lineRange, Sci::Position posLineStart,
 	ColourOptional background) {
 
 	const bool selBackDrawn = vsDraw.SelectionBackgroundDrawn();
@@ -2204,8 +2201,30 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 	// Does not take margin into account but not significant
 	const XYPOSITION xStartVisible = subLineStart - xStart;
 
-	// When lineHeight is odd, dotted indent guides are drawn offset by 1 on odd lines to join together.
-	const bool offsetGuide = (lineVisible & 1) && (vsDraw.lineHeight & 1);
+	// The selected parts of this line, where spaces and tabs are shown. Most lines have none.
+	std::vector<SelectionSegment> selectedParts;
+	if (vsDraw.viewWhitespace == WhiteSpace::VisibleInSelection && vsDraw.selection.visible && !model.sel.Empty()) {
+		const SelectionSegment whole(SelectionPosition(posLineStart + lineRange.First()),
+			SelectionPosition(posLineStart + lineRange.Last()));
+		for (size_t r = 0; r < model.sel.Count(); r++) {
+			const SelectionSegment part = model.sel.Range(r).Intersect(whole);
+			if (!part.Empty()) {
+				selectedParts.push_back(part);
+			}
+		}
+	}
+	const auto whiteSpaceVisible = [&](bool inIndent, int character) noexcept {
+		if (vsDraw.WhiteSpaceVisible(inIndent)) {
+			return true;
+		}
+		const Sci::Position position = posLineStart + character;
+		for (const SelectionSegment &part : selectedParts) {
+			if (position >= part.start.Position() && position < part.end.Position()) {
+				return true;
+			}
+		}
+		return false;
+	};
 
 	// Same baseline used for all text
 	const XYPOSITION ybase = rcLine.top + vsDraw.maxAscent;
@@ -2283,14 +2302,12 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 						for (int indentCount = static_cast<int>((intervalCharacter.left + epsilon) / indentWidth);
 							indentCount <= (intervalCharacter.right - epsilon) / indentWidth;
 							indentCount++) {
-							if (indentCount > 0) {
-								const XYPOSITION xIndent = std::floor(indentCount * indentWidth);
-								DrawIndentGuide(surface, xIndent + xStart, rcSegment, ll->xHighlightGuide == xIndent, offsetGuide);
-							}
+							const XYPOSITION xIndent = std::floor(indentCount * indentWidth);
+							DrawIndentGuide(surface, vsDraw, xIndent + xStart, rcSegment);
 						}
 					}
 					if (vsDraw.viewWhitespace != WhiteSpace::Invisible) {
-						if (vsDraw.WhiteSpaceVisible(inIndentation)) {
+						if (whiteSpaceVisible(inIndentation, static_cast<int>(i))) {
 							const PRectangle rcTab(rcSegment.left + 1, rcSegment.top + tabArrowHeight,
 								rcSegment.right - 1, rcSegment.bottom - vsDraw.maxDescent);
 							const int segmentTop = static_cast<int>(rcSegment.top) + (vsDraw.lineHeight / 2);
@@ -2351,7 +2368,7 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 					for (int cpos = 0; cpos <= i - ts.start; cpos++) {
 						if (ll->chars[cpos + ts.start] == ' ') {
 							if (vsDraw.viewWhitespace != WhiteSpace::Invisible) {
-								if (vsDraw.WhiteSpaceVisible(inIndentation)) {
+								if (whiteSpaceVisible(inIndentation, cpos + ts.start)) {
 									const Interval intervalSpace = ll->SpanByte(cpos + ts.start).Offset(horizontalOffset);
 									const XYPOSITION xmid = (intervalSpace.left + intervalSpace.right) / 2;
 									if ((phasesDraw == PhasesDraw::One) && drawWhitespaceBackground) {
@@ -2373,10 +2390,8 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 								for (int indentCount = static_cast<int>((intervalCharacter.left + epsilon) / indentWidth);
 									indentCount <= (intervalCharacter.right - epsilon) / indentWidth;
 									indentCount++) {
-									if (indentCount > 0) {
-										const XYPOSITION xIndent = std::floor(indentCount * indentWidth);
-										DrawIndentGuide(surface, xIndent + xStart, rcSegment, ll->xHighlightGuide == xIndent, offsetGuide);
-									}
+									const XYPOSITION xIndent = std::floor(indentCount * indentWidth);
+									DrawIndentGuide(surface, vsDraw, xIndent + xStart, rcSegment);
 								}
 							}
 						} else {
@@ -2402,7 +2417,18 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 }
 
 void EditView::DrawIndentGuidesOverEmpty(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
-	Sci::Line line, int xStart, PRectangle rcLine, int subLine, Sci::Line lineVisible) {
+	Sci::Line line, int xStart, PRectangle rcLine, int subLine) {
+	if (vsDraw.viewIndentationGuides != IndentView::None && subLine > 0) {
+		// The rest of a wrapped line starts below its text. The lines go on beside it.
+		const XYPOSITION wrapIndent = static_cast<int>(ll->wrapIndent);
+		const int indent = model.pdoc->GetLineIndentation(line);
+		for (int indentPos = 0; indentPos < indent; indentPos += model.pdoc->IndentSize()) {
+			const XYPOSITION xIndent = std::floor(indentPos * vsDraw.spaceWidth);
+			if (xIndent < wrapIndent) {
+				DrawIndentGuide(surface, vsDraw, xIndent + xStart - wrapIndent, rcLine);
+			}
+		}
+	}
 	if (AnyOf(vsDraw.viewIndentationGuides, IndentView::LookForward, IndentView::LookBoth)
 		&& (subLine == 0)) {
 		const Sci::Position posLineStart = model.pdoc->LineStart(line);
@@ -2449,11 +2475,10 @@ void EditView::DrawIndentGuidesOverEmpty(Surface *surface, const EditModel &mode
 				model.pdoc->GetLineIndentation(lineNextWithText));
 		}
 
-		const bool offsetGuide = (lineVisible & 1) && (vsDraw.lineHeight & 1);
-		for (int indentPos = model.pdoc->IndentSize(); indentPos < indentSpace; indentPos += model.pdoc->IndentSize()) {
+		for (int indentPos = 0; indentPos < indentSpace; indentPos += model.pdoc->IndentSize()) {
 			const XYPOSITION xIndent = std::floor(indentPos * vsDraw.spaceWidth);
 			if (xIndent < xStartText) {
-				DrawIndentGuide(surface, xIndent + xStart, rcLine,	ll->xHighlightGuide == xIndent, offsetGuide);
+				DrawIndentGuide(surface, vsDraw, xIndent + xStart, rcLine);
 			}
 		}
 	}
@@ -2518,12 +2543,12 @@ void EditView::DrawLine(Surface *surface, const EditModel &model, const ViewStyl
 		}
 		DrawTranslucentLineState(surface, model, vsDraw, ll, line, rcLine, subLine, Layer::UnderText);
 		DrawForeground(surface, model, vsDraw, ll,
-			xStart, rcLine, subLine, lineVisible, lineRange, posLineStart,
+			xStart, rcLine, subLine, lineRange, posLineStart,
 			background);
 	}
 
 	if (FlagSet(phase, DrawPhase::indentationGuides)) {
-		DrawIndentGuidesOverEmpty(surface, model, vsDraw, ll, line, xStart, rcLine, subLine, lineVisible);
+		DrawIndentGuidesOverEmpty(surface, model, vsDraw, ll, line, xStart, rcLine, subLine);
 	}
 
 	if (FlagSet(phase, DrawPhase::indicatorsFore)) {

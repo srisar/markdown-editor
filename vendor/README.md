@@ -1,6 +1,6 @@
 # Vendored code
 
-`scintilla/` is Scintilla 5.7.0, with three changes, from https://www.scintilla.org/scintilla570.zip
+`scintilla/` is Scintilla 5.7.0, with four changes, from https://www.scintilla.org/scintilla570.zip
 (SHA-256 `3c295e5d84694b35e5cb7094b78fad617fcc0287390935e381ec2b66d09bb32e`).
 Only `src`, `include`, `win32`, the licence and the version file are kept.
 
@@ -14,6 +14,10 @@ of text that is measured or drawn. `src/script_fonts.rs` uses it for the fonts o
 The third: `Scintilla_SetFoldEndHook` and `EndOfFold` in `src/EditView.cxx`. A folded block has a small mark with
 three dots, and after it the brackets that close the block, which `src/code_colours.rs` gives through the hook.
 `dots_at` in `src/app/source.rs` finds clicks on the mark, so it has the same sizes.
+
+The fourth, in `src/EditView.cxx`: the lines at the indentation (`DrawIndentGuide`) are not dotted, and are also in the
+first column and beside the rest of a wrapped line. `WhiteSpace::VisibleInSelection` (`include/ScintillaTypes.h`) shows
+spaces and tabs only where they are selected. The heads of the arrows for tabs are half as large.
 
 Make the same changes after updating Scintilla.
 

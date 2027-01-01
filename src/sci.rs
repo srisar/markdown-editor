@@ -199,6 +199,7 @@ impl Sci {
         self.set_colours(theme);
         self.send(SCI_STYLESETFORE, STYLE_LINENUMBER as usize, bgr(theme.faint));
         self.send(SCI_STYLESETBACK, STYLE_LINENUMBER as usize, bgr(theme.editor));
+        self.send(SCI_STYLESETFORE, STYLE_INDENTGUIDE as usize, bgr(theme.border));
         self.set_code_marks(theme);
         self.send(SCI_SETCARETFORE, bgr(theme.text) as usize, 0);
         self.send(SCI_SETCARETWIDTH, 2, 0);

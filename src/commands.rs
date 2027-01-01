@@ -47,6 +47,8 @@ pub const OPEN_LINK: u16 = 332;
 pub const COPY_LINK: u16 = 333;
 /// Shows or hides spaces, tabs and line ends.
 pub const SPACES: u16 = 70;
+/// Shows or hides the lines at the indentation of code.
+pub const INDENT_LINES: u16 = 335;
 /// What the document is shown as.
 pub const PLAIN: u16 = 71;
 pub const MARKDOWN: u16 = 72;
