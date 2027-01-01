@@ -21,6 +21,7 @@ use crate::folder::{is_online, send};
 use crate::message;
 
 pub mod aside;
+pub mod branches;
 
 /// Larger files are no text that anyone compares.
 const LARGEST: usize = 20 << 20;
@@ -89,7 +90,16 @@ pub struct Answer {
 /// Sends `message` with a `Box<Answer>` in `lparam`.
 pub fn ask(window: HWND, message: u32, request: Request) -> bool {
     let window = window.0 as isize;
-    std::thread::Builder::new().spawn(move || send(window, message, answer(request))).is_ok()
+    let work = move || {
+        let answer = answer(request);
+        let roots: Vec<PathBuf> = answer.repositories.iter().map(|repository| repository.root.clone()).collect();
+        send(window, message, answer);
+        // So that they are there when somebody wants to see them.
+        for root in roots {
+            let _ = branches::all(&root);
+        }
+    };
+    std::thread::Builder::new().spawn(work).is_ok()
 }
 
 fn answer(Request { folder, file, known, trusted }: Request) -> Answer {
@@ -397,7 +407,7 @@ fn why_not(error: io::Error) -> io::Error {
 
 /// Git for a question that must not change or start anything.
 fn asking(root: &Path, options: &[String], arguments: &[&str]) -> Command {
-    let mut command = plain(root);
+    let mut command = with(direct(), root);
     let always = ["core.fsmonitor=false", "core.hooksPath=NUL", "safe.bareRepository=explicit", "core.quotePath=false"];
     for option in always.into_iter().chain(options.iter().map(String::as_str)) {
         command.args(["-c", option]);
@@ -411,8 +421,13 @@ fn asking(root: &Path, options: &[String], arguments: &[&str]) -> Command {
     command
 }
 
+/// Git for a change. It can start other programs, such as hooks.
 fn plain(root: &Path) -> Command {
-    let mut command = Command::new(program());
+    with(program(), root)
+}
+
+fn with(program: &OsStr, root: &Path) -> Command {
+    let mut command = Command::new(program);
     command.arg("-C").arg(root).env("GIT_TERMINAL_PROMPT", "0").creation_flags(CREATE_NO_WINDOW.0);
     // Only the repository in this folder, which was checked, and none around it.
     if let Some(around) = root.parent() {
@@ -624,29 +639,6 @@ fn give(command: &mut Command, bytes: &[u8]) -> io::Result<Output> {
     })
 }
 
-/// The branches of a repository, the one with the latest commit first, or why they can't be read.
-pub struct Branches {
-    pub root: PathBuf,
-    pub names: Result<Vec<String>, String>,
-}
-
-/// Sends `message` with a `Box<Branches>` in `lparam`.
-pub fn branches(window: HWND, message: u32, root: PathBuf) {
-    let window = window.0 as isize;
-    let _ = std::thread::Builder::new().spawn(move || {
-        let list = ["for-each-ref", "--format=%(refname:lstrip=2)", "--sort=-committerdate", "refs/heads"];
-        let answer = check(&root).and_then(|_| run(&root, &[], &list));
-        let names = answer.map_err(|error| error.to_string()).and_then(|answer| {
-            if !answer.status.success() {
-                return Err(plain_answer(&String::from_utf8_lossy(&answer.stderr)));
-            }
-            let text = String::from_utf8_lossy(&answer.stdout);
-            Ok(text.lines().filter(|name| !name.starts_with('-')).map(str::to_string).collect())
-        });
-        send(window, message, Branches { root, names });
-    });
-}
-
 /// Where Git is. Its installer can leave it out of the path.
 fn program() -> &'static OsStr {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
@@ -659,6 +651,22 @@ fn program() -> &'static OsStr {
         on_path.chain(usual).find(|program| program.is_file()).unwrap_or_else(|| "no-git".into())
     })
     .as_os_str()
+}
+
+/// The same Git for questions, in half the time if `program` only starts another one.
+fn direct() -> &'static OsStr {
+    static DIRECT: OnceLock<PathBuf> = OnceLock::new();
+    DIRECT.get_or_init(|| behind(Path::new(program())).unwrap_or_else(|| program().into())).as_os_str()
+}
+
+/// Git for Windows has a small program in the path. It finds the other programs of Git, which only a change needs, and
+/// then starts the real one.
+fn behind(program: &Path) -> Option<PathBuf> {
+    let folder = program.parent().filter(|folder| folder.ends_with("cmd") || folder.ends_with("bin"))?;
+    let places = ["mingw64", "ucrt64", "clangarm64", "mingw32"];
+    let mut real = places.iter().map(|name| folder.with_file_name(name).join(r"bin\git.exe")).filter(|it| it.is_file());
+    // With two of them, one could be left over from an older version.
+    real.next().filter(|_| real.next().is_none())
 }
 
 #[cfg(test)]
@@ -855,6 +863,25 @@ pub(crate) mod tests {
         assert!(both_texts(&root, &file, None).is_err());
         std::fs::remove_dir(root.join("led")).unwrap();
         remove(&root);
+    }
+
+    #[test]
+    fn questions_go_to_the_real_program() {
+        let root = std::env::temp_dir().join(format!("stryk-git-{}-program", std::process::id()));
+        let make = |name: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        let small = make(r"cmd\git.exe");
+        assert_eq!(behind(&small), None);
+        let real = make(r"ucrt64\bin\git.exe");
+        assert_eq!((behind(&small).as_ref(), behind(&real)), (Some(&real), None));
+        assert_eq!(behind(&make(r"shims\git.exe")), None);
+        make(r"mingw64\bin\git.exe");
+        assert_eq!(behind(&small), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

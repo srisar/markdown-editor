@@ -16,6 +16,7 @@ use super::*;
 use crate::canvas::{Canvas, Round, mix};
 use crate::code_colours::colour_of;
 use crate::file_work;
+use crate::git::branches::Branches;
 use crate::git::{self, Action, Listed};
 use crate::gloss::{EDGE, ROUND};
 use crate::message::{Answer, File, Message};
@@ -1153,13 +1154,13 @@ impl App {
     pub(super) fn ask_for_branches(&self) {
         let root = self.panel.review.root.borrow().clone();
         match root {
-            Some(root) => git::branches(self.hwnd, WM_BRANCHES, root),
+            Some(root) => git::branches::ask(self.hwnd, WM_BRANCHES, root),
             None => self.show_changes(),
         }
     }
 
     /// Shows the branches, above the status bar.
-    pub(super) fn choose_branch(&self, git::Branches { root, names }: git::Branches) {
+    pub(super) fn choose_branch(&self, Branches { root, names }: Branches) {
         // Meanwhile, a file of another repository can be in front.
         if self.is_asking() || *self.panel.review.root.borrow() != Some(root.clone()) {
             return;

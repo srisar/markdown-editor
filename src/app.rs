@@ -3228,7 +3228,7 @@ impl App {
             WM_FRAME => self.next_frame(),
             WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
             WM_GIT_DONE => self.git_done(*unsafe { Box::from_raw(lparam.0 as *mut git::Done) }),
-            WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::Branches) }),
+            WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::branches::Branches) }),
             WM_REPLACED => self.files_were_changed(*unsafe { Box::from_raw(lparam.0 as *mut file_changes::Done) }),
             WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
             WM_ASIDES => self.asides_looked_at(*unsafe { Box::from_raw(lparam.0 as *mut git::aside::Looked) }),
