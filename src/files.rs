@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn it_does_not_wait_for_other_computers() {
-        let dir = folder("gone");
+        let dir = folder("elsewhere");
         std::fs::write(dir.join("here.txt"), "").unwrap();
         // No computer can have this address.
         let far = |name: &str| Some(PathBuf::from(format!(r"\\0.0.0.1\none\{name}")));

@@ -85,12 +85,20 @@ Invoke-Quietly $Setup '/TASKS=rightclick'
 Check 'files given back' ((Get-Opener .md) -eq 'Other.Document' -and -not (Get-Opener .txt))
 Check 'right-click menu with the tick' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $false)
 Set-Item 'HKCU:\Software\Classes\.css' Other.Sheet -Force
+# Versions before 0.77.1 wrote this.
+Set-ItemProperty 'HKCU:\Software\Stryk\Capabilities\FileAssociations' .bat Stryk.Source
+$null = New-Item 'HKCU:\Software\Classes\.bat\OpenWithProgids' -Force
+Set-ItemProperty 'HKCU:\Software\Classes\.bat\OpenWithProgids' Stryk.Source ''
 Invoke-Quietly $Setup '/TASKS=rightclick,openfiles,opensources'
 Check 'opens source files with the tick' ((Get-Opener .rs) -eq 'Stryk.Source' -and (Get-Opener .css) -eq 'Stryk.Source')
 $kept = '.bat', '.cmd', '.ps1', '.py', '.html' | ForEach-Object { Get-Opener $_ }
 Check 'leaves what runs as it is' ($kept -notcontains 'Stryk.Source')
 $types = Get-Associations
-Check 'offered for source files' ($types.'.rs' -eq 'Stryk.Source' -and $types.'.py' -eq 'Stryk.Source')
+Check 'offered for source files' ($types.'.rs' -eq 'Stryk.Source' -and $types.'.js' -eq 'Stryk.Source')
+Check 'not offered as default app for what runs' (-not $types.'.bat' -and -not $types.'.cmd' -and -not $types.'.py')
+# With such an entry, Windows asks at a double click instead of running the file.
+Check 'not offered under Open with for what runs' (
+    (Get-Item 'HKCU:\Software\Classes\.bat\OpenWithProgids' -ErrorAction Ignore).Property -notcontains 'Stryk.Source')
 
 Copy-Item $exe $oldExe
 Copy-Item $shortcut $oldShortcut

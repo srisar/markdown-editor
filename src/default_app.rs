@@ -13,6 +13,16 @@ use mdcore::languages::LANGUAGES;
 /// The files that aren't source code. The program is offered for these and for `source_endings`.
 pub const ENDINGS: [&str; 3] = [".md", ".markdown", ".txt"];
 
+/// Source files that Windows runs, or that open in a browser or as something else than a text. The program isn't
+/// registered for them at all: one button on the page of Windows' settings gives a program all files that are listed
+/// there, and with just an entry under "Open with", Windows asks at a double click instead of running a script. The
+/// right-click menu and "Choose another app" have the program for every file.
+const KEPT: [&str; 27] = [
+    ".bat", ".cmd", ".ps1", ".reg", ".inf", ".py", ".pyw", ".pl", ".rb", ".lua", ".sh", ".bash", ".vbs", ".html",
+    ".htm", ".xhtml", ".svg", ".rss", ".atom", ".kml", ".gpx", ".mts", ".ipynb", ".csproj", ".vbproj", ".fsproj",
+    ".vcxproj",
+];
+
 const APP: &str = "Stryk";
 const EXE: &str = "stryk.exe";
 // From the program's old name. Windows keeps the user's choice under these, so another name would undo it.
@@ -60,8 +70,10 @@ fn entries(exe: &Path) -> Vec<(String, String, String)> {
     let mut entries: Vec<_> = entries.into_iter().map(|(key, name, value)| (key, name.to_string(), value)).collect();
     let kinds = ENDINGS.map(|ending| (ending.to_string(), if ending == ".txt" { TEXT } else { MARKDOWN }));
     for (ending, kind) in kinds.into_iter().chain(source_endings().map(|ending| (ending, SOURCE))) {
-        entries.push((format!(r"Software\Classes\{ending}\OpenWithProgids"), kind.to_string(), String::new()));
-        entries.push((format!(r"{CAPABILITIES}\FileAssociations"), ending, kind.to_string()));
+        if !KEPT.contains(&ending.as_str()) {
+            entries.push((format!(r"Software\Classes\{ending}\OpenWithProgids"), kind.to_string(), String::new()));
+            entries.push((format!(r"{CAPABILITIES}\FileAssociations"), ending, kind.to_string()));
+        }
     }
     entries
 }
@@ -171,6 +183,17 @@ pub fn choose(owner: HWND) -> Result<()> {
     for (key, name, value) in entries(&installed()?) {
         write(&key, &name, &value)?;
     }
+    for ending in KEPT {
+        // Versions before 0.77.1 wrote these.
+        let places = [
+            (format!(r"{CAPABILITIES}\FileAssociations"), ending),
+            (format!(r"Software\Classes\{ending}\OpenWithProgids"), SOURCE),
+        ];
+        for (key, name) in places {
+            let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+            remove(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name) })?;
+        }
+    }
     remove_old_name();
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
@@ -226,6 +249,14 @@ mod tests {
     }
 
     #[test]
+    fn what_windows_runs_is_left_alone() {
+        for (key, name, _) in entries(Path::new("stryk.exe")) {
+            let is_kept = |ending: &&str| name == **ending || key.contains(&format!(r"\{ending}\"));
+            assert!(!KEPT.iter().any(|ending| is_kept(&ending)), "{key} | {name}");
+        }
+    }
+
+    #[test]
     fn the_installer_writes_the_same() {
         let script = include_str!("../installer/stryk.iss");
         let quoted = |text: &str| text.replace('"', "\"\"");
@@ -238,11 +269,11 @@ mod tests {
         };
         let sources: Vec<String> = source_endings().collect();
         assert_eq!(listed("Sources"), sources, "write this there: {}", sources.join(" "));
-        let kept = listed("Kept");
-        assert!(kept.iter().all(|ending| sources.iter().any(|source| source == ending)), "{kept:?}");
-        for ending in [".bat", ".cmd", ".ps1", ".reg", ".py", ".html"] {
-            assert!(kept.contains(&ending), "{ending}");
-        }
+        assert_eq!(listed("Kept"), KEPT);
+        assert!(KEPT.iter().all(|ending| sources.iter().any(|source| source == ending)));
+        // Those are taken out of the list again.
+        let skipped = "#if Pos(\" \" + Ending + \" \", \" \" + Kept + \" \") == 0";
+        assert!(script.lines().any(|line| line.trim() == skipped));
         let menu = menu_entries("Software", exe).into_iter().map(|(key, name, value)| (key, name.to_string(), value));
         for (key, name, value) in entries(exe).into_iter().chain(menu) {
             let source = sources.iter().find(|ending| **ending == name || key.contains(&format!(r"\{ending}\")));

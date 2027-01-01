@@ -86,8 +86,8 @@ or folder, or take it away. In Windows 11 it is below **Show more options**. Shi
 once.
 
 The setup can also have Stryk open your markdown and text files, and your source code, with a double click. Files that
-Windows runs or shows in a browser, such as `.bat`, `.py` and `.html`, stay as they are. To pick Stryk for these too,
-use **Choose in Windows settings** on the same page.
+Windows runs or shows in a browser, such as `.bat`, `.py` and `.html`, stay as they are, also if you choose
+Stryk in the settings of Windows. To edit one, use **Open with Stryk** in that menu.
 
 ## The minimap
 

@@ -16,7 +16,8 @@
 ; Every ending of the languages in core/src/languages.rs, in its order. A test in src/default_app.rs compares them.
 #define Sources ".bat .cmd .c .cs .csx .cpp .cc .cxx .h .hh .hpp .hxx .ino .inl .ipp .ixx .cmake .css .dart .diff .patch .dockerfile .glsl .vert .frag .comp .geom .tesc .tese .go .groovy .gradle .hs .hlsl .fx .hlsli .html .htm .xhtml .cshtml .jsp .aspx .ini .cfg .conf .properties .inf .reg .editorconfig .gitconfig .gitmodules .env .npmrc .flake8 .java .js .mjs .cjs .jsx .json5 .json .jsonc .geojson .webmanifest .ipynb .babelrc .eslintrc .prettierrc .jl .kt .kts .tex .sty .cls .ltx .less .lua .mk .mak .nim .nims .m .mm .pas .pp .dpr .lpr .dpk .pl .pm .php .phtml .php5 .ps1 .psm1 .psd1 .proto .py .pyw .pyi .pyx .r .rb .rake .gemspec .ru .rs .scala .sc .sbt .scss .sh .bash .zsh .ksh .bashrc .bash_profile .bash_aliases .bash_logout .profile .zshrc .zprofile .zshenv .sql .ddl .dml .svelte .swift .toml .ts .mts .cts .tsx .vb .vbs .bas .frm .vba .vue .xml .svg .xsd .xsl .xslt .xaml .axaml .csproj .vbproj .fsproj .vcxproj .props .targets .plist .resx .config .nuspec .rss .atom .kml .gpx .storyboard .xib .wsdl .manifest .yml .yaml .clang-format .clang-tidy .clangd .zig .zon"
 ; Those of them that Windows runs, or that open in a browser or as something else than a text. The tick for source code
-; leaves these as they are, as a script that opens in an editor doesn't run any more.
+; leaves these as they are, as a script that opens in an editor doesn't run any more. The program isn't registered
+; for them at all: src/default_app.rs says why.
 #define Kept ".bat .cmd .ps1 .reg .inf .py .pyw .pl .rb .lua .sh .bash .vbs .html .htm .xhtml .svg .rss .atom .kml .gpx .mts .ipynb .csproj .vbproj .fsproj .vcxproj"
 #define Capabilities "Software\Stryk\Capabilities"
 
@@ -108,8 +109,14 @@ Root: HKA; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: string; V
 #define Rest
 #sub OfferSource
   #expr Ending = Copy(Rest, 1, Pos(" ", Rest) - 1)
+#if Pos(" " + Ending + " ", " " + Kept + " ") == 0
 Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: "{#Ending}"; ValueData: "{#SourceType}"
 Root: HKA; Subkey: "Software\Classes\{#Ending}\OpenWithProgids"; ValueType: string; ValueName: "{#SourceType}"; ValueData: ""; Flags: uninsdeletevalue
+#else
+; Versions before 0.77.1 wrote these.
+Root: HKA; Subkey: "{#Capabilities}\FileAssociations"; ValueType: none; ValueName: "{#Ending}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\{#Ending}\OpenWithProgids"; ValueType: none; ValueName: "{#SourceType}"; Flags: deletevalue dontcreatekey
+#endif
 #endsub
 #for {Rest = Sources + " "; Pos(" ", Rest) > 0; Rest = Copy(Rest, Pos(" ", Rest) + 1)} OfferSource
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
