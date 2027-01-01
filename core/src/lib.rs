@@ -29,6 +29,7 @@ pub mod pages;
 pub mod pairs;
 pub mod quotes;
 pub mod replace;
+pub mod rounded;
 pub mod scripts;
 pub mod search;
 pub mod settings;
