@@ -11,8 +11,8 @@ use super::*;
 /// somebody tells it.
 const TRIES: usize = 10;
 const PAUSE: Duration = Duration::from_millis(200);
-/// The end of the program doesn't wait longer than this.
-const LONGEST: Duration = Duration::from_secs(30);
+/// The end of the program doesn't wait longer than this. The window is gone by then, and many files can take a while.
+const LONGEST: Duration = Duration::from_secs(300);
 
 struct Rename {
     window: isize,

@@ -341,7 +341,7 @@ fn only_these(root: &Path, folder: &Path, list: &HashSet<String>) -> Option<Vec<
 }
 
 /// Its path from the folder of the repository, as Git writes it.
-fn name_of(root: &Path, path: &Path) -> String {
+pub(super) fn name_of(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
@@ -367,6 +367,8 @@ fn stash(root: &Path, arguments: &[&str]) -> Result<(), String> {
     let _busy = renames::Busy::new();
     let lock = Lock::take(&folder)?;
     let failed = |error: io::Error| error.to_string();
+    // From one that was stopped in the middle. Nobody else uses it, as this one has the lock.
+    let _ = std::fs::remove_file(folder.join("index.stryk.lock"));
     std::fs::copy(&index, &copy).map_err(failed)?;
     // Without `GIT_LITERAL_PATHSPECS`, as Git uses a pattern itself to clear away new files.
     let mut command = plain(root);

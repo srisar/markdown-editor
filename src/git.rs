@@ -670,7 +670,7 @@ fn work(root: &Path, action: &Action) -> Result<(), String> {
         Action::Commit { files, .. } if files.is_empty() => Err("None of the files is in this repository".into()),
         Action::Commit { files, new, taken, message } => {
             let looked = look_into(root).map_err(|error| error.to_string())?;
-            or_as_before(&looked.folder, || commit(root, &looked.folder, files, new, taken, message))
+            commit(root, &looked.folder, files, new, taken, message)
         }
         Action::Switch(name) => {
             aside::can_go(root, &format!("refs/heads/{name}"))?;
@@ -686,18 +686,37 @@ fn work(root: &Path, action: &Action) -> Result<(), String> {
     }
 }
 
-/// Does this, and if it fails, Git has the same files ready for a commit as before.
-fn or_as_before(folder: &Path, what: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    let index = folder.join("index");
-    let before = std::fs::read(&index).and_then(|all| Ok((all, index.metadata()?.modified()?)));
-    let result = what();
-    if result.is_err()
-        && let Ok((all, time)) = before
-        && std::fs::read(&index).is_ok_and(|now| now != all)
-    {
-        let _ = Lock::take(folder).map(|lock| lock.replace(&all, time));
+/// The index as it was, so that a commit that fails changes nothing.
+struct Before<'a> {
+    folder: &'a Path,
+    all: Vec<u8>,
+    time: SystemTime,
+}
+
+impl<'a> Before<'a> {
+    fn new(folder: &'a Path) -> Option<Self> {
+        let index = folder.join("index");
+        // With such a setting, the index needs more files, which Git can delete meanwhile.
+        let is_split = |one: io::Result<std::fs::DirEntry>| one.is_ok_and(|one| is_shared(&one.file_name()));
+        if std::fs::read_dir(folder).ok()?.any(is_split) {
+            return None;
+        }
+        Some(Self { folder, all: std::fs::read(&index).ok()?, time: index.metadata().ok()?.modified().ok()? })
     }
-    result
+
+    fn is_changed(&self) -> bool {
+        std::fs::read(self.folder.join("index")).is_ok_and(|now| now != self.all)
+    }
+
+    fn put_back(&self) {
+        if self.is_changed() {
+            let _ = Lock::take(self.folder).map(|lock| lock.replace(&self.all, self.time));
+        }
+    }
+}
+
+fn is_shared(name: &OsStr) -> bool {
+    name.to_string_lossy().starts_with("sharedindex.")
 }
 
 /// As long as this is there, no other program changes the index, which is the list of Git with what it knows and what
@@ -760,6 +779,38 @@ impl Drop for Lock {
 fn commit(
     root: &Path, folder: &Path, files: &[String], new: &[String], taken: &[String], message: &str,
 ) -> Result<(), String> {
+    // A new file can have the place of a renamed one with other capitals. Git only knows that name then.
+    let known: HashMap<String, &String> = taken.iter().map(|name| (name.to_lowercase(), name)).collect();
+    let own = |file: &String| known.get(&file.to_lowercase()).map_or(file, |name| *name).clone();
+    let [files, new] = [files, new].map(|files| files.iter().map(own).collect::<Vec<_>>());
+    let before = Before::new(folder);
+    let put_back = || before.iter().for_each(Before::put_back);
+    let is_only = prepare(root, folder, &files, &new, taken).inspect_err(|_| put_back())?;
+    // A hook can take long, and others can commit something or get it ready until then. That has to stay.
+    let state = || [&["rev-parse", "HEAD"][..], &["ls-files", "-s", "-z"]].map(|question| names_from(root, question));
+    let ready = before.as_ref().filter(|before| before.is_changed()).map(|_| state());
+    let result = match is_only {
+        true => with_files(root, &["commit", "--quiet", "--only", "-m", message], &files),
+        false => command(root, &["commit", "--quiet", "-m", message], &[]),
+    };
+    match result {
+        // Only the index is still the old one, such as if another program was just reading it.
+        Err(why) if why.contains("repository has been updated") => {
+            let _ = with_files(root, &["reset", "--quiet"], &files);
+            Ok(())
+        }
+        Err(why) => {
+            if ready.is_some_and(|ready| ready == state()) {
+                put_back();
+            }
+            Err(why)
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
+/// Gets the files ready for a commit. Returns whether Git can commit them with `--only`.
+fn prepare(root: &Path, folder: &Path, files: &[String], new: &[String], taken: &[String]) -> Result<bool, String> {
     let with = |first: &[&str], files: &[String]| with_files(root, first, files);
     forget_moves(root, taken)?;
     // With `--only`, Git takes what is in the folder now, so it would add these again.
@@ -773,8 +824,7 @@ fn commit(
     }
     let Some(others) = beside_these(root, files)? else {
         // Git only commits what it knows.
-        with(&["add"], new)?;
-        return with(&["commit", "--quiet", "--only", "-m", message], files);
+        return with(&["add"], new).map(|()| true);
     };
     // Git itself refuses `--only` in the middle of something. Here it would take a file with both sides of a conflict.
     aside::is_finished(folder)?;
@@ -796,8 +846,7 @@ fn commit(
     let gone: Vec<String> = gone.into_iter().filter(|file| known.contains(file)).collect();
     with(&["rm", "--quiet", "--cached"], &gone)?;
     let now = now.into_iter().filter(|file| known.contains(file) || is_there(root, file));
-    with(&["add", "--all"], &now.collect::<Vec<_>>())?;
-    command(root, &["commit", "--quiet", "-m", message], &[])
+    with(&["add", "--all"], &now.collect::<Vec<_>>()).map(|()| false)
 }
 
 /// A command for these files, if there are any.
@@ -1159,6 +1208,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_others_do_during_a_commit_stays() {
+        let Some(root) = with_name("meanwhile") else { return };
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        told(&root, &["mv", "--force", "gone.txt", "Gone.txt"]);
+        write("src/a.txt", "newer\n");
+        write("new.txt", "new\n");
+        // While the hook runs, somebody gets another file ready.
+        write(".git/hooks/pre-commit", "#!/bin/sh\nunset GIT_INDEX_FILE\ngit add src/a.txt\nexit 1\n");
+        assert!(commit_ticked(&root, &["Gone.txt", "new.txt"]).is_err());
+        assert!(told(&root, &["status", "--porcelain"]).contains(&"M  src/a.txt".to_string()));
+        // Or commits it.
+        write(
+            ".git/hooks/pre-commit",
+            "#!/bin/sh\nunset GIT_INDEX_FILE\ngit commit -q --no-verify --only -m Other src/a.txt\nexit 1\n",
+        );
+        told(&root, &["reset", "-q", "src/a.txt", "new.txt"]);
+        assert!(commit_ticked(&root, &["Gone.txt", "new.txt"]).is_err());
+        assert_eq!(told(&root, &["log", "-1", "--format=%s"]), ["Other"]);
+        assert!(!told(&root, &["status", "--porcelain"]).iter().any(|line| line.contains("src/a.txt")));
+        remove(&root);
+    }
+
+    #[test]
+    fn a_commit_that_worked_is_no_failure() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let Some(root) = with_name("worked") else { return };
+        std::fs::write(root.join("src/a.txt"), "newer\n").unwrap();
+        // Another program is just reading the list, so Git can't replace it after the commit.
+        let busy = OpenOptions::new().read(true).share_mode(1).open(root.join(".git/index")).unwrap();
+        assert_eq!(commit_ticked(&root, &["src/a.txt"]), Ok(()));
+        drop(busy);
+        assert_eq!(told(&root, &["show", "HEAD:src/a.txt"]), ["newer"]);
+        remove(&root);
+    }
+
+    #[test]
     fn a_folder_can_have_the_old_name() {
         let Some(root) = with_name("old-folder") else { return };
         told(&root, &["mv", "gone.txt", "c.txt"]);
@@ -1189,6 +1274,14 @@ pub(crate) mod tests {
         assert_eq!(told(&root, &["ls-tree", "-r", "--name-only", "HEAD"]), ["Gone.txt", "c.txt", "src/a.txt"]);
         assert_eq!(told(&root, &["ls-files"]), ["Gone.txt", "c.txt", "src/a.txt"]);
         assert_eq!(read(&root).unwrap().listed.len(), 0);
+        // A new file has it, which Git doesn't know yet.
+        told(&root, &["mv", "c.txt", "d.txt"]);
+        std::fs::write(root.join("C.txt"), "new\n").unwrap();
+        let all = read(&root).unwrap().listed;
+        let all: Vec<String> = all.iter().map(|file| aside::name_of(&root, &file.path)).collect();
+        assert_eq!(commit_ticked(&root, &all.iter().map(String::as_str).collect::<Vec<_>>()), Ok(()));
+        assert_eq!(read(&root).unwrap().listed.len(), 0);
+        assert_eq!(told(&root, &["show", "HEAD:c.txt"]), ["new"]);
         remove(&root);
     }
 
