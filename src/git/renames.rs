@@ -66,6 +66,8 @@ fn tell(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
     let Some((from, to)) = name(from).zip(name(to)).filter(|(from, to)| !from.is_empty() && is_inside(to)) else {
         return Ok(());
     };
+    // Nobody asked for Git here, so nothing that the repository names may start, as in `read`.
+    let filters = check(root).map_err(|error| error.to_string())?;
     let known = |name: &str| -> Result<String, String> {
         let mut command = asking(root, &[], &["ls-files", "-v", "-s", "-z", "--", name]);
         // No name is meant to be a pattern.
@@ -86,13 +88,16 @@ fn tell(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
         is_free = may_change(root);
     }
     is_free?;
-    let answer = give(plain(root).args(["update-index", "-z", "--index-info"]), &entries);
+    let answer = give(&mut asking(root, &[], &["update-index", "-z", "--index-info"]), &entries);
     let answer = answer.map_err(|error| why_not(error).to_string())?;
     if !answer.status.success() {
         return Err(String::from_utf8_lossy(&answer.stderr).into_owned());
     }
     // So that Git doesn't have to read all of them again for each question. It fails if one has changes, which is fine.
-    let _ = plain(root).args(["update-index", "-q", "--refresh"]).stdin(Stdio::null()).output();
+    // This would need the filters.
+    if filters.is_empty() {
+        let _ = run(root, &[], &["update-index", "-q", "--refresh"]);
+    }
     Ok(())
 }
 
@@ -117,6 +122,33 @@ mod tests {
         }
         // Another name that only starts like this.
         assert_eq!(new_entries("H 100644 aaa 0\tolder.txt\0", "old", "new"), None);
+    }
+
+    #[test]
+    fn a_new_name_starts_nothing() {
+        let Some(root) = repository("renames-safe") else { return };
+        let set = |name: &str, value: &str| {
+            assert!(run(&root, &[], &["config", name, value]).unwrap().status.success());
+        };
+        assert!(run(&root, &[], &["reset", "-q", "--hard"]).unwrap().status.success());
+        let mark = root.join("mark");
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        std::fs::write(root.join(".git/hooks/post-index-change"), "#!/bin/sh\necho x > mark\n").unwrap();
+        let monitor = root.join(".git/monitor");
+        std::fs::write(&monitor, "#!/bin/sh\necho x > mark\n").unwrap();
+        set("core.fsmonitor", &monitor.to_string_lossy().replace('\\', "/"));
+        set("filter.own.clean", "echo x > mark; cat");
+        std::fs::write(root.join(".gitattributes"), "*.txt filter=own\n").unwrap();
+        let (from, to) = (root.join("gone.txt"), root.join("new.txt"));
+        std::fs::rename(&from, &to).unwrap();
+        tell(&root, &from, &to).unwrap();
+        assert!(!mark.exists());
+        let name = |file: &Listed| (file.path == to).then_some(file.state);
+        assert_eq!(read(&root).unwrap().listed.iter().find_map(name), Some(State::Renamed));
+        // And nothing is asked in a repository that isn't safe.
+        set("core.worktree", "//somewhere/else");
+        assert!(tell(&root, &to, &from).is_err());
+        remove(&root);
     }
 
     #[test]
