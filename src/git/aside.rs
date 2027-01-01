@@ -225,7 +225,7 @@ pub(super) fn forget(root: &Path, id: &str) -> Result<String, String> {
     let Some(place) = (place..place + 20).find(is_it) else {
         return Err("Git doesn't say which one this is. Nothing was deleted.".into());
     };
-    stash(root, &["drop", "--quiet", &name(place)])?;
+    command(root, &["stash", "drop", "--quiet", &name(place)], &[])?;
     Ok("Deleted".into())
 }
 
@@ -270,8 +270,9 @@ fn can_be_kept(own: &Repository, mut out: Vec<String>, hidden: Vec<String>) -> R
 fn without_a_place(own: &Repository) -> Result<Vec<String>, String> {
     let of = |state: State| own.listed.iter().filter(move |file| file.state == state);
     let before = own.listed.iter().filter_map(|file| file.was(&own.root));
-    let gone: HashSet<PathBuf> = of(State::Deleted).map(|file| file.path.clone()).chain(before).collect();
-    let is_below = |file: &&Listed| file.path.ancestors().skip(1).any(|folder| gone.contains(folder));
+    let gone = of(State::Deleted).map(|file| file.path.clone()).chain(before);
+    let gone: HashSet<String> = gone.map(|path| lower(&path)).collect();
+    let is_below = |file: &&Listed| file.path.ancestors().skip(1).any(|folder| gone.contains(&lower(folder)));
     let mut files: Vec<String> = of(State::New).filter(is_below).map(|file| name_of(&own.root, &file.path)).collect();
     if !files.is_empty() {
         let known = known(&own.root)?;
@@ -357,11 +358,24 @@ pub(super) fn can_go(root: &Path, place: &str) -> Result<(), String> {
     is_free(root, paths.iter().map(PathBuf::as_path))
 }
 
+/// Git writes its index several times for this, and frees it in between. If another program took it then, only some of
+/// the files would be back. So this takes it for the whole time, and Git works with a copy.
 fn stash(root: &Path, arguments: &[&str]) -> Result<(), String> {
+    let folder = look_into(root).map_err(|error| error.to_string())?.folder;
+    let [index, copy] = ["index", "index.stryk"].map(|name| folder.join(name));
+    // The program doesn't end as long as it is taken.
+    let _busy = renames::Busy::new();
+    let lock = Lock::take(&folder)?;
+    let failed = |error: io::Error| error.to_string();
+    std::fs::copy(&index, &copy).map_err(failed)?;
     // Without `GIT_LITERAL_PATHSPECS`, as Git uses a pattern itself to clear away new files.
     let mut command = plain(root);
-    command.env_remove("GIT_LITERAL_PATHSPECS");
-    succeed(command, &[&["stash"], arguments].concat(), &[])
+    command.env_remove("GIT_LITERAL_PATHSPECS").env("GIT_INDEX_FILE", &copy);
+    let result = succeed(command, &[&["stash"], arguments].concat(), &[]);
+    // Also if it failed, as it can have changed files by then.
+    let is_kept = std::fs::read(&copy).and_then(|all| lock.replace(&all, copy.metadata()?.modified()?));
+    let _ = std::fs::remove_file(&copy);
+    result.and(is_kept.map_err(failed))
 }
 
 /// Whether something that was ready for the commit is only there, and in no file.
@@ -473,7 +487,7 @@ fn apply(root: &Path, aside: &Aside) -> Result<bool, Failed> {
 }
 
 /// Git has to forget that something isn't finished when it puts changes aside.
-fn is_finished(folder: &Path) -> Result<(), String> {
+pub(super) fn is_finished(folder: &Path) -> Result<(), String> {
     let all = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"];
     match all.iter().any(|name| folder.join(name).symlink_metadata().is_ok()) {
         true => Err("Something isn't finished here, such as a merge. Finish it with the command line first.".into()),
@@ -874,6 +888,48 @@ mod tests {
         let failed = put(&root, "other").unwrap_err();
         assert!(failed.why.contains("gone.txt/x.txt"), "{}", failed.why);
         assert_eq!((status(&root), read(&root).unwrap().asides.len()), (before, 0));
+        // The same with other capitals, also if the file was only deleted.
+        std::fs::rename(root.join("gone.txt"), root.join("GONE.txt")).unwrap();
+        assert!(put(&root, "other").unwrap_err().why.contains("GONE.txt/x.txt"));
+        git(&root, &["restore", "--staged", "."]);
+        std::fs::remove_file(root.join("b.txt")).unwrap();
+        assert!(put(&root, "other").unwrap_err().why.contains("GONE.txt/x.txt"));
+        remove(&root);
+    }
+
+    #[test]
+    fn no_other_program_comes_in_between() {
+        let Some(root) = with_branches("aside-between") else { return };
+        change(&root);
+        let before = status(&root);
+        put(&root, "other").unwrap();
+        work(&root, &Action::Switch("main".into())).unwrap();
+        let id = read(&root).unwrap().asides[0].id.clone();
+        // Another one begins as soon as Git has written its list the first time.
+        write(&root, ".git/hooks/post-index-change", "#!/bin/sh\nset -C\n: > .git/index.lock\n");
+        bring_back(&root, &id, false).unwrap();
+        assert_eq!(status(&root), before);
+        let own: Vec<_> = std::fs::read_dir(root.join(".git")).unwrap().map(|one| one.unwrap().file_name()).collect();
+        assert!(!own.iter().any(|name| name.to_string_lossy().starts_with("index.")), "{own:?}");
+        remove(&root);
+    }
+
+    #[test]
+    fn two_files_with_new_names_are_put_aside() {
+        let Some(root) = with_branches("aside-two") else { return };
+        write(&root, "b.txt", "1\n2\n3\n4\n");
+        git(&root, &["add", "b.txt"]);
+        git(&root, &["commit", "-q", "-m", "More"]);
+        git(&root, &["mv", "gone.txt", "c.txt"]);
+        git(&root, &["mv", "b.txt", "Gone.txt"]);
+        put(&root, "other").unwrap();
+        work(&root, &Action::Switch("main".into())).unwrap();
+        let id = read(&root).unwrap().asides[0].id.clone();
+        bring_back(&root, &id, false).unwrap();
+        let texts = ["Gone.txt", "c.txt"].map(|name| text(&root, name).unwrap());
+        assert_eq!(texts, ["1\n2\n3\n4\n", "x\n"]);
+        let known = run(&root, &[], &["ls-files"]).unwrap().stdout;
+        assert_eq!(String::from_utf8(known).unwrap().to_lowercase().matches("gone.txt").count(), 1);
         remove(&root);
     }
 

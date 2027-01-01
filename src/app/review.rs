@@ -8,7 +8,7 @@ use mdcore::git::{State, plain_answer};
 use mdcore::minimap::Scroll;
 use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
 
-use super::blocked::Blocked;
+use super::blocked::{Blocked, follow};
 use super::changes::{look_of, word_of};
 use super::explorer::{file_icon, track_leaving, write};
 use super::panel::{Page, hover_colour};
@@ -279,13 +279,9 @@ impl Review {
 
     /// A file or a folder got another name. What has no tick has none under its new name.
     pub(super) fn follow_ticks(&self, from: &Path, to: &Path) {
-        let follow = |paths: &mut HashSet<String>| {
-            let all = std::mem::take(paths).into_iter();
-            paths.extend(all.map(|path| git::moved(&path, from, to).unwrap_or(path)));
-        };
-        follow(&mut self.unticked.borrow_mut());
+        follow(&mut self.unticked.borrow_mut(), from, to);
         if let Some(blocked) = self.blocked.borrow_mut().as_mut() {
-            blocked.ticks().into_iter().for_each(follow);
+            blocked.ticks().into_iter().for_each(|paths| follow(paths, from, to));
         }
     }
 

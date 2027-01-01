@@ -12,7 +12,7 @@ use super::*;
 const TRIES: usize = 10;
 const PAUSE: Duration = Duration::from_millis(200);
 /// The end of the program doesn't wait longer than this.
-const LONGEST: Duration = Duration::from_secs(5);
+const LONGEST: Duration = Duration::from_secs(30);
 
 struct Rename {
     window: isize,
@@ -30,8 +30,24 @@ fn count(change: impl FnOnce(&mut usize)) {
     WAITING.1.notify_all();
 }
 
+/// Something that the program waits for before it ends.
+pub(super) struct Busy;
+
+impl Busy {
+    pub(super) fn new() -> Self {
+        count(|count| *count += 1);
+        Self
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        count(|count| *count -= 1);
+    }
+}
+
 /// Waits until Git knows about all of them, before the program ends: if it stopped in the middle, Git could have a part
-/// of a folder. Not forever, as another program can be at it.
+/// of a folder, or wait for a lock that nobody takes away. Not forever, as another program can be at it.
 pub fn wait() {
     let waiting = WAITING.0.lock().unwrap_or_else(PoisonError::into_inner);
     let _ = WAITING.1.wait_timeout_while(waiting, LONGEST, |count| *count > 0);
@@ -115,13 +131,17 @@ fn tell_now(root: &Path, from: &str, to: &str) -> Result<(), String> {
         return Ok(());
     }
     let known = |name: &str| -> Result<String, String> {
-        // No name is meant to be a pattern.
-        let name = format!(":(top,literal,icase){name}");
-        let answer = run(root, &off, &["ls-files", "-v", "-s", "-z", "--", &name]).map_err(|error| error.to_string())?;
+        // No name is meant to be a pattern. Git only knows the capitals of English, so with others, it says what is in
+        // the folder above.
+        let above = name.split('/').take_while(|part| part.is_ascii()).collect::<Vec<_>>().join("/");
+        let place = format!(":(top,literal,icase){above}");
+        let answer = run(root, &off, &["ls-files", "-v", "-s", "-z", "--", &place]).map_err(|error| error.to_string())?;
         if !answer.status.success() {
             return Err(String::from_utf8_lossy(&answer.stderr).into_owned());
         }
-        String::from_utf8(answer.stdout).map_err(|error| error.to_string())
+        let all = String::from_utf8(answer.stdout).map_err(|error| error.to_string())?;
+        let is_meant = |entry: &&str| entry.split_once('\t').is_some_and(|(_, own)| divided(own, name).is_some());
+        Ok(all.split_inclusive('\0').filter(|entry| is_meant(&entry.trim_end_matches('\0'))).collect())
     };
     let Some(entries) = new_entries(&known(from)?, from, to) else { return Ok(()) };
     // Whatever else Git has under the new name stays as it is.
@@ -259,6 +279,14 @@ mod tests {
         std::fs::rename(&from, root.join("src/A.txt")).unwrap();
         tell(&root, &from, &root.join("src/A.txt")).unwrap();
         assert_eq!(git(&["ls-files"]), "gone.txt\nsrc/a.txt\n");
+        // Git itself only knows the capitals of English.
+        git(&["reset", "-q", "--hard"]);
+        std::fs::write(root.join("É.txt"), "é\n").unwrap();
+        git(&["add", "É.txt"]);
+        std::fs::remove_file(root.join("É.txt")).unwrap();
+        std::fs::rename(&from, root.join("é.txt")).unwrap();
+        tell(&root, &from, &root.join("é.txt")).unwrap();
+        assert_eq!(git(&["ls-files", "-z"]), "gone.txt\0src/a.txt\0É.txt\0");
         remove(&root);
     }
 

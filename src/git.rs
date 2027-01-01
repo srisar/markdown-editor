@@ -2,12 +2,14 @@
 //! there is nothing to show.
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use mdcore::changes::{Change, changes};
 use mdcore::git::{Aside, File, State, Status, filters, hooks, in_the_way, is_elsewhere, is_safe, plain_answer};
@@ -303,7 +305,10 @@ fn read_as(root: &Path, may_run: bool) -> io::Result<Repository> {
     let (answer, asides) = std::thread::scope(|scope| {
         let asides = scope.spawn(|| aside::all(root, &common));
         let answer = if may_run {
-            plain(root).args(["-c", "core.fsmonitor=false"]).args(status).stdin(Stdio::null()).output().map_err(why_not)
+            let mut command = plain(root);
+            // It is still a question, and no other program has to wait for it.
+            command.env("GIT_OPTIONAL_LOCKS", "0").args(["-c", "core.fsmonitor=false"]).args(status);
+            command.stdin(Stdio::null()).output().map_err(why_not)
         } else {
             run(root, &off, &status)
         };
@@ -607,11 +612,25 @@ fn count_lines(root: &Path, path: &Path) -> Option<[usize; 2]> {
 /// Whoever changes something in a repository holds this, as Git allows only one at a time.
 static CHANGES: Mutex<()> = Mutex::new(());
 
+/// Waits a little if another program is using Git, as most of them are only asking for the changes. What comes next
+/// says so itself if that one still isn't done.
+fn wait_for_others(root: &Path) {
+    let Ok(looked) = look_into(root) else { return };
+    let lock = looked.folder.join("index.lock");
+    for _ in 0..20 {
+        if lock.symlink_metadata().is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Does it on a thread of its own, and sends `message` with a `Box<Done>` in `lparam`. Returns false if it can't start.
 pub fn act(window: HWND, message: u32, root: PathBuf, action: Action) -> bool {
     let window = window.0 as isize;
     let work = move || {
         let turn = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
+        wait_for_others(&root);
         let result = match &action {
             Action::PutAside(branch) => aside::put(&root, branch),
             Action::BringBack { id, is_apart } => aside::bring_back(&root, id, *is_apart),
@@ -646,43 +665,12 @@ fn work(root: &Path, action: &Action) -> Result<(), String> {
     }
     // It can be another repository by now than the one that is shown.
     check(root).map_err(|error| error.to_string())?;
-    let of_files = ["--pathspec-from-file=-", "--pathspec-file-nul"];
-    let with = |first: &[&str], files: &[String]| {
-        if files.is_empty() { Ok(()) } else { command(root, &[first, &of_files].concat(), files) }
-    };
+    let with = |first: &[&str], files: &[String]| with_files(root, first, files);
     match action {
         Action::Commit { files, .. } if files.is_empty() => Err("None of the files is in this repository".into()),
         Action::Commit { files, new, taken, message } => {
-            forget_moves(root, taken)?;
-            // With `--only`, Git takes what is in the folder now, so it would add these again.
-            let out = taken_out(root, files)?;
-            if !out.is_empty() {
-                return Err(format!(
-                    "These files were taken out of Git, but they are still in the folder:\n\n{}\n\nUntick them here, \
-                     and commit them with the command line.",
-                    out.join("\n")
-                ));
-            }
-            let others = beside_these(root, files)?;
-            // Git only commits what it knows.
-            with(&["add"], new)?;
-            if let Some(others) = others {
-                if !others.is_empty() {
-                    return Err(format!(
-                        "Git can't commit these new names apart from other files that are ready for the commit:\n\n\
-                         {}\n\nTick them too, or commit them first.",
-                        others.join("\n")
-                    ));
-                }
-                let known = names_from(root, &["ls-files", "-z"])?;
-                let known: HashSet<&String> = known.iter().collect();
-                let (gone, now): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|file| is_folder(root, file));
-                with(&["rm", "--quiet", "--cached", "--ignore-unmatch"], &gone)?;
-                let now = now.into_iter().filter(|file| known.contains(file) || is_there(root, file));
-                with(&["add", "--all"], &now.collect::<Vec<_>>())?;
-                return command(root, &["commit", "--quiet", "-m", message], &[]);
-            }
-            with(&["commit", "--quiet", "--only", "-m", message], files)
+            let looked = look_into(root).map_err(|error| error.to_string())?;
+            or_as_before(&looked.folder, || commit(root, &looked.folder, files, new, taken, message))
         }
         Action::Switch(name) => {
             aside::can_go(root, &format!("refs/heads/{name}"))?;
@@ -698,13 +686,137 @@ fn work(root: &Path, action: &Action) -> Result<(), String> {
     }
 }
 
+/// Does this, and if it fails, Git has the same files ready for a commit as before.
+fn or_as_before(folder: &Path, what: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let index = folder.join("index");
+    let before = std::fs::read(&index).and_then(|all| Ok((all, index.metadata()?.modified()?)));
+    let result = what();
+    if result.is_err()
+        && let Ok((all, time)) = before
+        && std::fs::read(&index).is_ok_and(|now| now != all)
+    {
+        let _ = Lock::take(folder).map(|lock| lock.replace(&all, time));
+    }
+    result
+}
+
+/// As long as this is there, no other program changes the index, which is the list of Git with what it knows and what
+/// is ready for the commit. Git itself does it in the same way.
+struct Lock {
+    file: Option<std::fs::File>,
+    folder: PathBuf,
+}
+
+impl Lock {
+    /// Most other programs only need it for a moment.
+    fn take(folder: &Path) -> Result<Self, String> {
+        let path = folder.join("index.lock");
+        for _ in 0..20 {
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok(Self { file: Some(file), folder: folder.to_path_buf() }),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                // Another one is just taking it away.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err("another program is using Git in this folder".into())
+    }
+
+    /// Git compares the time with that of the files, to find out which ones it has to read.
+    fn replace(mut self, all: &[u8], time: SystemTime) -> io::Result<()> {
+        if let Some(mut file) = self.file.take() {
+            file.write_all(all)?;
+            file.set_modified(time)?;
+        }
+        // Another program can just be reading the old one.
+        let [lock, index] = ["index.lock", "index"].map(|name| self.folder.join(name));
+        let mut result = std::fs::rename(&lock, &index);
+        for _ in 0..20 {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            result = std::fs::rename(&lock, &index);
+        }
+        if result.is_ok() {
+            self.folder.clear();
+        }
+        result
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Otherwise it isn't its own anymore.
+        if !self.folder.as_os_str().is_empty() {
+            self.file = None;
+            let _ = std::fs::remove_file(self.folder.join("index.lock"));
+        }
+    }
+}
+
+fn commit(
+    root: &Path, folder: &Path, files: &[String], new: &[String], taken: &[String], message: &str,
+) -> Result<(), String> {
+    let with = |first: &[&str], files: &[String]| with_files(root, first, files);
+    forget_moves(root, taken)?;
+    // With `--only`, Git takes what is in the folder now, so it would add these again.
+    let out = taken_out(root, files)?;
+    if !out.is_empty() {
+        return Err(format!(
+            "These files were taken out of Git, but they are still in the folder:\n\n{}\n\nUntick them here, and \
+             commit them with the command line.",
+            out.join("\n")
+        ));
+    }
+    let Some(others) = beside_these(root, files)? else {
+        // Git only commits what it knows.
+        with(&["add"], new)?;
+        return with(&["commit", "--quiet", "--only", "-m", message], files);
+    };
+    // Git itself refuses `--only` in the middle of something. Here it would take a file with both sides of a conflict.
+    aside::is_finished(folder)?;
+    if !names_from(root, &["ls-files", "-u", "-z"])?.is_empty() {
+        return Err("There are files with conflicts. Solve them with the command line first.".into());
+    }
+    if !others.is_empty() {
+        return Err(format!(
+            "Git can't commit these new names apart from other files that are ready for the commit:\n\n{}\n\nTick them \
+             too, or commit them first.",
+            others.join("\n")
+        ));
+    }
+    with(&["add"], new)?;
+    // A file is gone for Git as soon as there is one in a folder with its name.
+    let known = names_from(root, &["ls-files", "-z"])?;
+    let known: HashSet<&String> = known.iter().collect();
+    let (gone, now): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|file| is_folder(root, file));
+    let gone: Vec<String> = gone.into_iter().filter(|file| known.contains(file)).collect();
+    with(&["rm", "--quiet", "--cached"], &gone)?;
+    let now = now.into_iter().filter(|file| known.contains(file) || is_there(root, file));
+    with(&["add", "--all"], &now.collect::<Vec<_>>())?;
+    command(root, &["commit", "--quiet", "-m", message], &[])
+}
+
+/// A command for these files, if there are any.
+fn with_files(root: &Path, first: &[&str], files: &[String]) -> Result<(), String> {
+    let of_files = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+    if files.is_empty() { Ok(()) } else { command(root, &[first, &of_files].concat(), files) }
+}
+
 /// Git thinks of these files as gone, as it was told that they have another name now. There are others with the old
-/// name, which would be new files for it, although it had some before.
+/// name, which would be new files for it, although it had some before. But if Git knows one of those with other
+/// capitals, it would have the same file twice.
 fn forget_moves(root: &Path, taken: &[String]) -> Result<(), String> {
     if taken.is_empty() {
         return Ok(());
     }
-    command(root, &["reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul"], taken)
+    let known = names_from(root, &["ls-files", "-z"])?;
+    let known: HashSet<String> = known.iter().map(|name| name.to_lowercase()).collect();
+    let taken = taken.iter().filter(|name| !known.contains(&name.to_lowercase())).cloned();
+    with_files(root, &["reset", "--quiet"], &taken.collect::<Vec<_>>())
 }
 
 /// Git can't commit some files with `--only`. With only other capitals in the name of one, it would have the same file
@@ -997,6 +1109,86 @@ pub(crate) mod tests {
         let all = read(&root).unwrap().listed;
         let file = all.iter().find(|file| file.state == State::Renamed).unwrap();
         assert_eq!((file.taken_place(&root), file.from.as_deref()), (None, Some("Gone.txt")));
+        remove(&root);
+    }
+
+    #[test]
+    fn a_conflict_is_never_committed_by_surprise() {
+        let Some(root) = with_name("conflict") else { return };
+        told(&root, &["switch", "-q", "-c", "o"]);
+        std::fs::write(root.join("src/a.txt"), "theirs\n").unwrap();
+        told(&root, &["commit", "-q", "-a", "-m", "Theirs"]);
+        told(&root, &["switch", "-q", "main"]);
+        std::fs::write(root.join("src/a.txt"), "mine\n").unwrap();
+        told(&root, &["commit", "-q", "-a", "-m", "Mine"]);
+        let before = told(&root, &["rev-parse", "HEAD"]);
+        assert!(!run(&root, &[], &["merge", "-q", "o"]).unwrap().status.success());
+        told(&root, &["mv", "--force", "gone.txt", "Gone.txt"]);
+        let all = read(&root).unwrap().listed;
+        let ready = told(&root, &["ls-files", "-s"]);
+        assert!(work(&root, &commit_of(&root, &all, "x".into())).is_err());
+        let now = || (told(&root, &["rev-parse", "HEAD"]), told(&root, &["ls-files", "-s"]));
+        assert_eq!(now(), (before.clone(), ready.clone()));
+        // Git doesn't always say that something isn't finished, such as after changes that were put aside come back.
+        std::fs::remove_file(root.join(".git/MERGE_HEAD")).unwrap();
+        assert!(work(&root, &commit_of(&root, &all, "x".into())).is_err());
+        assert_eq!(now(), (before, ready));
+        remove(&root);
+    }
+
+    #[test]
+    fn nothing_changes_if_a_commit_fails() {
+        let Some(root) = with_name("fails") else { return };
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        told(&root, &["mv", "--force", "gone.txt", "Gone.txt"]);
+        write("src/a.txt", "ready\n");
+        told(&root, &["add", "src/a.txt"]);
+        write("src/a.txt", "newer\n");
+        write("new.txt", "new\n");
+        let before = told(&root, &["ls-files", "-s"]);
+        // One that is ready has no tick.
+        assert!(commit_ticked(&root, &["Gone.txt", "new.txt"]).unwrap_err().contains("src/a.txt"));
+        assert_eq!(told(&root, &["ls-files", "-s"]), before);
+        // A hook refuses, once with other capitals and once without.
+        write(".git/hooks/pre-commit", "#!/bin/sh\necho too long >&2\nexit 1\n");
+        assert!(commit_ticked(&root, &["Gone.txt", "new.txt", "src/a.txt"]).unwrap_err().contains("too long"));
+        assert_eq!(told(&root, &["ls-files", "-s"]), before);
+        assert!(commit_ticked(&root, &["new.txt"]).unwrap_err().contains("too long"));
+        assert_eq!(told(&root, &["ls-files", "-s"]), before);
+        remove(&root);
+    }
+
+    #[test]
+    fn a_folder_can_have_the_old_name() {
+        let Some(root) = with_name("old-folder") else { return };
+        told(&root, &["mv", "gone.txt", "c.txt"]);
+        std::fs::create_dir(root.join("gone.txt")).unwrap();
+        std::fs::write(root.join("gone.txt/new.txt"), "new\n").unwrap();
+        assert_eq!(commit_ticked(&root, &["c.txt", "gone.txt/new.txt"]), Ok(()));
+        assert_eq!(told(&root, &["ls-tree", "-r", "--name-only", "HEAD"]), ["c.txt", "gone.txt/new.txt", "src/a.txt"]);
+        // And one that was deleted.
+        std::fs::remove_file(root.join("c.txt")).unwrap();
+        std::fs::create_dir(root.join("c.txt")).unwrap();
+        std::fs::write(root.join("c.txt/more.txt"), "more\n").unwrap();
+        assert_eq!(commit_ticked(&root, &["c.txt", "c.txt/more.txt"]), Ok(()));
+        let now = ["c.txt/more.txt", "gone.txt/new.txt", "src/a.txt"];
+        assert_eq!(told(&root, &["ls-tree", "-r", "--name-only", "HEAD"]), now);
+        assert_eq!(read(&root).unwrap().listed.len(), 0);
+        remove(&root);
+    }
+
+    #[test]
+    fn a_renamed_file_can_have_the_old_name_with_other_capitals() {
+        let Some(root) = with_name("old-capitals") else { return };
+        std::fs::write(root.join("b.txt"), "1\n2\n3\n4\n").unwrap();
+        told(&root, &["add", "b.txt"]);
+        told(&root, &["commit", "-q", "-m", "More"]);
+        told(&root, &["mv", "gone.txt", "c.txt"]);
+        told(&root, &["mv", "b.txt", "Gone.txt"]);
+        assert_eq!(commit_ticked(&root, &["Gone.txt", "c.txt"]), Ok(()));
+        assert_eq!(told(&root, &["ls-tree", "-r", "--name-only", "HEAD"]), ["Gone.txt", "c.txt", "src/a.txt"]);
+        assert_eq!(told(&root, &["ls-files"]), ["Gone.txt", "c.txt", "src/a.txt"]);
+        assert_eq!(read(&root).unwrap().listed.len(), 0);
         remove(&root);
     }
 

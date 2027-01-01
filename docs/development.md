@@ -109,8 +109,9 @@ administrator rights. Its script is `installer/stryk.iss`.
   starts no filters and hooks, also not those in the settings. Git can't commit a name with only other capitals with
   `--only`, so `work` in `src/git.rs` then commits all that is ready, and refuses if that has files without a tick.
 - Putting changes aside (Git calls that a stash): `src/git/aside.rs` does it, and `src/app/aside.rs` is its page in the
-  panel. Before it brings something back, it looks for everything that could be in the way, as Git itself can stop in
-  the middle. So there are never marks of a conflict in a file.
+  panel. Git frees its index several times while it does that, so `stash` takes the lock itself for the whole time and
+  gives Git a copy. Before it brings something back, it looks for everything that could be in the way, as Git itself can
+  stop in the middle. So there are never marks of a conflict in a file.
 - `src/message.rs`: a message or a question in the look of the program, perhaps with files that can be clicked. What is
   about Git uses it; `App::ask` still shows the plain box of Windows.
 - Suggestions: `core/src/completion.rs` finds the words, `core/src/web.rs` has those of HTML and CSS and where they go,
