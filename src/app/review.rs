@@ -8,8 +8,8 @@ use mdcore::git::{State, plain_answer};
 use mdcore::minimap::Scroll;
 use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
 
-use super::blocked::Blocked;
-use super::changes::look_of;
+use super::blocked::{Blocked, follow};
+use super::changes::{look_of, word_of};
 use super::explorer::{file_icon, track_leaving, write};
 use super::panel::{Page, hover_colour};
 use super::*;
@@ -55,8 +55,25 @@ const DISCARD: u16 = 2;
 const TICK_ALL: u16 = 3;
 const TICK_NONE: u16 = 4;
 
+/// What is written above the texts.
+pub(super) struct Reviewed {
+    pub state: Option<State>,
+    /// With an arrow to the name that it has now.
+    pub before: String,
+    pub name: String,
+    /// How many changes, or which of them.
+    pub number: String,
+    /// All that can be there instead, for how wide it is. None of it if there is no number.
+    pub counts: Vec<String>,
+}
+
 /// Nobody reads further to the right than this, in letters.
 const LONGEST: usize = 2000;
+
+/// Where a renamed file was in the last commit, from the folder of the repository.
+fn name_before(file: &Listed) -> Option<String> {
+    file.from.as_ref().filter(|_| file.state == State::Renamed).map(|from| from.replace('/', "\\"))
+}
 
 /// Both texts of a file.
 pub(super) struct Both {
@@ -256,17 +273,29 @@ impl Review {
 
     /// How many of these files, by their paths in small letters, are in the list.
     pub(super) fn count_of(&self, paths: &HashSet<String>) -> usize {
-        self.files.borrow().iter().filter(|file| paths.contains(&git::lower(&file.path))).count()
+        let root = self.root().unwrap_or_default();
+        self.files.borrow().iter().filter(|file| file.is_one_of(&root, paths)).count()
+    }
+
+    /// A file or a folder got another name. What has no tick has none under its new name.
+    pub(super) fn follow_ticks(&self, from: &Path, to: &Path) {
+        follow(&mut self.unticked.borrow_mut(), from, to);
+        if let Some(blocked) = self.blocked.borrow_mut().as_mut() {
+            blocked.ticks().into_iter().for_each(|paths| follow(paths, from, to));
+        }
     }
 
     /// Ticks these files and no others. Returns the ones that had no tick before, and those without one now.
     pub(super) fn tick_only(&self, paths: &HashSet<String>) -> (HashSet<String>, HashSet<String>) {
-        let all = self.files.borrow();
-        let others = all.iter().map(|file| git::lower(&file.path)).filter(|path| !paths.contains(path));
+        let (all, root) = (self.files.borrow(), self.root().unwrap_or_default());
+        let (meant, others): (Vec<&Listed>, Vec<&Listed>) = all.iter().partition(|file| file.is_one_of(&root, paths));
         let mut now = self.unticked.borrow_mut();
         let before = now.clone();
         now.retain(|path| !paths.contains(path));
-        now.extend(others);
+        for file in meant {
+            now.remove(&git::lower(&file.path));
+        }
+        now.extend(others.into_iter().map(|file| git::lower(&file.path)));
         (before, now.clone())
     }
 
@@ -357,7 +386,7 @@ impl App {
         review.root.replace(root);
         self.forget_reached();
         // The others keep their order.
-        files.sort_by_key(|file| !self.is_in_the_way(&file.path));
+        files.sort_by_key(|file| !self.is_in_the_way(file));
         review.files.replace(files);
         self.arrange_strip();
         match self.panel.page.get() {
@@ -389,7 +418,8 @@ impl App {
     pub(super) fn show_changes_of(&self, path: &Path) {
         self.show_changes();
         let review = &self.panel.review;
-        let row = review.files.borrow().iter().position(|file| file.path == path);
+        let (root, own) = (review.root().unwrap_or_default(), HashSet::from([git::lower(path)]));
+        let row = review.files.borrow().iter().position(|file| file.is_one_of(&root, &own));
         if row.is_none() {
             // Git may not have said yet that it changed.
             review.wanted.replace(Some(path.to_path_buf()));
@@ -420,6 +450,7 @@ impl App {
         let unsaved = self.unsaved_texts().into_iter().find(|(path, _)| git::lower(path) == small);
         git::compare(self.hwnd, WM_REVIEWED, review.number.get(), root, file, unsaved.map(|(_, text)| text));
         self.panel.redraw_top();
+        self.file_moved();
     }
 
     /// The text of a file changed, or it was saved. `is_own` is for the file in use only.
@@ -460,27 +491,46 @@ impl App {
         review.current.set(review.current.get().filter(|current| *current < count));
         self.arrange_texts();
         self.panel.redraw_top();
+        self.file_moved();
         if review.reaches.take() {
             let path = review.wanted.borrow().clone().unwrap_or_default();
             self.reach_reviewed(&path);
         }
     }
 
-    /// The file that is shown, and which of its changes.
-    pub(super) fn reviewed_name(&self) -> Option<(String, String)> {
+    /// The file that is shown, and how many changes are in it.
+    pub(super) fn shown_file(&self) -> Option<Reviewed> {
         let review = &self.panel.review;
         let (wanted, root) = (review.wanted.borrow(), review.root.borrow());
         let path = wanted.as_deref()?;
         let name = path.strip_prefix(root.as_deref()?).unwrap_or(path).to_string_lossy().into_owned();
-        let both = review.both.borrow();
-        let count = both.as_ref().map_or(0, |both| both.starts.len());
-        let number = match (count, review.current.get()) {
-            (0, _) => String::new(),
-            (_, Some(current)) => format!("{} of {count}", current + 1),
-            (1, None) => "1 change".into(),
-            (_, None) => format!("{count} changes"),
+        let is_page = self.panel.page.get() == Page::Changes;
+        let (state, before) = if is_page {
+            let files = review.files.borrow();
+            let file = files.iter().find(|file| file.path == path);
+            (file.map(|file| file.state), file.and_then(name_before))
+        } else {
+            (self.state_aside(path), None)
         };
-        Some((name, number))
+        let both = review.both.borrow();
+        let is_read = both.as_ref().is_some_and(|both| both.path == path);
+        let count = both.as_ref().map_or(0, |both| both.starts.len());
+        // The line ends can be others, and how the letters are stored.
+        let has_all_lines = count == 0 && is_read && matches!(state, Some(State::Renamed | State::Changed));
+        let counts = match count {
+            0 if has_all_lines => vec!["No line changed".to_string()],
+            0 => Vec::new(),
+            1 => vec!["1 change".into(), "1 of 1".into()],
+            _ => vec![format!("{count} changes"), format!("{count} of {count}")],
+        };
+        let number = match review.current.get() {
+            // Until the texts are read, only the room for the number stays.
+            _ if !is_read => String::new(),
+            Some(current) if count > 0 => format!("{} of {count}", current + 1),
+            _ => counts.first().cloned().unwrap_or_default(),
+        };
+        let before = before.map_or(String::new(), |before| format!("{before} → "));
+        Some(Reviewed { state, before, name, number, counts })
     }
 
     /// Why there is nothing to see.
@@ -612,7 +662,8 @@ impl App {
             LB_GETTEXT | LB_GETTEXTLEN => {
                 let files = self.panel.review.files.borrow();
                 let text = files.get(wparam.0).map_or(String::new(), |file| {
-                    let what = ["changed", "new", "deleted"][look_of(file.state).0];
+                    let from = name_before(file).map(|from| format!(" from {from}")).unwrap_or_default();
+                    let what = format!("{}{from}", word_of(file.state));
                     let name = file.path.file_name().unwrap_or_default().to_string_lossy();
                     let ticked = if self.panel.review.is_ticked(file) { "" } else { ", not for the commit" };
                     format!("{name}, {what}{ticked}")
@@ -720,7 +771,7 @@ impl App {
         let list_width = if is_long { bar.left } else { wide - self.scale(REACH) };
         list.bar.leave_free(self.scale(REACH));
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | if is_shown { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-        let top = room.top - self.scale(EDGE);
+        let top = self.file_row().map_or(room.top - self.scale(EDGE), |row| row.bottom);
         unsafe {
             let (had_focus, other_had) = (GetFocus() == list.hwnd, GetFocus() == other.hwnd);
             let _ = SetWindowPos(list.hwnd, None, room.left, room.top, list_width, height, flags);
@@ -832,13 +883,8 @@ impl App {
             return;
         }
         let Some(root) = root else { return };
-        let inside = |file: &Listed| Some(file.path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
-        let new = files.iter().filter(|file| file.state == State::New).filter_map(inside).collect();
-        // A file with another name now is also gone from its place before. If there is a new one, that is in the list too.
-        let is_gone = |from: &String| !git::is_there(&root, from);
-        let from = files.iter().filter_map(|file| file.from.clone()).filter(is_gone);
-        let files = files.iter().filter_map(inside).chain(from).collect();
-        self.act(root.clone(), Action::Commit { files, new, message });
+        let commit = git::commit_of(&root, &files, message);
+        self.act(root, commit);
     }
 
     fn commit_message(&self) -> String {
@@ -1085,8 +1131,13 @@ impl App {
         if !places.iter().flatten().all(is_inside) {
             return self.notify(&format!("{name} is behind a link to another place"));
         }
-        if let Some(from) = file.from.as_ref().filter(|from| git::is_there(&root, from)) {
+        if let Some(from) = file.taken_place(&root) {
             return self.notify(&format!("{name} was {from} before, and there is another file with that name now"));
+        }
+        // Git would just delete it.
+        if let Some(above) = git::file_above(&root, &file.was(&root).unwrap_or_else(|| file.path.clone())) {
+            let above = above.strip_prefix(&root).unwrap_or(&above).to_string_lossy().into_owned();
+            return self.notify(&format!("{name} can't come back: {above} was a folder before, and now it is a file"));
         }
         let is_there = file.path.symlink_metadata().is_ok();
         let [title, first, text, button] = match file.state {
@@ -1096,6 +1147,10 @@ impl App {
                  Recycle Bin.", "Bring it back",
             ],
             State::Deleted => ["Bring back file?", "", "It comes back from the last commit.", "Bring it back"],
+            State::Renamed => [
+                "Discard changes?", "Discard all changes to ", "It gets the name and the text from the last commit \
+                 again. The file as it is now goes to the Recycle Bin.", "Discard changes",
+            ],
             State::Changed => [
                 "Discard changes?", "Discard all changes to ", "It will be as in the last commit. The file as it is \
                  now goes to the Recycle Bin.", "Discard changes",

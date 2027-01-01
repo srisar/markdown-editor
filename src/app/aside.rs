@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mdcore::git::{Aside, age};
+use mdcore::git::{Aside, State, age};
 use windows::Win32::UI::Controls::ODS_SELECTED;
 
-use super::changes::look_of;
+use super::changes::{look_of, word_of};
 use super::explorer::{file_icon, track_leaving, write};
 use super::panel::{Page, hover_colour};
 use super::review::ROW;
@@ -353,7 +353,7 @@ impl App {
     fn row_text(&self, row: usize) -> String {
         match self.aside_rows().get(row) {
             Some(Row::File(file)) => self.opened_file(*file).map_or(String::new(), |file| {
-                let what = ["changed", "new", "deleted"][look_of(file.state).0];
+                let what = word_of(file.state);
                 format!("{}, {what}", file.path.file_name().unwrap_or_default().to_string_lossy())
             }),
             Some(row @ (Row::Name(index) | Row::About(index))) => {
@@ -367,6 +367,13 @@ impl App {
     fn opened_file(&self, file: usize) -> Option<git::Listed> {
         let own = &self.panel.aside;
         own.files.borrow().get(&*own.opened.borrow())?.get(file).map(|kept| kept.file.clone())
+    }
+
+    /// What happened to the file whose texts are shown.
+    pub(super) fn state_aside(&self, path: &Path) -> Option<State> {
+        let own = &self.panel.aside;
+        let files = own.files.borrow();
+        files.get(&*own.opened.borrow())?.iter().find(|kept| kept.file.path == path).map(|kept| kept.file.state)
     }
 
     pub(super) fn draw_aside(&self, item: &DRAWITEMSTRUCT) {

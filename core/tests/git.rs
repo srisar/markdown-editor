@@ -1,5 +1,6 @@
 use mdcore::git::{
-    Aside, State, Status, age, aside_name, files_of_commits, filters, in_the_way, is_elsewhere, is_safe, plain_answer,
+    Aside, State, Status, age, aside_name, files_of_commits, filters, hooks, in_the_way, is_elsewhere, is_safe,
+    plain_answer,
     read_asides,
 };
 
@@ -18,11 +19,16 @@ fn the_answer_of_git_is_read() {
     assert_eq!((status.commit.as_deref(), status.branch.as_str()), (Some("1a2b"), "feature/wind"));
     let files: Vec<_> = status.files.iter().map(|file| (file.path.as_str(), file.state)).collect();
     let want = [
-        ("src/city.rs", State::Changed), ("src/new one.rs", State::New), ("b/to.rs", State::Changed),
+        ("src/city.rs", State::Changed), ("src/new one.rs", State::New), ("b/to.rs", State::Renamed),
         ("gone.rs", State::Deleted), ("both.rs", State::Changed), ("b/copy.rs", State::New),
         ("passing.rs", State::Deleted), ("notes/ä.md", State::New),
     ];
     assert_eq!(files, want);
+    // One that is gone again after that isn't there under any name.
+    let gone = Status::read(b"2 RD N... 100644 100644 000000 aaa aaa R100 b.rs\0a.rs\0");
+    assert_eq!(gone.files[0].state, State::Deleted);
+    let edited = Status::read(b"2 RM N... 100644 100644 100644 aaa bbb R90 b.rs\0a.rs\0");
+    assert_eq!(edited.files[0].state, State::Renamed);
     let from: Vec<_> = status.files.iter().filter_map(|file| file.from.as_deref()).collect();
     assert_eq!(from, ["a/from.rs"]);
 }
@@ -44,6 +50,10 @@ fn only_what_a_repository_brings_is_switched_off() {
         filter.other.process\nx\0";
     assert_eq!(filters(settings), ["evil.x", "other"]);
     assert_eq!(filters(b""), Vec::<String>::new());
+    let settings = b"hook.own.event\npost-index-change\0hook.own.command\nrun\0hook.a.b.command\nx\0hooks.x\ny\0";
+    assert_eq!(hooks(settings), ["own", "a.b"]);
+    // Git has other uses for the first `=` of a name, so that one couldn't be switched off.
+    assert!(is_safe(settings, "C:\\x") && !is_safe(b"hook.a=b.command\nrun\0", "C:\\x"));
 }
 
 #[test]

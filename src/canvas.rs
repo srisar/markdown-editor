@@ -65,8 +65,12 @@ pub fn mix(under: u32, over: u32, amount: u32) -> u32 {
     part(16) | part(8) | part(0)
 }
 
+/// White or black, whichever is easier to read on this colour.
+pub fn text_on(colour: u32) -> u32 {
+    if contrast(colour, 0xFFFFFF) >= contrast(colour, 0) { 0xFFFFFF } else { 0 }
+}
+
 /// How much two colours stand out from each other, as the rules for accessible pages count it.
-#[cfg(test)]
 pub fn contrast(one: u32, two: u32) -> f32 {
     let light = |colour: u32| {
         let part = |shift: u32| {
@@ -212,6 +216,14 @@ mod tests {
 
     fn at(canvas: &Canvas, x: i32, y: i32) -> u32 {
         canvas.at(x, y)
+    }
+
+    #[test]
+    fn text_can_be_read_on_each_colour() {
+        for index in 0..16 * 16 * 16 {
+            let colour = (index >> 8) * 0x110000 + (index >> 4 & 15) * 0x1100 + (index & 15) * 0x11;
+            assert!(contrast(colour, text_on(colour)) >= 4.5, "{colour:06x}");
+        }
     }
 
     #[test]

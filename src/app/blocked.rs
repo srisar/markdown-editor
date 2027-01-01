@@ -8,7 +8,7 @@ use super::aside::offer_text;
 use super::explorer::file_icon;
 use super::panel::Page;
 use super::*;
-use crate::git::{self, Action, Blocking};
+use crate::git::{self, Action, Blocking, Listed};
 use crate::message::{self, Answer, File, Message};
 
 /// The height of the strip at 96 dots per inch.
@@ -33,6 +33,22 @@ pub(super) struct Blocked {
     /// The files without a tick before, and those without one because of the strip.
     before: HashSet<String>,
     set: HashSet<String>,
+}
+
+impl Blocked {
+    /// What has paths of files without a tick.
+    pub(super) fn ticks(&mut self) -> [&mut HashSet<String>; 2] {
+        [&mut self.before, &mut self.set]
+    }
+}
+
+/// A file or a folder got another name. What has no tick has none under its new name, and none under the old one
+/// either: if Git can't be told, the file is shown there as deleted.
+pub(super) fn follow(paths: &mut HashSet<String>, from: &Path, to: &Path) {
+    let new: Vec<String> = paths.iter().filter_map(|path| git::moved(path, from, to)).collect();
+    // What was there before is something else.
+    paths.retain(|path| git::moved(path, to, to).is_none());
+    paths.extend(new);
 }
 
 /// The files without a tick once the strip is gone: as before, except for what somebody changed since then.
@@ -212,9 +228,9 @@ impl App {
         is_reached && self.forget_blocked()
     }
 
-    pub(super) fn is_in_the_way(&self, path: &Path) -> bool {
+    pub(super) fn is_in_the_way(&self, file: &Listed) -> bool {
         let blocked = self.panel.review.blocked.borrow();
-        blocked.as_ref().is_some_and(|own| own.files.contains(&git::lower(path)))
+        blocked.as_ref().is_some_and(|own| file.is_one_of(&own.root, &own.files))
     }
 
     fn switch_again(&self) {
@@ -245,6 +261,21 @@ mod tests {
         assert_eq!([Some(2), None].map(|all| aside_note(2, all, Some("main"))), [same, same]);
         // Another repository can be in front by now, or there is no branch.
         assert_eq!(aside_note(2, None, None), "“Put aside” keeps all your changes for later.");
+    }
+
+    #[test]
+    fn a_new_name_has_no_tick_either() {
+        let followed = |names: &[&str], from: &str, to: &str| -> Vec<String> {
+            let mut paths = names.iter().map(|name| name.to_string()).collect();
+            follow(&mut paths, Path::new(from), Path::new(to));
+            let mut paths: Vec<String> = paths.into_iter().collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(followed(&["c:\\a", "c:\\x"], "C:\\a", "C:\\b"), ["c:\\a", "c:\\b", "c:\\x"]);
+        // `a` is from an earlier name of the file, which has a tick by now.
+        assert_eq!(followed(&["c:\\a"], "C:\\b", "C:\\a"), Vec::<String>::new());
+        assert_eq!(followed(&["c:\\a\\x"], "C:\\a", "C:\\A"), ["c:\\a\\x"]);
     }
 
     #[test]

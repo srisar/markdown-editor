@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Changed,
+    /// It has another name than in the last commit. Its text can be another one too.
+    Renamed,
     /// Since the last commit, also when Git doesn't know the file yet.
     New,
     Deleted,
@@ -60,7 +62,8 @@ impl Status {
                     // Of a copy, the other file is still there and has nothing to do with it.
                     let is_copy = rest.starts_with('C') || rest.get(1..2) == Some("C");
                     from = parts.next().filter(|path| !path.is_empty() && !is_copy).map(str::to_string);
-                    path(8).map(|path| (path, state))
+                    let is_renamed = state == State::Changed && from.is_some();
+                    path(8).map(|path| (path, if is_renamed { State::Renamed } else { state }))
                 }
                 "u" => path(9).map(|path| (path, State::Changed)),
                 // One that ends like this is a folder with a repository of its own, and nothing of this one.
@@ -89,11 +92,20 @@ impl Status {
 /// The filters that a repository brings itself, from its settings as `is_safe` reads them. They are programs that Git
 /// would run, and just looking into a folder must not start anything from it.
 pub fn filters(settings: &[u8]) -> Vec<String> {
+    names_in(settings, "filter.")
+}
+
+/// The same for hooks. Git can also take them from the settings, and not only from a folder.
+pub fn hooks(settings: &[u8]) -> Vec<String> {
+    names_in(settings, "hook.")
+}
+
+fn names_in(settings: &[u8], section: &str) -> Vec<String> {
     let text = String::from_utf8_lossy(settings);
     let mut found: Vec<String> = Vec::new();
     for setting in text.split('\0') {
         let key = setting.split_once('\n').map_or(setting, |(key, _)| key);
-        let name = key.strip_prefix("filter.").and_then(|key| key.rsplit_once('.')).map(|(name, _)| name.to_string());
+        let name = key.strip_prefix(section).and_then(|key| key.rsplit_once('.')).map(|(name, _)| name.to_string());
         found.extend(name.filter(|name| !found.contains(name)));
     }
     found
@@ -138,8 +150,9 @@ pub fn is_safe(settings: &[u8], own: &str) -> bool {
             },
             // Other files can have anything in them.
             "include" | "includeif" => false,
-            // Git has other uses for the first `=` of a name, so that filter couldn't be switched off.
+            // Git has other uses for the first `=` of a name, so that one couldn't be switched off.
             "filter" => !name.contains('='),
+            "hook" if name.contains('=') => false,
             // How `status` puts files in order can be in a file.
             "diff" if name == "orderfile" => false,
             // These are only for fetching.
