@@ -9,7 +9,7 @@ use mdcore::minimap::Scroll;
 use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
 
 use super::blocked::Blocked;
-use super::changes::look_of;
+use super::changes::{look_of, word_of};
 use super::explorer::{file_icon, track_leaving, write};
 use super::panel::{Page, hover_colour};
 use super::*;
@@ -57,6 +57,11 @@ const TICK_NONE: u16 = 4;
 
 /// Nobody reads further to the right than this, in letters.
 const LONGEST: usize = 2000;
+
+/// Where a renamed file was in the last commit, from the folder of the repository.
+fn name_before(file: &Listed) -> Option<String> {
+    file.from.as_ref().filter(|_| file.state == State::Renamed).map(|from| from.replace('/', "\\"))
+}
 
 /// Both texts of a file.
 pub(super) struct Both {
@@ -466,7 +471,7 @@ impl App {
         }
     }
 
-    /// The file that is shown, and which of its changes.
+    /// The file that is shown, with the name before if it has another one now, and which of its changes.
     pub(super) fn reviewed_name(&self) -> Option<(String, String)> {
         let review = &self.panel.review;
         let (wanted, root) = (review.wanted.borrow(), review.root.borrow());
@@ -474,13 +479,18 @@ impl App {
         let name = path.strip_prefix(root.as_deref()?).unwrap_or(path).to_string_lossy().into_owned();
         let both = review.both.borrow();
         let count = both.as_ref().map_or(0, |both| both.starts.len());
+        let files = review.files.borrow();
+        let is_page = self.panel.page.get() == Page::Changes;
+        let before = files.iter().find(|file| is_page && file.path == path).and_then(name_before);
+        let is_read = both.as_ref().is_some_and(|both| both.path == path);
         let number = match (count, review.current.get()) {
+            (0, _) if before.is_some() && is_read => "Only the name changed".into(),
             (0, _) => String::new(),
             (_, Some(current)) => format!("{} of {count}", current + 1),
             (1, None) => "1 change".into(),
             (_, None) => format!("{count} changes"),
         };
-        Some((name, number))
+        Some((before.map_or(name.clone(), |before| format!("{before} → {name}")), number))
     }
 
     /// Why there is nothing to see.
@@ -612,7 +622,8 @@ impl App {
             LB_GETTEXT | LB_GETTEXTLEN => {
                 let files = self.panel.review.files.borrow();
                 let text = files.get(wparam.0).map_or(String::new(), |file| {
-                    let what = ["changed", "new", "deleted"][look_of(file.state).0];
+                    let from = name_before(file).map(|from| format!(" from {from}")).unwrap_or_default();
+                    let what = format!("{}{from}", word_of(file.state));
                     let name = file.path.file_name().unwrap_or_default().to_string_lossy();
                     let ticked = if self.panel.review.is_ticked(file) { "" } else { ", not for the commit" };
                     format!("{name}, {what}{ticked}")
@@ -1096,6 +1107,10 @@ impl App {
                  Recycle Bin.", "Bring it back",
             ],
             State::Deleted => ["Bring back file?", "", "It comes back from the last commit.", "Bring it back"],
+            State::Renamed => [
+                "Discard changes?", "Discard all changes to ", "It gets the name and the text from the last commit \
+                 again. The file as it is now goes to the Recycle Bin.", "Discard changes",
+            ],
             State::Changed => [
                 "Discard changes?", "Discard all changes to ", "It will be as in the last commit. The file as it is \
                  now goes to the Recycle Bin.", "Discard changes",

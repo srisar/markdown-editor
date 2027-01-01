@@ -572,10 +572,21 @@ fn kind_of_change(change: &Change) -> usize {
     if change.old.is_empty() { 1 } else if change.new.is_empty() { 2 } else { 0 }
 }
 
+/// What a list says about a file to those who don't see its letter.
+pub(super) fn word_of(state: State) -> &'static str {
+    match state {
+        State::Changed => "changed",
+        State::Renamed => "renamed",
+        State::New => "new",
+        State::Deleted => "deleted",
+    }
+}
+
 /// The place in the colours for a file, and the letter behind its name.
 pub(super) fn look_of(state: State) -> (usize, &'static str) {
     match state {
         State::Changed => (0, "M"),
+        State::Renamed => (0, "R"),
         State::New => (1, "N"),
         State::Deleted => (2, "D"),
     }

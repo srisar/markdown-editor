@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mdcore::git::{Aside, age};
 use windows::Win32::UI::Controls::ODS_SELECTED;
 
-use super::changes::look_of;
+use super::changes::{look_of, word_of};
 use super::explorer::{file_icon, track_leaving, write};
 use super::panel::{Page, hover_colour};
 use super::review::ROW;
@@ -353,7 +353,7 @@ impl App {
     fn row_text(&self, row: usize) -> String {
         match self.aside_rows().get(row) {
             Some(Row::File(file)) => self.opened_file(*file).map_or(String::new(), |file| {
-                let what = ["changed", "new", "deleted"][look_of(file.state).0];
+                let what = word_of(file.state);
                 format!("{}, {what}", file.path.file_name().unwrap_or_default().to_string_lossy())
             }),
             Some(row @ (Row::Name(index) | Row::About(index))) => {

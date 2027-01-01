@@ -18,11 +18,16 @@ fn the_answer_of_git_is_read() {
     assert_eq!((status.commit.as_deref(), status.branch.as_str()), (Some("1a2b"), "feature/wind"));
     let files: Vec<_> = status.files.iter().map(|file| (file.path.as_str(), file.state)).collect();
     let want = [
-        ("src/city.rs", State::Changed), ("src/new one.rs", State::New), ("b/to.rs", State::Changed),
+        ("src/city.rs", State::Changed), ("src/new one.rs", State::New), ("b/to.rs", State::Renamed),
         ("gone.rs", State::Deleted), ("both.rs", State::Changed), ("b/copy.rs", State::New),
         ("passing.rs", State::Deleted), ("notes/ä.md", State::New),
     ];
     assert_eq!(files, want);
+    // One that is gone again after that isn't there under any name.
+    let gone = Status::read(b"2 RD N... 100644 100644 000000 aaa aaa R100 b.rs\0a.rs\0");
+    assert_eq!(gone.files[0].state, State::Deleted);
+    let edited = Status::read(b"2 RM N... 100644 100644 100644 aaa bbb R90 b.rs\0a.rs\0");
+    assert_eq!(edited.files[0].state, State::Renamed);
     let from: Vec<_> = status.files.iter().filter_map(|file| file.from.as_deref()).collect();
     assert_eq!(from, ["a/from.rs"]);
 }

@@ -1188,7 +1188,9 @@ impl App {
                 write(dc, icons::DOWN, look.small_icons, own.next, theme.muted, DT_CENTER | line);
                 if let Some((name, number)) = self.reviewed_name() {
                     let wide = look.text_width(&name).min(own.file.right - own.file.left);
-                    write(dc, &name, look.font(), own.file, theme.text, line | DT_PATH_ELLIPSIS);
+                    // Of two names, the first one stays whole: the other one is in the list.
+                    let cut = if name.contains(" → ") { line } else { line | DT_PATH_ELLIPSIS };
+                    write(dc, &name, look.font(), own.file, theme.text, cut);
                     let beside = RECT { left: own.file.left + wide + look.scale(GAP), ..own.file };
                     write(dc, &number, look.font(), beside, theme.muted, line);
                 }

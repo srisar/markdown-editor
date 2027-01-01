@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Changed,
+    /// It has another name than in the last commit. Its text can be another one too.
+    Renamed,
     /// Since the last commit, also when Git doesn't know the file yet.
     New,
     Deleted,
@@ -60,7 +62,8 @@ impl Status {
                     // Of a copy, the other file is still there and has nothing to do with it.
                     let is_copy = rest.starts_with('C') || rest.get(1..2) == Some("C");
                     from = parts.next().filter(|path| !path.is_empty() && !is_copy).map(str::to_string);
-                    path(8).map(|path| (path, state))
+                    let is_renamed = state == State::Changed && from.is_some();
+                    path(8).map(|path| (path, if is_renamed { State::Renamed } else { state }))
                 }
                 "u" => path(9).map(|path| (path, State::Changed)),
                 // One that ends like this is a folder with a repository of its own, and nothing of this one.
