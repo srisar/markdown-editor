@@ -372,6 +372,7 @@ impl App {
             }
             cmd::TRUST_GIT => self.trust_git(),
             cmd::SHOW_CHANGES => self.show_changes(),
+            cmd::ASIDES if self.aside_count() > 0 => self.show_asides(),
             cmd::BRANCHES => self.ask_for_branches(),
             cmd::SUGGEST => self.ask_for_words(),
             cmd::SELECT_QUOTED => self.select_quoted(),

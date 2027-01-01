@@ -1,4 +1,7 @@
-use mdcore::git::{State, Status, filters, in_the_way, is_elsewhere, is_safe, plain_answer};
+use mdcore::git::{
+    Aside, State, Status, age, aside_name, files_of_commits, filters, in_the_way, is_elsewhere, is_safe, plain_answer,
+    read_asides,
+};
 
 #[test]
 fn the_answer_of_git_is_read() {
@@ -88,4 +91,49 @@ fn why_another_branch_is_refused() {
     let answer = "fatal: a branch named 'x' already exists\nhint: more\nAborting\n";
     assert_eq!(plain_answer(answer), "a branch named 'x' already exists");
     assert_eq!(plain_answer(&"é".repeat(5000)).chars().count(), 1201);
+}
+
+#[test]
+fn what_was_put_aside() {
+    let answer = format!(
+        "a1\0100\0b1 i1 n1\0On feature/x: {}\na2\090\0b2 i2\0WIP on main: c5cae6b On it: now\n\
+         a3\080\0b3 i3\0On (no branch): draft: one\na4\070\0b4 i4\0from a script\nbroken\n",
+        aside_name(8)
+    );
+    let all = read_asides(answer.as_bytes());
+    let of = |index: usize| {
+        let Aside { id, time, base, new, branch, name, count } = &all[index];
+        (id.as_str(), *time, base.as_str(), new.as_deref(), branch.as_deref(), name.as_deref(), *count)
+    };
+    assert_eq!(all.len(), 4);
+    assert_eq!(of(0), ("a1", 100, "b1", Some("n1"), Some("feature/x"), None, Some(8)));
+    assert_eq!(of(1), ("a2", 90, "b2", None, Some("main"), None, None));
+    assert_eq!(of(2), ("a3", 80, "b3", None, None, Some("draft: one"), None));
+    assert_eq!(of(3), ("a4", 70, "b4", None, None, Some("from a script"), None));
+    assert_eq!(aside_name(1), "Put aside in Stryk: 1 file");
+    assert_eq!(read_asides(format!("a\01\0b i\0On m: {}\n", aside_name(1)).as_bytes())[0].count, Some(1));
+}
+
+#[test]
+fn the_files_that_were_put_aside() {
+    let (a, b, c) = ("a".repeat(40), "b".repeat(64), "c".repeat(40));
+    let answer = format!("{a}\0M\0src/a.txt\0D\0gone.txt\0{b}\0A\0new é.txt\0T\0M\0{c}\0");
+    let all = files_of_commits(answer.as_bytes());
+    let of = |id: &str| -> Vec<(&str, State)> { all[id].iter().map(|file| (&*file.path, file.state)).collect() };
+    assert_eq!(of(&a), [("src/a.txt", State::Changed), ("gone.txt", State::Deleted)]);
+    assert_eq!(of(&b), [("new é.txt", State::New), ("M", State::Changed)]);
+    assert_eq!((of(&c), all.len()), (Vec::new(), 3));
+}
+
+#[test]
+fn how_long_ago() {
+    let (minute, hour, day) = (60, 3600, 86400);
+    for (seconds, text) in [
+        (-5, "just now"), (59, "just now"), (minute, "1 minute ago"), (59 * minute, "59 minutes ago"),
+        (hour, "1 hour ago"), (23 * hour, "23 hours ago"), (day, "1 day ago"), (13 * day, "13 days ago"),
+        (14 * day, "2 weeks ago"), (59 * day, "8 weeks ago"), (60 * day, "2 months ago"),
+        (700 * day, "23 months ago"), (731 * day, "2 years ago"),
+    ] {
+        assert_eq!(age(seconds), text, "{seconds}");
+    }
 }

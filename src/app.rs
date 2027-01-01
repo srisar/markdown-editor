@@ -38,6 +38,8 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, Result, w};
 
+mod aside;
+mod blocked;
 mod changes;
 mod code_editing;
 mod completing;
@@ -129,6 +131,8 @@ const WM_GIT_DONE: u32 = WM_APP + 44;
 const WM_BRANCHES: u32 = WM_APP + 45;
 /// `lparam` is a `Box<file_changes::Done>`.
 const WM_REPLACED: u32 = WM_APP + 48;
+/// `lparam` is a `Box<git::aside::Looked>`.
+const WM_ASIDES: u32 = WM_APP + 50;
 // The next ones are those of the viewer and of scroll bars.
 /// Shows the tour for new users.
 const WM_SHOW_TOUR: u32 = WM_APP + 40;
@@ -518,7 +522,7 @@ impl App {
             for window in [
                 self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd, self.explorer.hwnd,
                 self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit, self.panel.review.list.hwnd,
-                self.panel.review.hwnd, self.panel.review.edit, self.panel.replace.edit,
+                self.panel.review.hwnd, self.panel.review.edit, self.panel.replace.edit, self.panel.aside.list.hwnd,
             ] {
                 DragAcceptFiles(window, true);
             }
@@ -1683,12 +1687,16 @@ impl App {
         unsafe { DragFinish(drop) };
         let (pictures, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| insert::is_picture(path));
         if !others.is_empty() {
-            for path in others.iter().filter(|path| path.is_file()) {
-                self.open_file(path);
-            }
+            let files: Vec<_> = others.iter().filter(|path| path.is_file()).cloned().collect();
             // There is room for one.
             if let Some(folder) = others.iter().find(|path| path.is_dir()) {
-                self.open_folder(folder);
+                unsafe {
+                    // There can be a question, and the program that they came from is still in front.
+                    let _ = SetForegroundWindow(self.hwnd);
+                }
+                self.open_wanted_folder(folder, &files);
+            } else {
+                files.iter().for_each(|file| self.open_file(file));
             }
         } else if self.is_blank() {
             self.notify("Open the text first that the picture should go into");
@@ -2612,6 +2620,8 @@ impl App {
                 menu.item(cmd::EXPLORER, "Explorer\tCtrl+Shift+B", files.is_some(), files == Some(true));
                 let shows_changes = self.is_page_shown(panel::Page::Changes);
                 menu.item(cmd::SHOW_CHANGES, "Changed files\tCtrl+Shift+G", self.has_repository(), shows_changes);
+                let shows_asides = self.is_page_shown(panel::Page::Aside);
+                menu.item(cmd::ASIDES, "Put aside…", self.aside_count() > 0, shows_asides);
                 let has_branches = self.has_repository() && !self.may_trust_git();
                 menu.item(cmd::BRANCHES, "Branches…", has_branches, false);
                 menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
@@ -2817,9 +2827,9 @@ impl App {
                 let index = (command - cmd::RECENT_FOLDER) as usize;
                 let path = self.settings.borrow().recent_folders.get(index).cloned();
                 match path {
-                    // It stays as it is.
-                    Some(path) if self.is_open_folder(Path::new(&path)) => self.show_explorer(true),
-                    Some(path) if Path::new(&path).is_dir() => self.open_folder(Path::new(&path)),
+                    Some(path) if Path::new(&path).is_dir() => {
+                        self.open_wanted_folder(Path::new(&path), &[]);
+                    }
                     Some(path) => self.notify(&format!("{path} can't be found")),
                     None => {}
                 }
@@ -3220,9 +3230,10 @@ impl App {
             WM_FRAME => self.next_frame(),
             WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
             WM_GIT_DONE => self.git_done(*unsafe { Box::from_raw(lparam.0 as *mut git::Done) }),
-            WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::Branches) }),
+            WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::branches::Branches) }),
             WM_REPLACED => self.files_were_changed(*unsafe { Box::from_raw(lparam.0 as *mut file_changes::Done) }),
             WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
+            WM_ASIDES => self.asides_looked_at(*unsafe { Box::from_raw(lparam.0 as *mut git::aside::Looked) }),
             WM_COMPARED => self.compared(*unsafe { Box::from_raw(lparam.0 as *mut changes::Compared) }),
             WM_SHOW_TOUR => self.show_tour(),
             WM_BAR_MOVED => self.bar_moved(wparam.0, lparam),

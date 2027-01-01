@@ -2,7 +2,7 @@
 use std::ffi::CString;
 use std::time::{Duration, Instant};
 
-use mdcore::explorer::moved;
+use mdcore::explorer::{closes_with, moved};
 use mdcore::settings::Spot;
 use mdcore::tabs;
 use mdcore::unsaved::{Head, in_order};
@@ -74,11 +74,16 @@ impl App {
 
     /// Shows a file in a new tab, or in the one that has it.
     pub(super) fn open_file(&self, path: &Path) {
-        // A slash at the end would make a folder look like a file that doesn't exist yet.
-        let path = &path.components().collect::<PathBuf>();
+        // A slash at the end would make a folder look like a file that doesn't exist yet. A link can have `..` in it.
+        let path = &mdcore::explorer::straight(path);
         if path.is_dir() {
             // One that is open already stays as it is.
-            return if self.is_open_folder(path) { self.show_explorer(true) } else { self.open_folder(path) };
+            if self.is_open_folder(path) {
+                self.show_explorer(true);
+            } else {
+                self.open_folder(path);
+            }
+            return;
         }
         let is_shown = match self.tab_of(path) {
             Some(tab) if self.go_to_tab(tab) => true,
@@ -470,6 +475,49 @@ impl App {
         }
     }
 
+    /// Offers to save what isn't saved in the files that close with a folder, when `next` is opened instead. Returns
+    /// false if the user wants to stay.
+    pub(super) fn may_close_files_of(&self, folder: &Path, next: Option<&Path>) -> bool {
+        let (front, count) = (self.tab.get(), self.tabs.borrow().len());
+        let tabs: Vec<_> = (0..count).filter(|tab| self.closes_with(*tab, folder, next)).collect();
+        let may = self.may_discard_tabs(&tabs);
+        if !unsafe { IsWindow(Some(self.hwnd)) }.as_bool() {
+            // Windows was shut down during a question.
+            return false;
+        }
+        // The questions were about others. A tab is gone if its text from last time is.
+        if self.tabs.borrow().len() == count {
+            self.go_to_tab(front);
+        }
+        may
+    }
+
+    /// Closes these files without asking. All others stay, and the one in front too if it is one of them.
+    pub(super) fn close_files_of(&self, folder: &Path, next: Option<&Path>) {
+        let closes = |tab: usize| self.closes_with(tab, folder, next);
+        let (own, count) = (self.tab.get(), self.tabs.borrow().len());
+        if closes(own) {
+            // To the nearest one that stays, or else each that closes could be shown before it does.
+            let mut near: Vec<_> = (0..count).filter(|tab| !closes(*tab)).collect();
+            near.sort_by_key(|tab| (tab.abs_diff(own), *tab < own));
+            // If one is gone, the places of the others are different ones.
+            let _ = near.into_iter().find(|tab| self.go_to_tab(*tab) || self.tabs.borrow().len() != count);
+        }
+        let count = self.tabs.borrow().len();
+        for tab in (0..count).rev() {
+            if tab != self.tab.get() && closes(tab) {
+                self.drop_tab(tab);
+            }
+        }
+        if closes(self.tab.get()) {
+            self.remove_tab(self.tab.get());
+        }
+    }
+
+    fn closes_with(&self, tab: usize, folder: &Path, next: Option<&Path>) -> bool {
+        self.path_of(tab).is_some_and(|path| closes_with(&path, folder, next))
+    }
+
     /// The same without asking. What isn't saved is lost.
     pub(super) fn remove_tabs(&self, keep: Option<usize>) {
         let (own, count) = (self.tab.get(), self.tabs.borrow().len());
@@ -616,6 +664,10 @@ impl App {
         for (tab, _) in was_lost.iter().zip(are_back).filter(|(_, is_back)| *is_back) {
             // Another file can have taken the place of the text, which it asks about.
             self.go_to_tab(*tab);
+            if self.tabs.borrow().len() != paths.len() {
+                // Its text from last time is gone, and the places of the others are different ones now.
+                return false;
+            }
             self.check_file();
         }
         self.go_to_tab(front);

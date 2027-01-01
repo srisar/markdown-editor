@@ -85,7 +85,8 @@ administrator rights. Its script is `installer/stryk.iss`.
   window that is open; windows with different settings folders (`STRYK_CONFIG`) don't know each other.
 - The explorer: `src/app/explorer.rs` has the panel, `src/app/explorer/reading.rs` what it knows of the drive,
   `src/app/explorer/changing.rs` new, renamed and deleted files, and `src/app/explorer/finder.rs` the search. The rules
-  are in `core/src/explorer.rs` and `core/src/file_search.rs`. `src/folder.rs` reads, searches and watches folders on
+  are in `core/src/explorer.rs` and `core/src/file_search.rs`. `src/folder_box.rs` asks where a folder should open.
+  `src/folder.rs` reads, searches and watches folders on
   threads of their own, and `src/file_work.rs` changes files.
   `src/app/start_page.rs`: the hints while no file is open. `src/row_list.rs`: a list with drawn rows, for the explorer
   and the panel below the text. `src/motion.rs` lets the rows of a folder slide open and closed.
@@ -100,9 +101,15 @@ administrator rights. Its script is `installer/stryk.iss`.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
 - Changes since the last commit: `src/git.rs` asks the Git that is installed, and `core/src/git.rs` reads its answers.
   It does that only for folders that somebody said yes to, as a repository can make Git start programs or open files on
-  other computers. `check` refuses the settings known for that as well. `core/src/changes.rs` compares the lines, `src/app/changes.rs` has the marks and
-  the branch, `src/app/review.rs` the page of the panel with all files that changed, and `src/change_view.rs` the
-  window with the old lines.
+  other computers. `check` refuses the settings known for that as well. `core/src/changes.rs` compares the lines,
+  `src/app/changes.rs` has the marks and the branch, `src/app/review.rs` the page of the panel with all files that
+  changed, and `src/change_view.rs` the window with the old lines. `src/app/blocked.rs` has what happens when files are
+  in the way of another branch. `src/git/branches.rs` remembers the branches, as starting Git takes long.
+- Putting changes aside (Git calls that a stash): `src/git/aside.rs` does it, and `src/app/aside.rs` is its page in the
+  panel. Before it brings something back, it looks for everything that could be in the way, as Git itself can stop in
+  the middle. So there are never marks of a conflict in a file.
+- `src/message.rs`: a message or a question in the look of the program, perhaps with files that can be clicked. What is
+  about Git uses it; `App::ask` still shows the plain box of Windows.
 - Suggestions: `core/src/completion.rs` finds the words, `core/src/web.rs` has those of HTML and CSS and where they go,
   `src/app/completing.rs` says when, and `src/suggestions.rs` is
   the small list. It never takes the keyboard from the text. `src/tab_words.rs` collects the words of other tabs on a

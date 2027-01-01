@@ -152,6 +152,7 @@ icons! {
     CLOSE_FOLDER = "\u{EAAC}";
     SEARCH_FILES = "\u{EEA9}";
     CHANGES = "\u{ECF1}";
+    ASIDE = "\u{EA0B}";
     POWERSHELL = "\u{F5ED}";
     C = "\u{F465}";
     C_SHARP = "\u{F003}";
@@ -365,7 +366,7 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
     let [on_light, on_dark] = match icon {
         OPEN | ALERT | PASTE | LIGHT | GLOSSY | WARNING => [0xA86A00, 0xF2C14E],
         SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
-        CHANGES => [0xA86A00, 0xF2C14E],
+        CHANGES | ASIDE => [0xA86A00, 0xF2C14E],
         COMMENT => [0x1C7430, 0x7FD08A],
         PARTNER | FOLDING => [0x6A37C2, 0xC3A2FF],
         GO_TO | SORT | SORT_BACK => [0x0B6E63, 0x5CCFB4],

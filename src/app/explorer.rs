@@ -13,6 +13,7 @@ use super::tab_bar::{Skin, dot_colour, draw_row, show_in_folder};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
 use crate::folder::{self, Watch};
+use crate::folder_box::{self, Place};
 use crate::gloss::{Behind, Button, EDGE, ROUND};
 use crate::motion::{self, Picture, WM_FRAME};
 use crate::picker::name_window;
@@ -479,37 +480,102 @@ impl App {
         let start = start.or_else(|| self.path.borrow().as_deref().and_then(Path::parent).map(Path::to_path_buf));
         match folder::choose(self.hwnd, start.as_deref()) {
             Ok(Some(folder)) => {
-                self.open_folder(&folder);
-                self.explorer.wants_focus.set(true);
+                if self.open_wanted_folder(&folder, &[]) {
+                    self.explorer.wants_focus.set(true);
+                }
             }
             Ok(None) => {}
             Err(error) => self.notify(&format!("Can't choose a folder: {error}")),
         }
     }
 
-    /// Shows the files of a folder, in place of those of another one.
-    pub(super) fn open_folder(&self, folder: &Path) {
+    /// Opens a folder that somebody chose or dropped here, and the files that came with it. Asks where if there is
+    /// something in this window. Returns whether the folder is open here now.
+    pub(super) fn open_wanted_folder(&self, folder: &Path, files: &[PathBuf]) -> bool {
+        let folder: PathBuf = folder.components().collect();
+        if self.shows_guide() {
+            // Folders are for the windows with documents, and what came with this one goes there too.
+            let all = std::iter::once(folder.as_path()).chain(files.iter().map(PathBuf::as_path));
+            if let Err(error) = self.open_another(all) {
+                self.notify(&format!("Can't open a window: {error}"));
+            }
+            return false;
+        }
+        let root = self.folder_root();
+        let is_same = |root: &PathBuf| tree::moved(&folder, root, root).as_ref() == Some(root);
+        // One that isn't there any more has nothing to show.
+        let has_folder = root.is_some() && self.explorer.trouble.borrow().is_empty();
+        let is_used = has_folder || self.tabs.borrow().len() > 1 || !self.is_untouched();
+        let mut place = Place::Here;
+        if is_used && !root.as_ref().is_some_and(is_same) {
+            let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+            let closes = root.as_deref().map(|root| folder_box::closing(&name(root), root, &folder));
+            match folder_box::ask(self.hwnd, self.menu_look(), &name(&folder), closes.as_deref()) {
+                Ok(Some(answer)) => place = answer,
+                Ok(None) => return false,
+                Err(error) => {
+                    self.notify(&format!("Can't ask where to open the folder: {error}"));
+                    return false;
+                }
+            }
+        }
+        if place == Place::NewWindow {
+            let all: Vec<_> = std::iter::once(&folder).chain(files).cloned().collect();
+            // As from Windows: one that has it already is shown, and an empty one is used.
+            if !self.family.hand_over(&all, true, true) {
+                let arguments = std::iter::once(Path::new(NEW_WINDOW)).chain(all.iter().map(PathBuf::as_path));
+                if let Err(error) = self.open_another(arguments) {
+                    self.notify(&format!("Can't open a window: {error}"));
+                }
+            }
+            return false;
+        }
+        if self.is_open_folder(&folder) {
+            // It stays as it is.
+            self.show_explorer(true);
+        } else if !self.open_folder(&folder) {
+            return false;
+        }
+        for file in files {
+            self.open_file(file);
+        }
+        true
+    }
+
+    /// Shows the files of a folder. Another one closes with its files, unless the user wants to keep what isn't saved
+    /// in them: then this returns false.
+    pub(super) fn open_folder(&self, folder: &Path) -> bool {
         if self.shows_guide() {
             // Folders are for the windows with documents.
             if let Err(error) = self.open_another([folder]) {
                 self.notify(&format!("Can't open a window: {error}"));
             }
-            return;
+            return true;
         }
         let folder: PathBuf = folder.components().collect();
+        let before = self.folder_root();
+        if before.as_ref().is_some_and(|before| !self.may_close_files_of(before, Some(&folder))) {
+            return false;
+        }
         self.set_tree(Some(Tree::new(folder.clone())));
-        self.read_folder(folder);
+        self.read_folder(folder.clone());
         self.show_explorer(true);
+        if let Some(before) = before {
+            self.close_files_of(&before, Some(&folder));
+        }
+        true
     }
 
-    /// Closes the folder and all files, unless the user wants to keep what isn't saved.
+    /// Closes the folder and the files in it, unless the user wants to keep what isn't saved in them. Files from
+    /// elsewhere and documents without a name stay open.
     pub(super) fn close_folder(&self) {
-        if !self.may_discard_all() {
+        let Some(folder) = self.folder_root() else { return };
+        if !self.may_close_files_of(&folder, None) {
             return;
         }
         self.set_tree(None);
         self.show_explorer(false);
-        self.remove_tabs(None);
+        self.close_files_of(&folder, None);
         // Without a folder there is nothing to see that could slide out.
         self.stop_sliding();
         // It was closed on purpose, so it doesn't come back.

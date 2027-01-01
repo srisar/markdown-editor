@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use mdcore::explorer::{
-    Changes, Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, is_reachable, moved, next_with,
-    other_part, parent, position, stem_len, width,
+    Changes, Entry, Found, NEW, Row, Tree, add_new, after_removing, check_name, closes_with, is_reachable, moved,
+    next_with, other_part, parent, position, stem_len, straight, width,
 };
 use mdcore::text::is_text;
 
@@ -405,4 +405,37 @@ fn names_that_windows_would_shorten_are_not_used() {
         assert!(is_reachable(&Path::new(r"C:\work").join(name)), "{name:?}");
     }
     assert!(is_reachable(Path::new(r"C:\")));
+}
+
+#[test]
+fn a_place_is_written_without_dots() {
+    let same = |path: &str, expected: &str| assert_eq!(straight(Path::new(path)).as_path(), Path::new(expected));
+    same("C:/work/site/docs/../a.md", "C:/work/site/a.md");
+    same("C:/work/./site/", "C:/work/site");
+    same("C:/../../a.md", "C:/a.md");
+    same("../a.md", "../a.md");
+    same("../../a.md", "../../a.md");
+    same("//server/share/x/../../a.md", "//server/share/a.md");
+    // Such names are from other systems, and have to stay as they are.
+    same("C:/work/x/../name. ", "C:/work/name. ");
+}
+
+#[test]
+fn only_the_files_of_a_folder_close_with_it() {
+    let site = Path::new("C:/work/site");
+    let closes = |path: &str, next: Option<&str>| closes_with(Path::new(path), site, next.map(Path::new));
+    for path in ["C:/work/site/a.md", "C:/work/site/docs/more/b.md", "c:/Work/SITE/a.md"] {
+        assert!(closes(path, None), "{path}");
+        assert!(closes(path, Some("C:/work/other")), "{path}");
+    }
+    for path in ["C:/work/a.md", "C:/work/site2/a.md", "C:/work/site.md", "D:/work/site/a.md"] {
+        assert!(!closes(path, None), "{path}");
+    }
+    // A link can lead out of the folder, or into it.
+    assert!(!closes("C:/work/site/docs/../../README.md", None));
+    assert!(closes("C:/other/../work/site/a.md", None));
+    // The next folder can be around this one, or in it.
+    assert!(!closes("C:/work/site/a.md", Some("C:/work")));
+    assert!(!closes("C:/work/site/docs/b.md", Some("C:/work/site/docs")));
+    assert!(closes("C:/work/site/a.md", Some("C:/work/site/docs")));
 }

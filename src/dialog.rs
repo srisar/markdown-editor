@@ -89,6 +89,8 @@ pub trait Content {
 pub struct Dialog {
     pub look: Look,
     owner: HWND,
+    /// Whether another dialog was open already, which the owner still waits for afterwards.
+    is_second: bool,
     window: HWND,
     instance: HINSTANCE,
     /// For headings.
@@ -194,6 +196,7 @@ impl Dialog {
                 headings: RefCell::default(),
                 look,
                 owner,
+                is_second: !IsWindowEnabled(owner).as_bool(),
                 window,
                 instance,
                 fields: RefCell::default(),
@@ -511,12 +514,32 @@ impl Dialog {
         self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, FIELD))
     }
 
+    /// The same for a text that may not fit, such as one with the name of a file.
+    pub fn long_label(&self, text: &str, left: i32, top: i32, width: i32) -> Result<HWND> {
+        // And SS_ENDELLIPSIS.
+        self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x4000, -1, self.area(left, top, width, FIELD))
+    }
+
     /// The title of a part of the dialog.
     pub fn heading(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
         let heading = self.child(w!("STATIC"), text, 0x200 | 0x80, -1, self.area(left, top, width, height))?;
         unsafe { SendMessageW(heading, WM_SETFONT, Some(WPARAM(self.bold.get().0 as usize)), None) };
         self.headings.borrow_mut().push(heading);
         Ok(heading)
+    }
+
+    /// Words in bold that go on in the next line if they have to. `height_of` says how high they are.
+    pub fn long_heading(&self, text: &str, [left, top, width, height]: [i32; 4]) -> Result<HWND> {
+        // SS_EDITCONTROL | SS_NOPREFIX: a word that is wider than the line is divided.
+        let heading = self.child(w!("STATIC"), text, 0x2000 | 0x80, -1, self.area(left, top, width, height))?;
+        unsafe { SendMessageW(heading, WM_SETFONT, Some(WPARAM(self.bold.get().0 as usize)), None) };
+        self.headings.borrow_mut().push(heading);
+        Ok(heading)
+    }
+
+    /// The same in quiet words.
+    pub fn long_help(&self, text: &str, [left, top, width, height]: [i32; 4]) -> Result<HWND> {
+        self.child(w!("STATIC"), text, 0x2000 | 0x80, HELP, self.area(left, top, width, height))
     }
 
     /// A quiet line that says what a part of the dialog is for.
@@ -1046,7 +1069,7 @@ impl Drop for Dialog {
     fn drop(&mut self) {
         unsafe {
             // Enable the owner first, or Windows brings another program to the front.
-            let _ = EnableWindow(self.owner, true);
+            let _ = EnableWindow(self.owner, !self.is_second);
             let _ = DestroyWindow(self.window);
             let _ = DeleteObject(self.bold.get().into());
             if let Some(font) = self.own_font.get() {
@@ -1055,6 +1078,29 @@ impl Drop for Dialog {
             let _ = DeleteObject(self.background.get().into());
         }
     }
+}
+
+/// How high a text is that goes on in the next line if it has to, at 96 dots per inch.
+pub fn height_of(look: &Look, text: &str, width: i32, is_bold: bool) -> i32 {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    if units.is_empty() {
+        return 0; // `DrawTextW` crashes on empty text.
+    }
+    let mut area = RECT { right: look.scale(width), ..Default::default() };
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let font = if is_bold { bold(look.font()) } else { look.font() };
+        let before = SelectObject(dc, font.into());
+        let format = DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_EXPANDTABS | DT_NOPREFIX;
+        DrawTextW(dc, &mut units, &mut area, format);
+        SelectObject(dc, before);
+        let _ = DeleteDC(dc);
+        if is_bold {
+            let _ = DeleteObject(font.into());
+        }
+    }
+    // Windows leaves out a last line that doesn't fit wholly.
+    (area.bottom * 96 + look.dpi - 1) / look.dpi + 1
 }
 
 /// The same font, but bolder.

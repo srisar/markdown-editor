@@ -1,5 +1,5 @@
 //! What Git answers.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -167,6 +167,99 @@ pub fn in_the_way(answer: &str) -> Vec<String> {
         }
     }
     files
+}
+
+/// Changes that were put aside, which Git calls a stash.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aside {
+    /// The commit that has them.
+    pub id: String,
+    /// Since when, in seconds since 1970.
+    pub time: i64,
+    /// The commit that they were made on.
+    pub base: String,
+    /// The commit with the files that Git didn't know, if there were some.
+    pub new: Option<String>,
+    /// There can be none.
+    pub branch: Option<String>,
+    /// What somebody wrote about them.
+    pub name: Option<String>,
+    /// How many files there are. This is only known if Stryk put them aside.
+    pub count: Option<usize>,
+}
+
+const ASIDE: &str = "Put aside in Stryk: ";
+
+/// What Stryk writes about changes that it puts aside. Others see it with `git stash list`.
+pub fn aside_name(count: usize) -> String {
+    format!("{ASIDE}{count} file{}", if count == 1 { "" } else { "s" })
+}
+
+/// What `git log -g --format=%H%x00%ct%x00%P%x00%gs refs/stash` says, the last one first.
+pub fn read_asides(answer: &[u8]) -> Vec<Aside> {
+    let text = String::from_utf8_lossy(answer);
+    let of = |line: &str| -> Option<Aside> {
+        let mut parts = line.splitn(4, '\0');
+        let (id, time) = (parts.next()?.to_string(), parts.next()?.parse().ok()?);
+        // The second one has what was ready for a commit.
+        let mut commits = parts.next()?.split(' ').map(str::to_string);
+        let (base, new) = (commits.next().filter(|base| !base.is_empty())?, commits.nth(1));
+        let about = parts.next()?;
+        // What comes after this is about the last commit.
+        let (rest, has_name) = match (about.strip_prefix("WIP on "), about.strip_prefix("On ")) {
+            (Some(rest), _) => (rest, false),
+            (_, Some(rest)) => (rest, true),
+            _ => ("", false),
+        };
+        let (branch, name) = match rest.split_once(": ") {
+            Some((branch, name)) => (Some(branch), Some(name).filter(|_| has_name)),
+            None => (None, Some(about)),
+        };
+        let branch = branch.filter(|branch| !branch.starts_with('(')).map(str::to_string);
+        let count = name.and_then(|name| name.strip_prefix(ASIDE)?.split(' ').next()?.parse().ok());
+        let name = name.filter(|name| count.is_none() && !name.trim().is_empty()).map(str::to_string);
+        Some(Aside { id, time, base, new, branch, name, count })
+    };
+    text.lines().filter_map(of).collect()
+}
+
+/// What `git diff-tree --stdin -r -z --name-status --no-renames` says: the files of each commit.
+pub fn files_of_commits(answer: &[u8]) -> HashMap<String, Vec<File>> {
+    let text = String::from_utf8_lossy(answer);
+    let mut parts = text.split_terminator('\0');
+    let (mut all, mut last): (HashMap<String, Vec<File>>, _) = (HashMap::new(), String::new());
+    while let Some(part) = parts.next() {
+        if part.len() >= 40 {
+            last = part.to_string();
+            all.entry(last.clone()).or_default();
+            continue;
+        }
+        let state = match part {
+            "A" => State::New,
+            "D" => State::Deleted,
+            _ => State::Changed,
+        };
+        let path = parts.next().map(str::to_string);
+        if let Some((files, path)) = all.get_mut(&last).zip(path) {
+            files.push(File { path, state, from: None });
+        }
+    }
+    all
+}
+
+/// How long ago something was.
+pub fn age(seconds: i64) -> String {
+    let (minute, hour, day) = (60, 3600, 86400);
+    let (count, what) = match seconds {
+        ..60 => return "just now".into(),
+        _ if seconds < hour => (seconds / minute, "minute"),
+        _ if seconds < day => (seconds / hour, "hour"),
+        _ if seconds < 14 * day => (seconds / day, "day"),
+        _ if seconds < 60 * day => (seconds / (7 * day), "week"),
+        _ if seconds < 730 * day => (seconds / (30 * day), "month"),
+        _ => (seconds / (365 * day), "year"),
+    };
+    format!("{count} {what}{} ago", if count == 1 { "" } else { "s" })
 }
 
 /// What Git said, without the words for programs.

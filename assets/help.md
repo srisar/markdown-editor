@@ -49,7 +49,13 @@ Right click on a file or folder for the rest: a new file or folder, copying the 
 the last file, the same menu is about the whole folder. The button with the three dots has a menu to move the explorer
 to the other side, or to close the folder. Drag the edge of the explorer to change its width.
 
-**File > Close folder** closes the folder and all open files. It asks first if something isn't saved.
+**File > Close folder** closes the folder and the files in it. It asks first if one of them isn't saved. Files from
+elsewhere and documents without a name stay open.
+
+If you open a folder while something else is open, you can choose: **Open here** shows it beside your other files, and
+closes the folder that was open before and its files. Files that are in the new folder too stay open. **New window**
+leaves this window as it is. For folders that you open from Windows, **File > Settings > Files** says where they open.
+
 **File > Recent folders** has the last ten folders, to go back to another one.
 
 If another program deletes or renames a file that is open here, its text stays in the tab. Before Stryk closes that tab,
@@ -328,11 +334,18 @@ in the commit. A right click on a file has **Discard changes**, which brings bac
 to the Recycle Bin.
 
 **A click on the branch** in the status bar lists all branches. Choose one to go there, or type a new name to make a branch
-from where you are. If that would overwrite something that isn't committed, nothing happens and Stryk says why.
+from where you are. If that would overwrite something that isn't committed, nothing happens, and Stryk lists the files
+in the way. A click on one shows its changes. In the list of changed files they are first, and only they are ticked.
+Commit or discard them, and then click **Switch again** in the strip above the list. The cross closes the strip.
+
+**Put aside and switch** keeps all your changes for later, also new files, and goes to the other branch. Back on the
+first branch, a strip above the list says so, and **Bring back** in it puts everything where it was. **Put aside** at
+the top of that list, or **View > Put aside**, shows all that was put aside, also with `git stash` on the command line.
+There, **Delete** or the Del key forgets what you don't need anymore. If a file was changed in the same place since
+then, nothing happens, and Stryk can bring the changes back on a new branch.
 
 The first time in each repository, click **Show Git changes** in the status bar and say yes. Only do that for folders you
-trust, as Git follows what is in them. **File > Settings > Files** switches
-it off.
+trust, as Git follows what is in them. **File > Settings > Files** switches it off.
 
 **Go to** lists the headings of markdown, or the functions, classes and other named parts of code. Type a few letters and
 press Enter, or choose one with the arrow keys or the mouse. A number goes to that line, and 12:5 also to the column. If

@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use mdcore::changes::{Change, changes, lines};
-use mdcore::git::State;
+use mdcore::git::{Aside, State};
 
 use super::explorer::write;
 use super::panel::Page;
@@ -12,6 +12,7 @@ use super::*;
 use crate::change_view::{self, Answer};
 use crate::code_colours::CHANGES;
 use crate::git::{self, Repository, Request};
+use crate::message::{self, Message};
 
 /// The timers for asking Git, and for comparing the text after a change to it.
 pub(super) const ASK: usize = 40;
@@ -141,6 +142,11 @@ impl App {
         self.redraw_status();
         self.explorer.list.redraw();
         self.compare();
+        self.list_again();
+    }
+
+    /// Fills the page of the changes with what Git said last.
+    pub(super) fn list_again(&self) {
         let repository = |repository: &Repository| (Some(repository.root.clone()), repository.listed.clone());
         let (root, files) = self.changes.repositories.borrow().first().map(repository).unwrap_or_default();
         self.list_changes(root, files);
@@ -151,11 +157,22 @@ impl App {
     pub(super) fn trust_git(&self) {
         let Some(folder) = self.changes.asks_for.borrow().clone() else { return };
         let name = folder.file_name().map_or(folder.to_string_lossy(), |name| name.to_string_lossy());
-        let question = format!(
-            "Show what changed in {name} since the last commit?\n\nOnly say yes to folders you trust, such as your own \
-             projects. In a repository from somebody else, Git could start programs or connect to other computers."
+        let text = format!(
+            "{}\n\nOnly use Git in folders you trust, such as your own projects. In a repository from somebody else, \
+             it could start programs or connect to other computers.",
+            folder.display()
         );
-        if self.ask(&question, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
+        let answer = self.ask_about(&Message {
+            title: "Use Git here?",
+            icon: icons::WARNING,
+            first: &format!("Show what changed in {name} since the last commit?"),
+            text: &text,
+            files: &[],
+            note: "",
+            buttons: &[(IDYES, "Use Git here"), (IDNO, "Not now")],
+            main: IDNO,
+        });
+        if answer == message::Answer::Button(IDYES) {
             self.follow_saved();
             let folder = git::lower(&folder);
             {
@@ -311,7 +328,7 @@ impl App {
     }
 
     pub(super) fn go_to_change(&self, forward: bool) {
-        if self.panel.has_focus() && self.is_page_shown(Page::Changes) {
+        if self.panel.has_focus() && (self.is_page_shown(Page::Changes) || self.is_page_shown(Page::Aside)) {
             return self.step_in_review(forward);
         }
         if self.is_blank() || self.view() == View::Preview {
@@ -458,6 +475,27 @@ impl App {
 
     pub(super) fn branch_name(&self) -> Option<String> {
         self.changes.repositories.borrow().first().map(|repository| repository.branch.clone())
+    }
+
+    /// Whether there is a branch, and not only a commit.
+    pub(super) fn is_on_branch(&self) -> bool {
+        let is_commit = |repository: &Repository| {
+            repository.commit.as_ref().is_some_and(|commit| commit.starts_with(&repository.branch))
+        };
+        self.changes.repositories.borrow().first().is_some_and(|repository| !is_commit(repository))
+    }
+
+    /// Something isn't put aside anymore, before Git has said so.
+    pub(super) fn is_gone(&self, root: &Path, id: &str) {
+        let mut all = self.changes.repositories.borrow_mut();
+        all.iter_mut().filter(|one| one.root == root).for_each(|one| one.asides.retain(|aside| aside.id != id));
+        drop(all);
+        self.list_again();
+    }
+
+    /// What was put aside in the repository that the panel shows, the last first.
+    pub(super) fn asides(&self) -> Vec<Aside> {
+        self.changes.repositories.borrow().first().map_or(Vec::new(), |repository| repository.asides.clone())
     }
 
     /// Whether there is a repository, also one that nobody said yes to yet.
