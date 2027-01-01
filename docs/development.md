@@ -105,6 +105,7 @@ administrator rights. Its script is `installer/stryk.iss`.
   `src/app/changes.rs` has the marks and the branch, `src/app/review.rs` the page of the panel with all files that
   changed, and `src/change_view.rs` the window with the old lines. `src/app/blocked.rs` has what happens when files are
   in the way of another branch. `src/git/branches.rs` remembers the branches, as starting Git takes long.
+  `src/git/renames.rs` tells Git about a new name that somebody gives in the explorer.
 - Putting changes aside (Git calls that a stash): `src/git/aside.rs` does it, and `src/app/aside.rs` is its page in the
   panel. Before it brings something back, it looks for everything that could be in the way, as Git itself can stop in
   the middle. So there are never marks of a conflict in a file.

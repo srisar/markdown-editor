@@ -133,6 +133,8 @@ const WM_BRANCHES: u32 = WM_APP + 45;
 const WM_REPLACED: u32 = WM_APP + 48;
 /// `lparam` is a `Box<git::aside::Looked>`.
 const WM_ASIDES: u32 = WM_APP + 50;
+/// Git knows about a new name.
+const WM_RENAMED: u32 = WM_APP + 51;
 // The next ones are those of the viewer and of scroll bars.
 /// Shows the tour for new users.
 const WM_SHOW_TOUR: u32 = WM_APP + 40;
@@ -3233,6 +3235,10 @@ impl App {
             WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::branches::Branches) }),
             WM_REPLACED => self.files_were_changed(*unsafe { Box::from_raw(lparam.0 as *mut file_changes::Done) }),
             WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
+            WM_RENAMED => {
+                drop(unsafe { Box::from_raw(lparam.0 as *mut ()) });
+                self.ask_git_soon();
+            }
             WM_ASIDES => self.asides_looked_at(*unsafe { Box::from_raw(lparam.0 as *mut git::aside::Looked) }),
             WM_COMPARED => self.compared(*unsafe { Box::from_raw(lparam.0 as *mut changes::Compared) }),
             WM_SHOW_TOUR => self.show_tour(),

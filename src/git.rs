@@ -22,6 +22,7 @@ use crate::message;
 
 pub mod aside;
 pub mod branches;
+pub mod renames;
 
 /// Larger files are no text that anyone compares.
 const LARGEST: usize = 20 << 20;
@@ -550,10 +551,14 @@ fn count_lines(root: &Path, path: &Path) -> Option<[usize; 2]> {
     Some([count(|change| change.new.len()), count(|change| change.old.len())])
 }
 
+/// Whoever changes something in a repository holds this, as Git allows only one at a time.
+static CHANGES: Mutex<()> = Mutex::new(());
+
 /// Does it on a thread of its own, and sends `message` with a `Box<Done>` in `lparam`. Returns false if it can't start.
 pub fn act(window: HWND, message: u32, root: PathBuf, action: Action) -> bool {
     let window = window.0 as isize;
     let work = move || {
+        let turn = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
         let result = match &action {
             Action::PutAside(branch) => aside::put(&root, branch),
             Action::BringBack { id, is_apart } => aside::bring_back(&root, id, *is_apart),
@@ -563,6 +568,7 @@ pub fn act(window: HWND, message: u32, root: PathBuf, action: Action) -> bool {
                 Failed { clash: (!files.is_empty()).then_some(Clash::Branch), why, files }
             }),
         };
+        drop(turn);
         send(window, message, Done { root, action, result });
     };
     std::thread::Builder::new().spawn(work).is_ok()

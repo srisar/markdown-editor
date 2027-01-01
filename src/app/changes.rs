@@ -67,6 +67,16 @@ impl App {
         unsafe { SetTimer(Some(self.hwnd), ASK, SOON, None) };
     }
 
+    /// Somebody gave a file or a folder another name here. Git is told in the repositories that were said yes to.
+    pub(super) fn tell_git_renamed(&self, from: &Path, to: &Path) {
+        let repositories = self.changes.repositories.borrow();
+        let around = repositories.iter().filter(|it| from != it.root && from.starts_with(&it.root));
+        if let Some(repository) = around.max_by_key(|it| it.root.as_os_str().len()) {
+            let root = repository.root.clone();
+            git::renames::renamed(self.hwnd, WM_RENAMED, root, from.to_path_buf(), to.to_path_buf());
+        }
+    }
+
     /// Files in the folder changed. Asks a little later, as this often comes several times.
     pub(super) fn ask_git_later(&self) {
         if self.changes.waits.replace(true) {

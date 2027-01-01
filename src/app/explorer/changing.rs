@@ -300,6 +300,7 @@ impl App {
             tree.rename(&path, &to);
         }
         self.rename_tabs(&path, &to);
+        self.tell_git_renamed(&path, &to);
         self.show_later(Some(&to), &to);
         panel.focus();
     }
