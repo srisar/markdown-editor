@@ -92,7 +92,7 @@ Check 'update keeps both choices' ((Get-Opener .md) -eq 'MarkdownEditor.Document
 Invoke-Quietly $Setup '/TASKS=rightclick'
 Check 'files given back' ((Get-Opener .md) -eq 'Other.Document' -and -not (Get-Opener .txt))
 Check 'right-click menu with the tick' ((Test-Path -LiteralPath $menu, $folderMenu) -notcontains $false)
-Set-Item 'HKCU:\Software\Classes\.css' Other.Sheet -Force
+$null = New-Item 'HKCU:\Software\Classes\.css' -Value Other.Sheet -Force
 # Versions before 0.77.1 wrote this.
 Set-ItemProperty 'HKCU:\Software\Stryk\Capabilities\FileAssociations' .bat Stryk.Source
 $null = New-Item 'HKCU:\Software\Classes\.bat\OpenWithProgids' -Force
