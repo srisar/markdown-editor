@@ -328,9 +328,9 @@ the same colours, and the status bar has the branch. This needs Git on the compu
 are beside each other, also while you type. Drag the edge between the list and the texts to make the list wider or
 narrower; a double click on it brings the first width back. Above the texts are the name of the file and how many
 changes it has. The arrows there go from change to change, and **Open file**, a double click on a file or Enter opens it
-there. The letter of a file says what happened: **M** changed, **N** new, **D** deleted and **R** renamed. A renamed file has
-its old name above the texts too. Git knows about files that you rename in the explorer here, or with `git mv`. If
-another program renames one, the old name is deleted and the new one is new.
+there. The letter of a file says what happened: **M** changed, **N** new, **D** deleted and **R** renamed. A renamed
+file has its old name above the texts too. Git knows about files that you rename in the explorer here, or with `git mv`.
+If another program renames one, the old name is deleted and the new one is new.
 
 **To commit**, tick the files, write what you changed and click **Commit**, or press Ctrl+Enter. Only the ticked files are
 in the commit. A right click on a file has **Discard changes**, which brings back the last commit. The file as it was goes

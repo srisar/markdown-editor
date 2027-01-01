@@ -1,6 +1,7 @@
 //! Tells Git that something in the folder got another name, as `git mv` does. Otherwise the old name is deleted for it,
 //! and the new one is a file that it doesn't know.
 
+use std::sync::Condvar;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
@@ -10,6 +11,8 @@ use super::*;
 /// somebody tells it.
 const TRIES: usize = 10;
 const PAUSE: Duration = Duration::from_millis(200);
+/// The end of the program doesn't wait longer than this.
+const LONGEST: Duration = Duration::from_secs(5);
 
 struct Rename {
     window: isize,
@@ -19,8 +22,23 @@ struct Rename {
     to: PathBuf,
 }
 
-/// Does it on a thread of its own, and then sends `message`. Several come one after the other, as the next one can be
-/// about the same file.
+/// How many of them aren't done yet.
+static WAITING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn count(change: impl FnOnce(&mut usize)) {
+    change(&mut WAITING.0.lock().unwrap_or_else(PoisonError::into_inner));
+    WAITING.1.notify_all();
+}
+
+/// Waits until Git knows about all of them, before the program ends: if it stopped in the middle, Git could have a part
+/// of a folder. Not forever, as another program can be at it.
+pub fn wait() {
+    let waiting = WAITING.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = WAITING.1.wait_timeout_while(waiting, LONGEST, |count| *count > 0);
+}
+
+/// Does it on a thread of its own, and then sends `message` with a `Box<Result<(), String>>`. Several come one after
+/// the other, as the next one can be about the same file.
 pub fn renamed(window: HWND, message: u32, root: PathBuf, from: PathBuf, to: PathBuf) {
     static QUEUE: OnceLock<Mutex<Sender<Rename>>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
@@ -31,27 +49,38 @@ pub fn renamed(window: HWND, message: u32, root: PathBuf, from: PathBuf, to: Pat
                 let turn = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
                 let result = tell(&root, &from, &to);
                 drop(turn);
-                if result.is_ok() {
-                    send(window, message, ());
-                }
+                count(|count| *count -= 1);
+                send(window, message, result);
             }
         });
         Mutex::new(sender)
     });
     let rename = Rename { window: window.0 as isize, message, root, from, to };
-    let _ = queue.lock().unwrap_or_else(PoisonError::into_inner).send(rename);
+    count(|count| *count += 1);
+    if queue.lock().unwrap_or_else(PoisonError::into_inner).send(rename).is_err() {
+        count(|count| *count -= 1);
+    }
+}
+
+/// A name that Git has, divided where the one of this file or folder ends. Git can have it with other capitals.
+fn divided<'a>(name: &'a str, from: &str) -> Option<(&'a str, &'a str)> {
+    let depth = from.matches('/').count();
+    let end = name.match_indices('/').nth(depth).map_or(name.len(), |(end, _)| end);
+    let (own, rest) = name.split_at(end);
+    (own.to_lowercase() == from.to_lowercase()).then_some((own, rest))
 }
 
 /// What `git update-index -z --index-info` has to know for the new name, from what `git ls-files -v -s -z` says about
 /// the old one. There is nothing if Git doesn't know it, or if one of the files is better left alone.
 fn new_entries(known: &str, from: &str, to: &str) -> Option<Vec<u8>> {
-    let mut all = String::new();
+    let (mut all, mut names) = (String::new(), HashSet::new());
     for entry in known.split_terminator('\0') {
         let (about, name) = entry.split_once('\t')?;
-        let rest = name.strip_prefix(from).filter(|rest| rest.is_empty() || rest.starts_with('/'))?;
+        let (_, rest) = divided(name, from)?;
         // No conflict, no other repository, and nothing that Git was told not to look at.
         let &["H", mode, id, "0"] = about.split(' ').collect::<Vec<_>>().as_slice() else { return None };
-        if mode == "160000" {
+        // Two that only have other capitals would be one file here.
+        if mode == "160000" || !names.insert(rest.to_lowercase()) {
             return None;
         }
         // Without a mode, it is taken out.
@@ -66,45 +95,58 @@ fn tell(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
     let Some((from, to)) = name(from).zip(name(to)).filter(|(from, to)| !from.is_empty() && is_inside(to)) else {
         return Ok(());
     };
+    for left in (0..TRIES).rev() {
+        // What Git knows is read again each time, as the other program can have changed it.
+        match may_change(root).and_then(|()| tell_now(root, &from, &to)) {
+            Err(why) if left == 0 => return Err(why),
+            Err(_) => std::thread::sleep(PAUSE),
+            Ok(()) => break,
+        }
+    }
+    Ok(())
+}
+
+fn tell_now(root: &Path, from: &str, to: &str) -> Result<(), String> {
     // Nobody asked for Git here, so nothing that the repository names may start, as in `read`.
-    let filters = check(root).map_err(|error| error.to_string())?;
+    let looked = look_into(root).map_err(|error| error.to_string())?;
+    let off = looked.off();
+    // Meanwhile, it can have its old name again, or there is another branch.
+    if is_there(root, from) && !is_there(root, to) {
+        return Ok(());
+    }
     let known = |name: &str| -> Result<String, String> {
-        let mut command = asking(root, &[], &["ls-files", "-v", "-s", "-z", "--", name]);
         // No name is meant to be a pattern.
-        let answer = command.env("GIT_LITERAL_PATHSPECS", "1").output().map_err(|error| error.to_string())?;
+        let name = format!(":(top,literal,icase){name}");
+        let answer = run(root, &off, &["ls-files", "-v", "-s", "-z", "--", &name]).map_err(|error| error.to_string())?;
+        if !answer.status.success() {
+            return Err(String::from_utf8_lossy(&answer.stderr).into_owned());
+        }
         String::from_utf8(answer.stdout).map_err(|error| error.to_string())
     };
-    // Whatever Git has under the new name stays as it is.
-    let Some(entries) = new_entries(&known(&from)?, &from, &to).filter(|_| known(&to).is_ok_and(|it| it.is_empty()))
-    else {
+    let Some(entries) = new_entries(&known(from)?, from, to) else { return Ok(()) };
+    // Whatever else Git has under the new name stays as it is.
+    let there = known(to)?;
+    let mut there = there.split_terminator('\0').filter_map(|entry| entry.split_once('\t'));
+    if there.any(|(_, name)| divided(name, from).is_none()) {
         return Ok(());
-    };
-    let mut is_free = may_change(root);
-    for _ in 1..TRIES {
-        if is_free.is_ok() {
-            break;
-        }
-        std::thread::sleep(PAUSE);
-        is_free = may_change(root);
     }
-    is_free?;
-    let answer = give(&mut asking(root, &[], &["update-index", "-z", "--index-info"]), &entries);
+    let answer = give(&mut asking(root, &off, &["update-index", "-z", "--index-info"]), &entries);
     let answer = answer.map_err(|error| why_not(error).to_string())?;
     if !answer.status.success() {
         return Err(String::from_utf8_lossy(&answer.stderr).into_owned());
     }
     // So that Git doesn't have to read all of them again for each question. It fails if one has changes, which is fine.
     // This would need the filters.
-    if filters.is_empty() {
-        refresh(root);
+    if looked.filters.is_empty() {
+        refresh(root, &off);
     }
     Ok(())
 }
 
 /// Returns false if a file has changes. Other repositories in this one are left out, as their files can lead anywhere.
-fn refresh(root: &Path) -> bool {
+fn refresh(root: &Path, off: &[String]) -> bool {
     let arguments = ["update-index", "--ignore-submodules", "--refresh"];
-    run(root, &[], &arguments).is_ok_and(|answer| answer.status.success())
+    run(root, off, &arguments).is_ok_and(|answer| answer.status.success())
 }
 
 #[cfg(test)]
@@ -126,6 +168,10 @@ mod tests {
         for known in others {
             assert_eq!(new_entries(known, "old", "new"), None, "{known}");
         }
+        // With other capitals in Git than in the folder, but not if two would get the same name.
+        let same = "H 100644 aaa 0\tOLD/a.txt\0";
+        assert_eq!(new_entries(same, "old", "new"), Some(b"0 000\tOLD/a.txt\x00100644 aaa\tnew/a.txt\0".to_vec()));
+        assert_eq!(new_entries(&format!("{same}H 100644 bbb 0\told/A.txt\0"), "old", "new"), None);
         // Another name that only starts like this.
         assert_eq!(new_entries("H 100644 aaa 0\tolder.txt\0", "old", "new"), None);
     }
@@ -144,6 +190,8 @@ mod tests {
         std::fs::write(&monitor, "#!/bin/sh\necho x > mark\n").unwrap();
         set("core.fsmonitor", &monitor.to_string_lossy().replace('\\', "/"));
         set("filter.own.clean", "echo x > mark; cat");
+        set("hook.own.event", "post-index-change");
+        set("hook.own.command", "echo x > mark");
         std::fs::write(root.join(".gitattributes"), "*.txt filter=own\n").unwrap();
         let (from, to) = (root.join("gone.txt"), root.join("new.txt"));
         std::fs::rename(&from, &to).unwrap();
@@ -167,9 +215,51 @@ mod tests {
         let place = inner.join(".git").to_string_lossy().replace('\\', "/");
         std::fs::write(root.join("sub/.git"), format!("gitdir: {place}\n")).unwrap();
         git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},sub", "1".repeat(40))]);
-        assert!(refresh(&root));
+        assert!(refresh(&root, &[]));
         remove(&root);
         remove(&inner);
+    }
+
+    #[test]
+    fn what_changed_meanwhile_is_not_lost() {
+        let Some(root) = repository("renames-wait") else { return };
+        let git = |arguments: &[&str]| -> String {
+            let answer = run(&root, &[], arguments).unwrap();
+            assert!(answer.status.success(), "{arguments:?}");
+            String::from_utf8(answer.stdout).unwrap()
+        };
+        git(&["reset", "-q", "--hard"]);
+        let (index, lock) = (root.join(".git/index"), root.join(".git/index.lock"));
+        let before = std::fs::read(&index).unwrap();
+        std::fs::write(root.join("gone.txt"), "newer\n").unwrap();
+        git(&["add", "gone.txt"]);
+        let newer = git(&["rev-parse", ":gone.txt"]);
+        let after = std::fs::read(&index).unwrap();
+        std::fs::write(&index, before).unwrap();
+        // Another program is at it, and is ready a little later.
+        std::fs::write(&lock, "").unwrap();
+        let (from, to) = (root.join("gone.txt"), root.join("b.txt"));
+        std::fs::rename(&from, &to).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(PAUSE * 2);
+                std::fs::write(&index, after).unwrap();
+                std::fs::remove_file(&lock).unwrap();
+            });
+            tell(&root, &from, &to).unwrap();
+        });
+        assert_eq!(git(&["rev-parse", ":b.txt"]), newer);
+        // The files went to other places by then: it isn't true anymore.
+        std::fs::rename(&to, &from).unwrap();
+        git(&["reset", "-q", "--hard"]);
+        tell(&root, &from, &to).unwrap();
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        // Git has the new name with other capitals.
+        std::fs::remove_file(root.join("src/a.txt")).unwrap();
+        std::fs::rename(&from, root.join("src/A.txt")).unwrap();
+        tell(&root, &from, &root.join("src/A.txt")).unwrap();
+        assert_eq!(git(&["ls-files"]), "gone.txt\nsrc/a.txt\n");
+        remove(&root);
     }
 
     #[test]

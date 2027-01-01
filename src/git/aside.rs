@@ -125,10 +125,13 @@ pub(super) fn put(root: &Path, branch: &str) -> Result<String, Failed> {
     let own = own?;
     let count = own.listed.len();
     can_go?;
+    let (taken, mut out) = (taken_by_files(root, &own.listed), out?);
+    out.retain(|name| !taken.contains(name));
     let mut kept = None;
     if count > 0 {
         is_free(root, own.listed.iter().map(|file| file.path.as_path()))?;
-        can_be_kept(&own, out?, hidden?)?;
+        can_be_kept(&own, out, hidden?)?;
+        forget_moves(root, &taken)?;
         let result = stash(root, &["push", "--quiet", "--include-untracked", "-m", &aside_name(count)]);
         let now = read_now(root)?;
         kept = now.asides.into_iter().next().filter(|aside| own.asides.first() != Some(aside)).map(|aside| aside.id);
@@ -266,7 +269,8 @@ fn can_be_kept(own: &Repository, mut out: Vec<String>, hidden: Vec<String>) -> R
 /// The files that Git doesn't know in a folder that has the place of one of its files.
 fn without_a_place(own: &Repository) -> Result<Vec<String>, String> {
     let of = |state: State| own.listed.iter().filter(move |file| file.state == state);
-    let gone: HashSet<&Path> = of(State::Deleted).map(|file| file.path.as_path()).collect();
+    let before = own.listed.iter().filter_map(|file| file.was(&own.root));
+    let gone: HashSet<PathBuf> = of(State::Deleted).map(|file| file.path.clone()).chain(before).collect();
     let is_below = |file: &&Listed| file.path.ancestors().skip(1).any(|folder| gone.contains(folder));
     let mut files: Vec<String> = of(State::New).filter(is_below).map(|file| name_of(&own.root, &file.path)).collect();
     if !files.is_empty() {
@@ -850,6 +854,30 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_file_leaves_its_place() {
+        let Some(root) = with_branches("aside-old-name") else { return };
+        // Another file has the old name.
+        git(&root, &["mv", "gone.txt", "b.txt"]);
+        write(&root, "gone.txt", "another one\n");
+        put(&root, "other").unwrap();
+        work(&root, &Action::Switch("main".into())).unwrap();
+        let id = read(&root).unwrap().asides[0].id.clone();
+        bring_back(&root, &id, false).unwrap();
+        let texts = ["gone.txt", "b.txt"].map(|name| text(&root, name).unwrap());
+        assert_eq!(texts, ["another one\n", "x\n"]);
+        git(&root, &["reset", "-q", "--hard"]);
+        // Now a folder has it, with a file that Git doesn't know.
+        git(&root, &["mv", "gone.txt", "b.txt"]);
+        std::fs::create_dir(root.join("gone.txt")).unwrap();
+        write(&root, "gone.txt/x.txt", "x\n");
+        let before = status(&root);
+        let failed = put(&root, "other").unwrap_err();
+        assert!(failed.why.contains("gone.txt/x.txt"), "{}", failed.why);
+        assert_eq!((status(&root), read(&root).unwrap().asides.len()), (before, 0));
+        remove(&root);
+    }
+
+    #[test]
     fn a_folder_can_take_the_place_of_a_file() {
         let Some(root) = with_branches("aside-places") else { return };
         let there_and_back = || {
@@ -891,14 +919,14 @@ mod tests {
     }
 
     #[test]
-    fn a_new_file_with_the_old_name_is_seen() {
+    fn a_file_that_was_taken_out_of_git_is_seen() {
         let Some(root) = with_branches("aside-renamed") else { return };
-        git(&root, &["mv", "gone.txt", "moved.txt"]);
-        write(&root, "gone.txt", "another one\n");
+        git(&root, &["rm", "-q", "--cached", "gone.txt"]);
         let failed = put(&root, "other").unwrap_err();
         assert!(failed.why.contains("gone.txt") && failed.why.contains("taken out of Git"), "{}", failed.why);
-        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        git(&root, &["reset", "-q", "--hard"]);
         // Only other capitals are no trouble.
+        git(&root, &["mv", "gone.txt", "moved.txt"]);
         git(&root, &["mv", "moved.txt", "Gone.txt"]);
         put(&root, "other").unwrap();
         remove(&root);

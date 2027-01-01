@@ -65,9 +65,11 @@ const BADGE_PAD: i32 = 12;
 /// The row above the texts, with the file that they are from.
 const FILE_ROW: i32 = 34;
 /// With less room than this for the texts and that row, the file is in the row at the top.
-const LOW_ROOM: i32 = 150;
-/// The name of a file gets this before there is anything else than the arrows.
+const LOW_ROOM: i32 = 140;
+/// The name of a file gets this before there is anything else than the arrows, and two names get it twice.
 const LEAST_NAME: i32 = 90;
+/// What the file needs in the row at the top, to be beside the list and not above it.
+const LEAST_FILE: i32 = 200;
 /// What happened to the file is in a small frame.
 const STATE_PAD: i32 = 10;
 const STATE_HEIGHT: i32 = 18;
@@ -373,7 +375,7 @@ fn review_places(places: &Places, widths: ReviewWidths, list: i32, scale: impl F
     let left = if widths.has_back { back.right + scale(EDGE) } else { scale(PAD) };
     let name = RECT { left, top, right: left + widths.name, bottom };
     let count = badge(name.right + if widths.count.is_some() { gap } else { 0 }, widths.count);
-    let left = (count.right + scale(GAP)).max(list).min(asides.left);
+    let left = list.min(asides.left - scale(LEAST_FILE)).max(count.right + scale(GAP)).min(asides.left);
     let file = RECT { left, top, right: asides.left, bottom };
     ReviewPlaces { name, count, file, asides, asides_count, back }
 }
@@ -393,6 +395,8 @@ struct FilePlaces {
 struct FileWidths {
     state: i32,
     name: i32,
+    /// What the name has to have before there is a number or a button.
+    least: i32,
     count: i32,
     open: Option<i32>,
 }
@@ -417,14 +421,26 @@ fn file_places(row: RECT, widths: FileWidths, scale: impl Fn(i32) -> i32) -> Fil
     let room = |(before_count, count, before_open, open)| {
         right - left - arrows - (before_count + count) - (before_open + open)
     };
-    let least = widths.name.min(scale(LEAST_NAME));
+    let least = widths.name.min(widths.least);
     let shown = all.into_iter().find(|it| room(*it) >= least).unwrap_or_default();
     let (before_count, count, _, open) = shown;
     let name = RECT { left, right: left + widths.name.min(room(shown)).max(0), ..row };
     let count = at(name.right + before_count, count, scale(BADGE));
-    let previous = at(count.right + scale(EDGE), scale(BUTTON), scale(BUTTON_HEIGHT));
-    let next = at(previous.right, scale(BUTTON), scale(BUTTON_HEIGHT));
+    let button = if count.right + arrows <= right { scale(BUTTON) } else { 0 };
+    let start = (count.right + scale(EDGE)).min(right);
+    let previous = at(start, button, scale(BUTTON_HEIGHT));
+    let next = at(previous.right, button, scale(BUTTON_HEIGHT));
     FilePlaces { state, name, count, previous, next, open: at(right - open, open, scale(BUTTON_HEIGHT)) }
+}
+
+/// How much of `room` the old name of a file gets. Both are cut if they have to, but none of them is missing.
+fn before_name(old: i32, new: i32, room: i32) -> i32 {
+    old.min((room - new).max(room / 2)).max(0)
+}
+
+/// Behind a number that is only for information.
+fn quiet_badge(theme: &Theme) -> u32 {
+    mix(theme.bar, theme.text, 24)
 }
 
 /// The two buttons below the list with what was put aside. In a narrow list, the second one only has an icon.
@@ -834,6 +850,7 @@ impl App {
         let widths = file.map_or(FileWidths::default(), |file| FileWidths {
             state: file.state.map_or(0, |state| look.text_width(look_of(state).1)),
             name: width(&file.before) + width(&file.name),
+            least: look.scale(LEAST_NAME) * if file.before.is_empty() { 1 } else { 2 },
             // The arrows stay where they are while somebody clicks them.
             count: file.counts.iter().map(|text| width(text)).max().unwrap_or(0),
             open: (self.panel.page.get() == Page::Changes).then(|| look.text_width(OPEN_FILE)),
@@ -888,6 +905,23 @@ impl App {
     /// Whether the mouse has the edge between the list and the texts, which shows that.
     pub(super) fn is_on_divider(&self) -> bool {
         [self.panel.hot.get(), self.panel.pressed.get()].contains(&Some(Part::Divider))
+    }
+
+    /// What belongs to the file can be somewhere else now, also below a mouse that doesn't move.
+    pub(super) fn file_moved(&self) {
+        let panel = &self.panel;
+        let is_over = [Part::Previous, Part::Next, Part::Open].map(Some).contains(&panel.hot.get());
+        if is_over && panel.pressed.get().is_none() {
+            let mut at = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut at);
+                let _ = ScreenToClient(panel.hwnd, &mut at);
+            }
+            let part = self.panel_part_at(at.x, at.y);
+            // The hint is at the old place.
+            self.set_hot_in_panel(None);
+            self.set_hot_in_panel(part);
+        }
     }
 
     fn set_hot_in_panel(&self, part: Option<Part>) {
@@ -1197,14 +1231,14 @@ impl App {
                 canvas.shape(area, Round::all((area.bottom - area.top) / 2), &[colour], 256);
             }
         };
-        let quiet = mix(theme.bar, theme.text, 30);
+        let quiet = quiet_badge(theme);
         if !is_search {
             lay_badge(&mut canvas, own.count, gloss.accent);
             lay_badge(&mut canvas, own.asides_count, quiet);
         }
         let state = reviewed.as_ref().and_then(|file| file.state).map(look_of);
         if let Some(reviewed) = &reviewed {
-            if !reviewed.counts.is_empty() {
+            if !reviewed.number.is_empty() {
                 lay_badge(&mut canvas, file.count, quiet);
             }
             if let Some((kind, _)) = state {
@@ -1333,10 +1367,9 @@ impl App {
                 if let Some((kind, letter)) = state {
                     write(dc, letter, look.font(), file.state, theme.changes[kind], DT_CENTER | line);
                 }
-                // Of two names, the first one stays whole: the other one is in the list.
-                let has_two = !reviewed.before.is_empty();
-                let before = if has_two { look.text_width(&reviewed.before) + look.scale(2) } else { 0 };
-                let left = (file.name.left + before).min(file.name.right);
+                let wide = |text: &str| if text.is_empty() { 0 } else { look.text_width(text) + look.scale(2) };
+                let room = file.name.right - file.name.left;
+                let left = file.name.left + before_name(wide(&reviewed.before), wide(&reviewed.name), room);
                 write(dc, &reviewed.before, look.font(), RECT { right: left, ..file.name }, theme.muted, line);
                 let name = RECT { left, ..file.name };
                 write(dc, &reviewed.name, look.font(), name, theme.text, line | DT_PATH_ELLIPSIS);
@@ -1408,6 +1441,8 @@ pub(super) fn hover_colour(look: &menu::Look) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::contrast;
+    use crate::theme::DARK;
 
     #[test]
     fn the_parts_fit_beside_each_other() {
@@ -1459,8 +1494,17 @@ mod tests {
                 assert!(row.windows(2).all(|two| two[0].right <= two[1].left), "{width} at {dpi}");
                 assert!(own.asides_count.right < own.asides.right && own.back.right == own.back.left);
                 // In a low panel, the file is in this row, and not above the list if there is room beside it.
-                let beside = review_places(&places, widths, scale(200), scale).file;
-                assert_eq!(beside.left, scale(200).min(own.asides.left).max(own.file.left));
+                for list in [120, 200, 250, 400] {
+                    let row = review_places(&places, widths, scale(list), scale);
+                    let [state, name, least] = [8, 200, 90].map(scale);
+                    let words = FileWidths { state, name, least, ..Default::default() };
+                    let file = file_places(row.file, words, scale);
+                    assert!(file.next.right <= row.asides.left, "{list} of {width} at {dpi}");
+                    let has_room = width >= 700 && list <= 250;
+                    assert!(row.file.left >= own.file.left && (!has_room || row.file.left == scale(list)));
+                    let name = file.name.right - file.name.left;
+                    assert!(width < 420 || name >= scale(50), "{list} of {width} at {dpi}: {name}");
+                }
 
                 let widths = ReviewWidths { name: scale(62), has_back: true, ..Default::default() };
                 let own = review_places(&places, widths, 0, scale);
@@ -1483,21 +1527,41 @@ mod tests {
             let wide = |area: RECT| area.right - area.left;
             for (width, name) in [(200, 90), (200, 900), (330, 90), (500, 90), (500, 900), (1500, 260)] {
                 let row = RECT { left: scale(210), top: scale(40), right: scale(210 + width), bottom: scale(74) };
-                let widths = FileWidths { state: scale(8), name: scale(name), count: scale(64), open: Some(scale(56)) };
+                let [state, name_width, least, count, open] = [8, name, 90, 64, 56].map(scale);
+                let widths = FileWidths { state, name: name_width, least, count, open: Some(open) };
                 let own = file_places(row, widths, scale);
                 let parts = [own.state, own.name, own.count, own.previous, own.next, own.open];
                 assert!(parts.windows(2).all(|two| two[0].right <= two[1].left), "{width} at {dpi}");
                 assert!(own.state.left > row.left && own.open.right < row.right && own.state.top > row.top);
                 // The name has room before the others, and the arrows are always there.
-                assert!(wide(own.name) >= scale(name.min(LEAST_NAME)), "{width} at {dpi}");
+                assert!(wide(own.name) >= scale(name.min(90)), "{width} at {dpi}");
                 assert_eq!((wide(own.previous), wide(own.next)), (scale(BUTTON), scale(BUTTON)));
                 assert_eq!((wide(own.count) > 0, wide(own.open) > 0), (width >= 330, width >= 500), "{width}");
             }
+            // Without room for the arrows, they aren't over anything else.
+            let row = RECT { right: scale(70), bottom: scale(34), ..Default::default() };
+            let own = file_places(row, FileWidths { state: scale(8), name: scale(90), ..Default::default() }, scale);
+            assert!(own.next.right <= row.right && wide(own.next) == 0);
             // Without a number, the arrows are right after the name.
             let row = RECT { right: scale(900), bottom: scale(34), ..Default::default() };
             let widths = FileWidths { name: scale(90), ..Default::default() };
             let own = file_places(row, widths, scale);
             assert_eq!((wide(own.count), own.previous.left - own.name.right), (0, scale(EDGE)));
+        }
+    }
+
+    #[test]
+    fn the_new_name_is_always_there() {
+        // Both fit, the old one gets less, and both are cut.
+        assert_eq!([(60, 50, 110), (300, 50, 200), (50, 300, 200), (300, 300, 200)].map(|(old, new, room)| {
+            before_name(old, new, room)
+        }), [60, 150, 50, 100]);
+    }
+
+    #[test]
+    fn a_number_can_be_read() {
+        for theme in [&DARK, &LIGHT] {
+            assert!(contrast(quiet_badge(theme), theme.muted) >= 4.5, "{}", contrast(quiet_badge(theme), theme.muted));
         }
     }
 

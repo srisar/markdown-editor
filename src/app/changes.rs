@@ -69,6 +69,7 @@ impl App {
 
     /// Somebody gave a file or a folder another name here. Git is told in the repositories that were said yes to.
     pub(super) fn tell_git_renamed(&self, from: &Path, to: &Path) {
+        self.panel.review.follow_ticks(from, to);
         let repositories = self.changes.repositories.borrow();
         let around = repositories.iter().filter(|it| from != it.root && from.starts_with(&it.root));
         if let Some(repository) = around.max_by_key(|it| it.root.as_os_str().len()) {

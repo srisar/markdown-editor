@@ -1,5 +1,6 @@
 use mdcore::git::{
-    Aside, State, Status, age, aside_name, files_of_commits, filters, in_the_way, is_elsewhere, is_safe, plain_answer,
+    Aside, State, Status, age, aside_name, files_of_commits, filters, hooks, in_the_way, is_elsewhere, is_safe,
+    plain_answer,
     read_asides,
 };
 
@@ -49,6 +50,10 @@ fn only_what_a_repository_brings_is_switched_off() {
         filter.other.process\nx\0";
     assert_eq!(filters(settings), ["evil.x", "other"]);
     assert_eq!(filters(b""), Vec::<String>::new());
+    let settings = b"hook.own.event\npost-index-change\0hook.own.command\nrun\0hook.a.b.command\nx\0hooks.x\ny\0";
+    assert_eq!(hooks(settings), ["own", "a.b"]);
+    // Git has other uses for the first `=` of a name, so that one couldn't be switched off.
+    assert!(is_safe(settings, "C:\\x") && !is_safe(b"hook.a=b.command\nrun\0", "C:\\x"));
 }
 
 #[test]

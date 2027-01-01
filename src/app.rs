@@ -3236,7 +3236,10 @@ impl App {
             WM_REPLACED => self.files_were_changed(*unsafe { Box::from_raw(lparam.0 as *mut file_changes::Done) }),
             WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
             WM_RENAMED => {
-                drop(unsafe { Box::from_raw(lparam.0 as *mut ()) });
+                let told = *unsafe { Box::from_raw(lparam.0 as *mut std::result::Result<(), String>) };
+                if let Err(why) = told {
+                    self.notify(&format!("Git doesn't know about the new name: {}", mdcore::git::plain_answer(&why)));
+                }
                 self.ask_git_soon();
             }
             WM_ASIDES => self.asides_looked_at(*unsafe { Box::from_raw(lparam.0 as *mut git::aside::Looked) }),
@@ -3287,6 +3290,7 @@ impl App {
             WM_DESTROY => {
                 // No file is left out because the program ends.
                 self.panel.replace.wait();
+                git::renames::wait();
                 unsafe { PostQuitMessage(0) }
             }
             _ => return None,
