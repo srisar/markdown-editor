@@ -669,6 +669,7 @@ impl Dialog {
             let choices = List {
                 title: title.map_or_else(|| label_of(list), str::to_string),
                 names: (0..count).map(|index| choice_text(list, index)).collect(),
+                icons: Vec::new(),
                 fonts: Vec::new(),
                 sample: "",
                 words: Vec::new(),

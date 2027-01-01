@@ -215,6 +215,8 @@ fn each_file(
         // To read a file that is only online would download it.
         entries.retain(|listed| {
             (job.shows_hidden || !listed.entry.is_hidden)
+                // To replace something in there would damage the repository.
+                && !listed.entry.name.eq_ignore_ascii_case(REPOSITORY)
                 && !listed.is_link
                 && (listed.entry.is_folder || !listed.is_online)
                 // Windows would take another file for it.
@@ -354,6 +356,16 @@ mod tests {
             }
         });
         assert_eq!(at, 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_git_has_is_never_searched() {
+        let files: [(&str, &[u8]); 4] =
+            [(".git/HEAD", b"city"), ("in/.git", b"city"), (".env.txt", b"city"), ("node_modules/a.js", b"city")];
+        let dir = folder("hunt-git", &files);
+        let job = Job { shows_hidden: true, ..job(&dir, "city") };
+        assert_eq!(found(&job, LIMIT).0, named(&[("node_modules/a.js", 1), (".env.txt", 1)]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

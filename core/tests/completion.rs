@@ -1,18 +1,35 @@
-use mdcore::completion::{Letters, Suggestion, suggest};
+use mdcore::completion::{Letters, Source, Suggestion, suggest};
 
 const PLAIN: Letters = Letters { dash: false };
 const DASH: Letters = Letters { dash: true };
 
-/// What is suggested at the `|` in a text, with the words of the language in brackets.
-fn at(letters: Letters, text: &str, language: &str) -> Vec<Suggestion> {
+/// What is suggested at the `|` in a text, with these words of the language and of other tabs.
+fn with_tabs(letters: Letters, text: &str, language: &str, tabs: &str) -> Vec<Suggestion> {
     let (before, after) = text.split_once('|').unwrap();
     let typed = letters.typed(before).unwrap();
-    suggest(letters, before, after, typed, language.split(' '), false, false)
+    let known = of_language(language).chain(tabs.split(' ').map(|word| (word, Source::Tab)));
+    suggest(letters, before, after, typed, known, false, false)
+}
+
+fn at(letters: Letters, text: &str, language: &str) -> Vec<Suggestion> {
+    with_tabs(letters, text, language, "")
+}
+
+fn of_language(words: &str) -> impl Iterator<Item = (&str, Source)> {
+    words.split(' ').map(|word| (word, Source::Language))
 }
 
 fn words(found: &[Suggestion]) -> Vec<String> {
-    let mark = |is_language| if is_language { "!" } else { "" };
-    found.iter().map(|one| format!("{}{}", one.word, mark(one.is_language))).collect()
+    let mark = |source| match source {
+        Source::Text => "",
+        Source::Language => "!",
+        Source::Tab => "~",
+    };
+    found.iter().map(|one| format!("{}{}", one.word, mark(one.source))).collect()
+}
+
+fn all(words: &str) -> Vec<String> {
+    words.split(' ').map(String::from).collect()
 }
 
 fn list(text: &str, language: &str) -> Vec<String> {
@@ -80,12 +97,13 @@ fn numbers_data_and_signs_are_not_suggested() {
 #[test]
 fn capitals_of_a_language_that_does_not_care() {
     let ask = |typed: &str| {
-        let words = ["select", "set"].into_iter();
-        let found = suggest(PLAIN, typed, "", typed, words, true, false);
+        let known = of_language("select set").chain([("Setup", Source::Tab)]);
+        let found = suggest(PLAIN, typed, "", typed, known, true, false);
         found.into_iter().map(|one| one.word).collect::<Vec<_>>()
     };
-    assert_eq!(ask("SE"), ["SELECT", "SET"]);
-    assert_eq!((ask("Se"), ask("s")), (vec!["select".into(), "set".into()], vec!["select".into(), "set".into()]));
+    // Only its own words are written in capitals then.
+    assert_eq!(ask("SE"), ["SELECT", "SET", "Setup"]);
+    assert_eq!((ask("Se"), ask("s")), (all("select set Setup"), all("select set Setup")));
 }
 
 #[test]
@@ -104,7 +122,7 @@ fn common_words_of_the_language_come_first() {
 fn words_that_belong_there_come_before_others() {
     let ask = |is_exact| {
         let before = "direction: rtl; distance di";
-        words(&suggest(PLAIN, before, "", "di", ["display", "direction"].into_iter(), false, is_exact))
+        words(&suggest(PLAIN, before, "", "di", of_language("display direction"), false, is_exact))
     };
     assert_eq!(ask(false), ["distance", "direction!", "display!"]);
     assert_eq!(ask(true), ["direction!", "display!", "distance"]);
@@ -115,4 +133,24 @@ fn words_that_are_cut_off_are_left_out() {
     assert_eq!(PLAIN.whole("figuration two thr", true, true), " two ");
     assert_eq!(PLAIN.whole("one two", false, false), "one two");
     assert_eq!((PLAIN.whole("a-b", true, false), DASH.whole("a-b", true, false)), ("-b", ""));
+}
+
+#[test]
+fn words_of_other_tabs_come_last() {
+    let list = |text, language, tabs| words(&with_tabs(PLAIN, text, language, tabs));
+    // Even if only those have the same small and capital letters.
+    assert_eq!(list("Window wi|", "With", "width winter"), ["Window", "With!", "width~", "winter~"]);
+    // They keep their order, and one that is known already isn't there twice.
+    assert_eq!(list("wide wi|", "with", "winter with wide width winter"), ["wide", "with!", "winter~", "width~"]);
+    assert_eq!(list("wi|", "", "main-window wi window-title WINDOW"), ["WINDOW~"]);
+}
+
+#[test]
+fn the_most_used_words_of_a_text_are_first() {
+    let text = "let count = other_count; // the count of all\nother_count += 1000; small(other_count); let abc; count";
+    assert_eq!(PLAIN.most_used(text, 10), ["count", "other_count", "small"]);
+    assert_eq!(PLAIN.most_used(text, 2), ["count", "other_count"]);
+    assert_eq!(DASH.most_used("font-size --main 12px größe", 10), ["font-size", "main", "größe"]);
+    assert_eq!(PLAIN.most_used(&format!("{} grö größ", "a".repeat(65)), 10), ["größ"]);
+    assert!(PLAIN.most_used("", 10).is_empty());
 }

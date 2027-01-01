@@ -341,7 +341,8 @@ impl App {
         let focus = unsafe { GetFocus() };
         let [finder, name] = self.explorer.text_boxes();
         let is_it = |edit: &HWND| *edit == focus && !edit.is_invalid();
-        let others = [finder, name, self.panel.search.edit, self.panel.review.edit];
+        let panel = &self.panel;
+        let others = [finder, name, panel.search.edit, panel.replace.edit, panel.review.edit];
         self.find.focused().or_else(|| others.into_iter().find(is_it))
     }
 

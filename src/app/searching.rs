@@ -2,13 +2,15 @@
 use std::ops::Range;
 
 use mdcore::explorer::is_skipped;
-use mdcore::folder_search::{File, Line, Near, Query, Results, Row};
+use mdcore::folder_search::{File, LeftOut, Line, Near, Query, Results, Row, Ticks};
 use windows::Win32::UI::Controls::{EM_SETSEL, ODS_SELECTED};
 
 use super::explorer::{file_icon, track_leaving, write};
-use super::panel::{ICON, Page, hover_colour};
+use super::panel::{Page, hover_colour};
+use super::replacing::focus_box;
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
+use crate::file_changes::{Chosen, New};
 use crate::folder::Walk;
 use crate::gloss::{EDGE, ROUND};
 use crate::hunt::{self, Catch, Job, LIMIT};
@@ -21,10 +23,14 @@ const ARROW: i32 = 18;
 const PICTURE: i32 = 21;
 const LETTERS: i32 = 13;
 const GAP: i32 = 8;
+/// The box to tick while something is to be replaced, and the room for it.
+const TICK: i32 = 15;
+const TICK_ROOM: i32 = 23;
 /// From the line that leads down from a file to the numbers.
 const INDENT: i32 = 14;
 
 const CUE: &str = "Text in all files";
+pub(super) const REPLACE_CUE: &str = "Replace with";
 
 /// The timers: when typing pauses, and when what was found before is no longer worth showing.
 const TYPED: usize = 1;
@@ -43,6 +49,7 @@ struct Back {
     selected: Option<(PathBuf, Option<usize>)>,
     first: usize,
     closed: Vec<PathBuf>,
+    left_out: Vec<LeftOut>,
 }
 
 /// What the user was at.
@@ -168,17 +175,6 @@ impl Search {
         }
     }
 
-    /// Puts the box into its frame.
-    pub fn place_field(&self, frame: RECT, look: &menu::Look) {
-        let line = look.text_height();
-        let (left, right) = (frame.left + look.scale(ICON), frame.right - look.scale(8));
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        unsafe {
-            let top = (frame.top + frame.bottom - line) / 2;
-            let _ = SetWindowPos(self.edit, None, left, top, (right - left).max(0), line, flags);
-        }
-    }
-
     /// Whether small and large letters matter, and whether only whole words count.
     pub fn options(&self) -> (bool, bool) {
         (self.has_case.get(), self.is_word.get())
@@ -210,6 +206,31 @@ impl Search {
     fn asked(&self) -> Option<(String, bool, bool)> {
         let (has_case, is_word) = self.options();
         Some((self.text(), has_case, is_word)).filter(|(needle, ..)| !needle.is_empty())
+    }
+
+    /// Whether the list has all that was found of what is in the box.
+    pub fn is_settled(&self) -> bool {
+        self.walk.borrow().is_none() && self.asked().is_some() && self.asked() == *self.query.borrow()
+    }
+
+    /// How many matches are ticked, and how many there are.
+    pub fn counts(&self) -> (usize, usize) {
+        let results = self.results.borrow();
+        (results.chosen().0, results.files().iter().map(|file| file.count).sum())
+    }
+
+    /// The files with lines that are ticked, to put `with` there.
+    pub fn chosen_files(&self, with: String) -> Vec<(PathBuf, Chosen)> {
+        let query = self.query.borrow().as_ref().and_then(|(needle, case, word)| Query::new(needle, *case, *word));
+        let Some(query) = query else { return Vec::new() };
+        let (results, new) = (self.results.borrow(), Arc::new(New { query, with }));
+        let chosen = |file: &File| {
+            let (lines, left_out, new) = (file.lines.clone(), file.left_out.clone(), new.clone());
+            // Of a file in which the search ended, only the first matches are listed.
+            let most = if results.is_cut { file.count } else { LIMIT };
+            (file.path.clone(), Chosen { lines, left_out, most, new })
+        };
+        results.files().iter().filter(|file| file.left_out.contains(&false)).map(chosen).collect()
     }
 
     /// Whether the line that was selected before the search isn't there again yet.
@@ -251,12 +272,12 @@ impl Search {
     }
 }
 
-extern "system" fn edit_procedure(
+pub(super) extern "system" fn edit_procedure(
     edit: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
 ) -> LRESULT {
     app()
-        .filter(|app| app.panel.search.edit == edit)
-        .and_then(|app| app.search_box_message(message, wparam, lparam))
+        .filter(|app| [app.panel.search.edit, app.panel.replace.edit].contains(&edit))
+        .and_then(|app| app.search_box_message(edit, message, wparam, lparam))
         .unwrap_or_else(|| unsafe { DefSubclassProc(edit, message, wparam, lparam) })
 }
 
@@ -305,6 +326,7 @@ impl App {
             return;
         }
         search.awaited.take();
+        self.forget_told();
         // Nothing has to be read for this.
         if search.text().is_empty() {
             return self.run_search();
@@ -366,6 +388,7 @@ impl App {
     /// Another folder is open now, or none.
     pub(super) fn search_other_folder(&self) {
         self.stop_searching();
+        self.forget_replaced();
         self.panel.search.are_others.set(false);
         self.panel.search.query.take();
         self.panel.search.went_to.take();
@@ -398,9 +421,14 @@ impl App {
         };
         let back = || {
             let results = search.results.borrow();
-            let closed = results.files().iter().filter(|file| !file.is_open).map(|file| file.path.clone()).collect();
-            let selected = search.list.selected().and_then(|row| search.place_of(row));
-            Back { selected, first: search.list.scroll().first, closed }
+            // If the last search isn't done, not everything is there again.
+            let before = search.back.take();
+            let first = before.as_ref().map_or(search.list.scroll().first, |back| back.first);
+            let (was_selected, mut closed, left_out) =
+                before.map(|back| (back.selected, back.closed, back.left_out)).unwrap_or_default();
+            closed.extend(results.files().iter().filter(|file| !file.is_open).map(|file| file.path.clone()));
+            let selected = search.list.selected().and_then(|row| search.place_of(row)).or(was_selected);
+            Back { selected, first, closed, left_out: results.left_out(left_out) }
         };
         let are_others = !is_same || search.are_others.get();
         search.back.replace((!are_others).then(back));
@@ -437,6 +465,9 @@ impl App {
             }
             for (path, found) in catch.files {
                 results.add(path, found);
+            }
+            if let Some(back) = search.back.borrow_mut().as_mut() {
+                results.leave_out_again(&mut back.left_out);
             }
             results.is_cut |= catch.is_cut;
         }
@@ -816,7 +847,7 @@ impl App {
                 // From the first one, back to the box.
                 None if search.between.get().is_some() => search.between.get().unwrap_or(0).saturating_sub(1),
                 None | Some(0) if !is_in_box => {
-                    search.focus(true);
+                    self.focus_lowest_box();
                     return true;
                 }
                 _ => selected.unwrap_or(0).saturating_sub(1),
@@ -848,8 +879,8 @@ impl App {
         true
     }
 
-    fn search_box_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
-        let edit = self.panel.search.edit;
+    fn search_box_message(&self, edit: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let is_replacement = edit == self.panel.replace.edit;
         let key = VIRTUAL_KEY(wparam.0 as u16);
         match message {
             WM_KEYDOWN => {
@@ -858,7 +889,10 @@ impl App {
                 let has_control = down(VK_CONTROL) && !down(VK_MENU);
                 self.notify("");
                 match key {
-                    VK_A if has_control => self.panel.search.focus(true),
+                    VK_A if has_control => focus_box(edit, true),
+                    VK_TAB if !has_control => self.go_around_panel(edit, !down(VK_SHIFT)),
+                    VK_RETURN if is_replacement && has_control => self.replace_in_files(),
+                    VK_RETURN if is_replacement => self.notify("Ctrl+Enter replaces what is ticked"),
                     VK_BACK if has_control => self.find.delete_word(edit),
                     key if self.results_key(key, true) => {}
                     _ => return None,
@@ -867,14 +901,14 @@ impl App {
             WM_SYSKEYDOWN if key == VK_C => self.switch_search_option(true),
             WM_SYSKEYDOWN if key == VK_W => self.switch_search_option(false),
             // Windows would beep for these.
-            WM_CHAR if matches!(wparam.0, 0x01 | 0x0D | 0x1B | 0x7F) => {}
+            WM_CHAR if matches!(wparam.0, 0x01 | 0x09 | 0x0A | 0x0D | 0x1B | 0x7F) => {}
             WM_SYSCHAR if matches!(wparam.0 as u8 | 0x20, b'c' | b'w') => {}
             WM_CONTEXTMENU => {
                 let _ = menu::show_for_text_box(edit, self.hwnd, &self.menu_look(), lparam);
             }
             WM_PAINT => {
                 let done = unsafe { DefSubclassProc(edit, message, wparam, lparam) };
-                paint_cue(edit, CUE, &self.menu_look());
+                paint_cue(edit, if is_replacement { REPLACE_CUE } else { CUE }, &self.menu_look());
                 return Some(done);
             }
             WM_SETFOCUS | WM_KILLFOCUS => {
@@ -899,11 +933,12 @@ impl App {
                 let Some(row) = search.row_at(x, y) else { return Some(LRESULT(0)) };
                 search.went_to.take();
                 search.list.select(Some(row));
-                // The second click would open again what the first one closed.
-                let is_file = matches!(search.results.borrow().rows().get(row), Some(Row::File(_)));
-                if message == WM_LBUTTONDOWN || !is_file {
-                    self.use_result(row);
+                let left = self.scale(EDGE + ARROW);
+                if self.panel.replace.is_open() && (left..left + self.scale(TICK_ROOM)).contains(&x) {
+                    self.switch_tick_of(row);
+                    return Some(LRESULT(0));
                 }
+                self.use_result(row);
             }
             // The list would follow the mouse while the button is down.
             WM_LBUTTONUP => {}
@@ -920,6 +955,7 @@ impl App {
                 }
                 search.list.set_hot(search.row_at(at.x, at.y));
             }
+            WM_KEYDOWN if self.key_to_replace(VIRTUAL_KEY(wparam.0 as u16)) => {}
             WM_KEYDOWN => {
                 self.notify("");
                 if !self.results_key(VIRTUAL_KEY(wparam.0 as u16), false) {
@@ -937,18 +973,25 @@ impl App {
             WM_SYSCHAR if matches!(wparam.0 as u8 | 0x20, b'c' | b'w') => {}
             LB_GETTEXT | LB_GETTEXTLEN => {
                 let results = search.results.borrow();
+                let ticked = |ticks| match ticks {
+                    Ticks::Some if self.panel.replace.is_open() => ", partly ticked",
+                    Ticks::None if self.panel.replace.is_open() => ", not ticked",
+                    _ => "",
+                };
                 let text = match results.rows().get(wparam.0) {
                     None => return Some(LRESULT(LB_ERR as isize)),
                     Some(Row::Gap) => String::new(),
                     Some(&Row::Line { file, line }) => {
+                        let ticks = if results.is_left_out(file, line) { Ticks::None } else { Ticks::All };
                         let line = &results.files()[file].lines[line];
-                        format!("Line {}: {}", line.number + 1, line.shown)
+                        format!("Line {}: {}{}", line.number + 1, line.shown, ticked(ticks))
                     }
                     Some(&Row::File(file)) => {
+                        let ticks = ticked(results.ticks(file));
                         let file = &results.files()[file];
                         let state = if file.is_open { "open" } else { "closed" };
                         let matches = if file.count == 1 { "match" } else { "matches" };
-                        format!("{}, {} {matches}, {state}", self.shown_name(&file.path).0, file.count)
+                        format!("{}, {} {matches}, {state}{ticks}", self.shown_name(&file.path).0, file.count)
                     }
                 };
                 return Some(search.list.give_text(message, wparam, lparam, &text));
@@ -958,6 +1001,44 @@ impl App {
             _ => return None,
         }
         if matches!(message, WM_SETFOCUS | WM_KILLFOCUS) { None } else { Some(LRESULT(0)) }
+    }
+
+    /// Takes a line, or all lines of a file, in or leaves them out when the others are replaced.
+    fn switch_tick_of(&self, row: usize) {
+        let search = &self.panel.search;
+        if search.is_old.get() {
+            return; // There are others in a moment.
+        }
+        {
+            let mut results = search.results.borrow_mut();
+            let (file, line, is_out) = match results.rows().get(row) {
+                Some(&Row::File(file)) => (file, None, results.ticks(file) == Ticks::All),
+                Some(&Row::Line { file, line }) => (file, Some(line), !results.is_left_out(file, line)),
+                _ => return,
+            };
+            results.leave_out(file, line, is_out);
+        }
+        search.list.redraw();
+        self.panel.redraw_top();
+    }
+
+    /// Keys in the list that are for replacing. Returns false for others.
+    fn key_to_replace(&self, key: VIRTUAL_KEY) -> bool {
+        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+        let (list, is_open) = (&self.panel.search.list, self.panel.replace.is_open());
+        let has_control = down(VK_CONTROL) && !down(VK_MENU);
+        match key {
+            VK_TAB if !has_control => self.go_around_panel(list.hwnd, !down(VK_SHIFT)),
+            VK_SPACE if is_open => {
+                if let Some(row) = list.selected() {
+                    self.switch_tick_of(row);
+                }
+            }
+            VK_RETURN if is_open && has_control => self.replace_in_files(),
+            VK_Z if has_control => self.take_back_in_files(),
+            _ => return false,
+        }
+        true
     }
 
     /// The name of a file, and its folder below the open one.
@@ -983,9 +1064,13 @@ impl App {
             let bitmap = CreateCompatibleBitmap(item.hDC, width.max(1), height.max(1));
             let before = SelectObject(dc, bitmap.into());
             match row {
-                Row::File(file) => self.draw_file(dc, canvas, item, &results.files()[file]),
+                Row::File(file) => {
+                    let ticks = self.panel.replace.is_open().then(|| results.ticks(file));
+                    self.draw_file(dc, canvas, item, &results.files()[file], ticks);
+                }
                 Row::Line { file, line } => {
-                    self.draw_line(dc, canvas, item, &results.files()[file].lines[line], results.digits());
+                    let is_out = self.panel.replace.is_open().then(|| results.is_left_out(file, line));
+                    self.draw_line(dc, canvas, item, &results.files()[file].lines[line], results.digits(), is_out);
                 }
                 Row::Gap => canvas.show(dc),
             }
@@ -1007,8 +1092,38 @@ impl App {
         (is_selected || is_hot).then(|| mix(behind, look.gloss().accent, strength))
     }
 
+    /// A box to tick, in a row that is `height` high. Returns where it is.
+    fn lay_tick(&self, canvas: &mut Canvas, height: i32, ticks: Ticks) -> RECT {
+        let look = self.menu_look();
+        let (size, left) = (look.scale(TICK), look.scale(EDGE + ARROW + 1));
+        let top = (height - size) / 2;
+        let tick = RECT { left, top, right: left + size, bottom: top + size };
+        let (gloss, round) = (look.gloss(), Round::all(look.scale(3)));
+        if ticks == Ticks::None {
+            canvas.framed(tick, round, look.scale(1).max(1), look.theme().muted, &[look.theme().editor]);
+        } else {
+            gloss.lay_glass(canvas, tick, round, false, false, look.dpi);
+        }
+        if ticks == Ticks::Some {
+            let (inset, high) = (look.scale(4), look.scale(2));
+            let top = (tick.top + tick.bottom - high) / 2;
+            let dash = RECT { left: tick.left + inset, right: tick.right - inset, top, bottom: top + high };
+            canvas.fill(dash, &[gloss.on_glass]);
+        }
+        tick
+    }
+
+    /// The sign in a box that is ticked.
+    fn write_tick(&self, dc: HDC, tick: RECT, ticks: Ticks) {
+        if ticks == Ticks::All {
+            let look = self.menu_look();
+            let format = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+            unsafe { write(dc, icons::CHECK, look.small_icons, tick, look.gloss().on_glass, format) };
+        }
+    }
+
     /// A file: a band with its name, its folder and how many matches it has.
-    fn draw_file(&self, dc: HDC, mut canvas: Canvas, item: &DRAWITEMSTRUCT, file: &File) {
+    fn draw_file(&self, dc: HDC, mut canvas: Canvas, item: &DRAWITEMSTRUCT, file: &File, ticks: Option<Ticks>) {
         let look = self.menu_look();
         let theme = look.theme();
         let (width, height) = (item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
@@ -1020,7 +1135,9 @@ impl App {
         canvas.shape(band, Round::all(look.scale(ROUND)), &[behind], 256);
 
         let arrow = RECT { left: look.scale(EDGE), right: look.scale(EDGE + ARROW), ..whole };
-        let picture = RECT { left: arrow.right, right: arrow.right + look.scale(PICTURE), ..whole };
+        let tick = ticks.map(|ticks| (self.lay_tick(&mut canvas, whole.bottom, ticks), ticks));
+        let left = arrow.right + if tick.is_some() { look.scale(TICK_ROOM) } else { 0 };
+        let picture = RECT { left, right: left + look.scale(PICTURE), ..whole };
         let ((name, folder), count) = (self.shown_name(&file.path), file.count.to_string());
         let (left, gap) = (picture.right + look.scale(3), look.scale(GAP));
         let badge = look.text_width(&count) + look.scale(12);
@@ -1037,13 +1154,14 @@ impl App {
         let badge = RECT { left, right: left + badge, top: inset, bottom: whole.bottom - inset };
         canvas.shape(badge, Round::all((badge.bottom - badge.top) / 2), &[mix(behind, theme.text, 30)], 256);
         canvas.show(dc);
+        if let Some((tick, ticks)) = tick {
+            self.write_tick(dc, tick, ticks);
+        }
 
         let single = DT_VCENTER | DT_SINGLELINE;
         let state = if file.is_open { icons::DOWN } else { icons::RIGHT };
         let icon = file_icon(&file.path);
-        // In the toolbar, this one has no colour.
-        let kind = if icon == icons::CODE { icons::FILE_CODE } else { icon };
-        let colour = icons::colour(kind, theme.dark).filter(|_| look.coloured.get()).unwrap_or(theme.muted);
+        let colour = icons::colour(icon, theme.dark).filter(|_| look.coloured.get()).unwrap_or(theme.muted);
         unsafe {
             write(dc, state, look.small_icons, arrow, theme.muted, DT_CENTER | single);
             write(dc, icon, look.small_icons, picture, colour, DT_CENTER | single);
@@ -1055,8 +1173,11 @@ impl App {
         }
     }
 
-    /// A line with matches. A dotted line at its left leads up to the file.
-    fn draw_line(&self, dc: HDC, mut canvas: Canvas, item: &DRAWITEMSTRUCT, line: &Line, digits: usize) {
+    /// A line with matches. A dotted line at its left leads up to the file. While something is to be replaced, there is
+    /// `is_out`, and the line has what it was and what it will be, unless it is left out.
+    fn draw_line(
+        &self, dc: HDC, mut canvas: Canvas, item: &DRAWITEMSTRUCT, line: &Line, digits: usize, is_out: Option<bool>,
+    ) {
         let (look, font) = (self.menu_look(), self.panel.search.font.get());
         let theme = look.theme();
         let (width, height) = (item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
@@ -1075,11 +1196,44 @@ impl App {
             canvas.shape(area, Round::all(look.scale(ROUND)), &[behind], 256);
         }
         let (extent, letters) = (|text: &str| text_size(dc, font, text).cx, &line.shown);
-        let left = guide + look.scale(INDENT);
+        let ticks = is_out.map(|is_out| if is_out { Ticks::None } else { Ticks::All });
+        let tick = ticks.map(|ticks| (self.lay_tick(&mut canvas, height, ticks), ticks));
+        let left = match tick {
+            Some((tick, _)) => tick.right + look.scale(GAP),
+            None => guide + look.scale(INDENT),
+        };
         let number = RECT { left, right: left + extent(&"9".repeat(digits.max(3))), ..whole };
         let right = width - look.scale(EDGE + 6);
         let text = RECT { left: number.right + look.scale(GAP + 6), right, ..whole };
-        for mark in &line.marks {
+        let [_, green, red] = theme.changes;
+        // The pieces of the text, what is around them, and whether they go.
+        let mut pieces: Vec<(&str, i32, u32, bool)> = Vec::new();
+        let with = self.panel.replace.with.borrow();
+        if is_out == Some(false) {
+            let (mut x, mut from) = (text.left, 0);
+            for mark in &line.marks {
+                if x >= right {
+                    break; // There can be hundreds of them.
+                }
+                let before = &letters[from..mark.start];
+                pieces.push((before, x, theme.text, false));
+                x += extent(before);
+                for (piece, colour, gap) in [(&letters[mark.clone()], red, 4), (with.as_str(), green, 2)] {
+                    let end = x + extent(piece);
+                    if !piece.is_empty() && x < right {
+                        let area = RECT { left: x - pixel, top: space, right: end.min(right), bottom: height - space };
+                        canvas.shape(area, Round::all(look.scale(2)), &[mix(behind, colour, 44)], 256);
+                        pieces.push((piece, x, colour, colour == red));
+                        x = end + look.scale(gap);
+                    }
+                }
+                from = mark.end;
+            }
+            pieces.push((&letters[from..], x, theme.text, false));
+        } else {
+            pieces.push((letters, text.left, if is_out.is_some() { theme.muted } else { theme.text }, false));
+        }
+        for mark in line.marks.iter().filter(|_| is_out.is_none()) {
             let from = text.left + extent(&letters[..mark.start]);
             let to = text.left + extent(&letters[..mark.end]);
             if from < right {
@@ -1090,10 +1244,22 @@ impl App {
             }
         }
         canvas.show(dc);
+        if let Some((tick, ticks)) = tick {
+            self.write_tick(dc, tick, ticks);
+        }
         let single = DT_VCENTER | DT_SINGLELINE;
         unsafe {
             write(dc, &(line.number + 1).to_string(), font, number, theme.muted, DT_RIGHT | single);
-            write(dc, letters, font, text, theme.text, single);
+            for (piece, left, colour, goes) in pieces {
+                write(dc, piece, font, RECT { left, ..text }, colour, single);
+                if goes {
+                    let top = (height - pixel) / 2 + pixel;
+                    let through = RECT { left, right: (left + extent(piece)).min(right), top, bottom: top + pixel };
+                    let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
+                    FillRect(dc, &through, brush);
+                    let _ = DeleteObject(brush.into());
+                }
+            }
         }
     }
 }

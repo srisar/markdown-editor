@@ -1,6 +1,7 @@
 //! A list whose rows the program draws itself, with a thin scroll bar.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
+use mdcore::explorer::Folded;
 use mdcore::minimap::Scroll;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -8,6 +9,7 @@ use windows::Win32::UI::Shell::{SUBCLASSPROC, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
+use crate::motion::{Fold, Folding, Picture};
 use crate::scroll_bar::{self, ScrollBar};
 use crate::theme::bgr;
 
@@ -21,6 +23,12 @@ pub struct RowList {
     /// The part of a turn of the wheel that wasn't enough to scroll yet.
     wheel: Cell<i32>,
     told: Told,
+    /// Whether nothing is drawn on the screen, as the rows are about to slide.
+    is_held: Cell<bool>,
+    /// How it looks, while the whole list slides. Drawing the rows again for each frame would take longer.
+    still: RefCell<Option<Picture>>,
+    /// The rows that slide in or out just now.
+    folding: RefCell<Option<Folding>>,
 }
 
 impl RowList {
@@ -45,6 +53,9 @@ impl RowList {
                 hot: Cell::default(),
                 wheel: Cell::default(),
                 told: Told::default(),
+                is_held: Cell::default(),
+                still: RefCell::default(),
+                folding: RefCell::default(),
             })
         }
     }
@@ -55,6 +66,7 @@ impl RowList {
 
     /// Fills the list with this many rows, which can be others than before.
     pub fn fill(&self, count: usize, selected: Option<usize>, first: usize) {
+        self.still.take();
         self.hot.set(None);
         self.ask(WM_SETREDRAW, 0, 0);
         self.count.set(count);
@@ -64,6 +76,83 @@ impl RowList {
         }
         self.ask(LB_SETTOPINDEX, first, 0);
         self.ask(WM_SETREDRAW, 1, 0);
+    }
+
+    /// Windows draws some of a change at once, which would be seen for a moment before the rows slide. It even draws the
+    /// selected row on the screen when it is asked for a picture of the list.
+    pub fn hold(&self, is_held: bool) {
+        self.is_held.set(is_held);
+    }
+
+    /// Whether to draw nothing there now.
+    pub fn is_held(&self, dc: HDC) -> bool {
+        self.is_held.get() && unsafe { GetObjectType(HGDIOBJ(dc.0)) } != OBJ_MEMDC.0 as u32
+    }
+
+    /// Lets rows slide in or out that came or went. `before` is how the list looked with those of then, and which row
+    /// was its first.
+    pub fn slide(&self, (before, scrolled): (Picture, usize), Folded { first, count, is_open }: Folded) {
+        let height = self.row_height();
+        let place = |rows: usize| i32::try_from(rows).unwrap_or(i32::MAX).saturating_mul(height);
+        let scrolled = (place(scrolled), place(self.scroll().first));
+        let fold = Fold { top: place(first), height: place(count), is_open, scrolled };
+        let running = self.folding.take();
+        let next = Folding::new(self.hwnd, before, fold, running);
+        self.folding.replace(next);
+        self.hold(false);
+        self.redraw();
+        unsafe {
+            let _ = UpdateWindow(self.hwnd);
+        }
+    }
+
+    /// Shows the rows where they belong.
+    pub fn stop(&self) {
+        if self.folding.take().is_some() {
+            self.redraw();
+        }
+    }
+
+    /// Has the list look as it does now until its rows are others, or `end_still`.
+    pub fn keep_still(&self) {
+        if self.still.borrow().is_none() {
+            self.stop();
+            self.still.replace(Some(Picture::of(self.hwnd)));
+        }
+    }
+
+    pub fn end_still(&self) {
+        self.still.take();
+    }
+
+    /// Answers `WM_PAINT` while rows are sliding, or the whole list.
+    pub fn paint_sliding(&self) -> bool {
+        if let Some(still) = self.still.borrow().as_ref() {
+            still.paint(self.hwnd);
+            return true;
+        }
+        // Also if no frame came for a while, as in a window that is minimized.
+        if self.is_done_sliding() {
+            self.stop();
+        }
+        let folding = self.folding.borrow();
+        folding.as_ref().map(|folding| folding.paint(self.hwnd)).is_some()
+    }
+
+    fn is_done_sliding(&self) -> bool {
+        self.folding.borrow().as_ref().is_some_and(|folding| folding.is_over(self.hwnd))
+    }
+
+    /// Answers `WM_FRAME`.
+    pub fn next_frame(&self) {
+        if self.is_done_sliding() {
+            self.stop();
+        } else if self.folding.borrow().is_some() {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+                let _ = UpdateWindow(self.hwnd);
+            }
+        }
     }
 
     pub fn set_row_height(&self, height: i32) {
@@ -130,6 +219,9 @@ impl RowList {
     }
 
     pub fn scroll_to(&self, first: usize) {
+        if !self.is_held.get() {
+            self.stop();
+        }
         self.at_once(|| self.ask(LB_SETTOPINDEX, first, 0));
         self.bar.follow(self.scroll());
     }
@@ -175,6 +267,9 @@ impl RowList {
     /// Answers `WM_ERASEBKGND`. Windows would wipe the whole list in each new size, but the rows are drawn over what
     /// was there.
     pub fn erase(&self, wparam: WPARAM, colour: u32) -> LRESULT {
+        if self.is_held(HDC(wparam.0 as _)) {
+            return LRESULT(1);
+        }
         let mut below = RECT::default();
         let Scroll { lines, first, .. } = self.scroll();
         unsafe {

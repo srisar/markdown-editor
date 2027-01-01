@@ -150,12 +150,16 @@ private:
 		Sci::Line line, int xOrigin, PRectangle rcLine, int subLine, DrawPhase phase);
 	void DrawCarets(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
 		Sci::Line lineDoc, int xOrigin, PRectangle rcLine, int subLine) const;
-	void DrawIndentGuide(Surface *surface, XYPOSITION start, PRectangle rcSegment, bool highlight, bool offset) const;
+	void DrawIndentGuide(Surface *surface, const ViewStyle &vsDraw, XYPOSITION start, PRectangle rcSegment) const;
 	void DrawForeground(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
-		int xStart, PRectangle rcLine, int subLine, Sci::Line lineVisible, ForwardRange lineRange, Sci::Position posLineStart,
+		int xStart, PRectangle rcLine, int subLine, ForwardRange lineRange, Sci::Position posLineStart,
 		ColourOptional background);
 	void DrawIndentGuidesOverEmpty(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
-		Sci::Line line, int xStart, PRectangle rcLine, int subLine, Sci::Line lineVisible);
+		Sci::Line line, int xStart, PRectangle rcLine, int subLine);
+	std::vector<Interval> SelectedSpans(Surface *surface, const EditModel &model, const ViewStyle &vsDraw,
+		const LineLayout *ll, Sci::Line line, Sci::Line lineVisible);
+	void DrawSelectionCorners(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
+		Sci::Line line, Sci::Line lineVisible, int xOrigin, PRectangle rcLine);
 	void DrawLine(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
 		Sci::Line line, Sci::Line lineVisible, int xOrigin, PRectangle rcLine, int subLine, DrawPhase phase);
 

@@ -10,7 +10,7 @@ const MANY: usize = 500;
 const NEARBY: usize = 100_000;
 
 impl App {
-    fn code(&self) -> Option<&'static Language> {
+    pub(super) fn code(&self) -> Option<&'static Language> {
         match self.kind() {
             Kind::Code(language) => Some(language),
             _ => None,
@@ -126,7 +126,7 @@ impl App {
 
     // ---- Indentation
 
-    /// Indents code the way the file does, or as in the settings if it doesn't tell.
+    /// Indents code the way the file does, or as in the settings if it doesn't tell. Lines show the levels.
     pub(super) fn set_indent(&self, kind: Kind) {
         let (tabs, width) = match kind {
             Kind::Markdown => (false, 0),
@@ -145,6 +145,14 @@ impl App {
         self.sci.send(SCI_SETUSETABS, tabs as usize, 0);
         // 0 is the width of a tab.
         self.sci.send(SCI_SETINDENT, width, 0);
+        let lines = match kind {
+            // An empty line has those of the lines around it. Where a block has no end, only of the one below.
+            Kind::Code(language) if self.settings.borrow().indent_lines => {
+                if language.has_colon_blocks() { SC_IV_LOOKFORWARD } else { SC_IV_LOOKBOTH }
+            }
+            _ => SC_IV_NONE,
+        };
+        self.sci.send(SCI_SETINDENTATIONGUIDES, lines as usize, 0);
     }
 
     /// One level of indentation.

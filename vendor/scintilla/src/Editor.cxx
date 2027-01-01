@@ -634,6 +634,11 @@ void Editor::InvalidateSelection(SelectionRange newMain, bool invalidateWholeSel
 			lastAffected = std::max(lastAffected, sel.Range(r).anchor.Position());
 		}
 	}
+	if (!sel.Empty() || !newMain.Empty()) {
+		// The corners of the lines beside it change too.
+		firstAffected = pdoc->LineStart(pdoc->SciLineFromPosition(firstAffected) - 1);
+		lastAffected = pdoc->LineStart(pdoc->SciLineFromPosition(lastAffected) + 2);
+	}
 	ContainerNeedsUpdate(Update::Selection);
 	InvalidateRange(firstAffected, lastAffected);
 }
@@ -2927,6 +2932,22 @@ void Editor::NotifyModified(Document *, DocModification mh, void *) {
 					QueueIdleWork(WorkItems::style, mh.position + mh.length);
 				}
 				InvalidateRange(mh.position, mh.position + mh.length);
+				if (AnyOf(vs.viewIndentationGuides, IndentView::LookForward, IndentView::LookBoth)) {
+					// The indentation lines on empty lines depend on the text around them, see DrawIndentGuidesOverEmpty.
+					constexpr Sci::Line maxCheck = 20;
+					const Sci::Line line = pdoc->SciLineFromPosition(mh.position);
+					Sci::Line first = line;
+					while (first > std::max<Sci::Line>(line - maxCheck, 0) && pdoc->IsWhiteLine(first - 1)) {
+						first--;
+					}
+					Sci::Line next = line + 1;
+					while (next < std::min(line + maxCheck, pdoc->LinesTotal()) && pdoc->IsWhiteLine(next)) {
+						next++;
+					}
+					if (first < line || next > line + 1) {
+						InvalidateRange(pdoc->LineStart(first), pdoc->LineStart(next));
+					}
+				}
 				if (FlagSet(changeHistoryOption, ChangeHistoryOption::Markers)) {
 					RedrawSelMargin(pdoc->SciLineFromPosition(mh.position));
 				}

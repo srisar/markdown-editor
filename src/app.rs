@@ -48,8 +48,10 @@ mod minimap;
 mod panel;
 mod plain_text;
 mod preview_editing;
+mod replacing;
 mod review;
 mod searching;
+mod sliding;
 mod source;
 mod start_page;
 mod tab_bar;
@@ -58,10 +60,12 @@ mod tabs;
 
 use crate::about;
 use crate::bulb::WM_BULB;
+use crate::motion::WM_FRAME;
 use crate::clipboard::{self, Content};
 use crate::code_colours::{CHANGES, FOLD_MARGIN};
 use crate::commands as cmd;
 use crate::dialog::Dialog;
+use crate::file_changes;
 use crate::files::{self, Stamp};
 use crate::find_bar::{FindBar, Shown, WM_FIELD_PAINTED};
 use crate::folder;
@@ -123,6 +127,8 @@ const WM_REVIEWED: u32 = WM_APP + 43;
 const WM_GIT_DONE: u32 = WM_APP + 44;
 /// `lparam` is a `Box<Vec<String>>`.
 const WM_BRANCHES: u32 = WM_APP + 45;
+/// `lparam` is a `Box<file_changes::Done>`.
+const WM_REPLACED: u32 = WM_APP + 48;
 // The next ones are those of the viewer and of scroll bars.
 /// Shows the tour for new users.
 const WM_SHOW_TOUR: u32 = WM_APP + 40;
@@ -231,6 +237,7 @@ pub struct App {
     is_splitter_hot: Cell<bool>,
     /// The toolbar button whose menu is open.
     open_menu: Cell<Option<u16>>,
+    sliding: sliding::Sliding,
     /// While this window shows the guide, the view for documents. Nothing can be typed then.
     guide: Cell<Option<View>>,
     /// The place in the text that goes to the top of the preview when that is ready.
@@ -400,6 +407,7 @@ pub fn run() -> Result<()> {
             panel: panel::Panel::new(hwnd, instance)?,
             no_file: Cell::new(true),
             start_page: Default::default(),
+            sliding: Default::default(),
             path: RefCell::new(None),
             encoding: Cell::new(Encoding::Utf8),
             stamp: Cell::new(None),
@@ -510,17 +518,19 @@ impl App {
             for window in [
                 self.hwnd, self.sci.hwnd, self.viewer.hwnd, self.map.hwnd, self.tab_bar.hwnd, self.explorer.hwnd,
                 self.explorer.list.hwnd, self.panel.hwnd, search.list.hwnd, search.edit, self.panel.review.list.hwnd,
-                self.panel.review.hwnd, self.panel.review.edit,
+                self.panel.review.hwnd, self.panel.review.edit, self.panel.replace.edit,
             ] {
                 DragAcceptFiles(window, true);
             }
         }
+        self.stack_parts();
         self.tabs.borrow_mut().push(tabs::Tab::new(self.sci.text()));
         self.sci.send(SCI_SETEOLMODE, eol_mode(self.settings.borrow().new_eol) as usize, 0);
         self.apply_look();
         self.apply_editor_options();
         if let Some(view) = self.guide.take() {
             self.show_text(include_str!("../assets/help.md"), Encoding::Utf8, None);
+            self.set_kind(Kind::Markdown);
             self.sci.send(SCI_SETREADONLY, 1, 0);
             self.guide.set(Some(view));
             self.settings.borrow_mut().view = View::Preview;
@@ -536,6 +546,9 @@ impl App {
             if reopens && files.is_empty() {
                 self.reopen_folder();
                 self.update_status();
+            }
+            if self.is_untouched() {
+                self.set_kind(Kind::Plain);
             }
         }
         self.update_title();
@@ -594,13 +607,20 @@ impl App {
 
     /// From where to where the text and the tabs go, beside the files of a folder.
     fn text_area(&self) -> std::ops::Range<i32> {
-        let (panel, right) = (self.explorer_width(), self.client().right);
-        if self.is_explorer_right() { 0..right - panel } else { panel..right }
+        self.beside_explorer(self.explorer_room())
+    }
+
+    fn beside_explorer(&self, explorer: i32) -> std::ops::Range<i32> {
+        let right = self.client().right;
+        if self.is_explorer_right() { 0..right - explorer } else { explorer..right }
     }
 
     /// Left edge of the divider between editor and preview.
     fn splitter_x(&self) -> i32 {
-        let area = self.text_area();
+        self.splitter_in(&self.text_area())
+    }
+
+    fn splitter_in(&self, area: &std::ops::Range<i32>) -> i32 {
         let width = area.end - area.start;
         let least = self.scale(120).min(width / 2);
         area.start + ((width as f32 * self.settings.borrow().split) as i32).clamp(least, (width - least).max(least))
@@ -643,29 +663,37 @@ impl App {
         let (left, width) = (area.start, area.end - area.start);
         // The panel with the search can go below the explorer too.
         let is_full = self.settings.borrow().panel_full_width;
-        let bottom = if is_full { self.text_bottom() } else { client.bottom - self.scale(STATUS) };
-        self.arrange_explorer(top - tabs, bottom);
+        let lowest = client.bottom - self.scale(STATUS);
+        let is_covered = self.sliding.panel.get().is_some();
+        self.arrange_explorer(top - tabs, if is_full && !is_covered { self.text_bottom() } else { lowest });
         unsafe {
             let shown = if tabs > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let _ = SetWindowPos(
                 self.tab_bar.hwnd, None, left, top - tabs, width, tabs, SWP_NOZORDER | SWP_NOACTIVATE | shown,
             );
         }
-        if tabs > 0 {
+        if tabs > 0 && !(self.sliding.is_frame.get() && before == width) {
             self.place_row((before != width).then(|| self.tab.get()));
         }
         self.arrange_panel();
-        let height = (self.text_bottom() - top).max(0);
-        let (editor, preview) = match self.view() {
+        let seen = (self.text_bottom() - top).max(0);
+        // The panel covers the rest while it slides.
+        let height = if is_covered { (lowest - top).max(0) } else { seen };
+        let sides = |area: &std::ops::Range<i32>| match self.view() {
             _ if self.is_blank() => (None, None),
-            View::Editor => (Some((left, width)), None),
-            View::Preview => (None, Some((left, width))),
+            View::Editor => (Some((area.start, area.end - area.start)), None),
+            View::Preview => (None, Some((area.start, area.end - area.start))),
             View::Split => {
-                let divider = self.splitter_x();
+                let divider = self.splitter_in(area);
                 let right = divider + self.scale(SPLITTER);
-                (Some((left, divider - left)), Some((right, (area.end - right).max(0))))
+                (Some((area.start, divider - area.start)), Some((right, (area.end - right).max(0))))
             }
         };
+        let (editor, preview) = sides(&area);
+        // How wide they are, which is more than can be seen while the explorer slides.
+        let is_moving = self.sliding.explorer.get().is_some();
+        let (editor_size, preview_size) = if is_moving { sides(&self.beside_explorer(0)) } else { (editor, preview) };
+        let width_of = |size: Option<(i32, i32)>| size.map_or(0, |(_, width)| width);
         // Without wrapping, there is room for a bar below, even while all lines are short.
         let bar = self.scale(scroll_bar::ROOM);
         let below = if self.settings.borrow().wrap { 0 } else { bar };
@@ -688,7 +716,8 @@ impl App {
             let (top, bottom) = (top + above, top + height);
             bar.place(area.map(|(x, width)| RECT { left: x, top, right: x + width, bottom }));
         };
-        let map = editor.map_or(0, |(_, width)| self.give_map_room(width));
+        let (last, _) = sides(&self.beside_explorer(self.explorer_width()));
+        let map = last.map_or(0, |(_, width)| self.give_map_room(width));
         // The map has its own bar.
         let side = if map > 0 { map } else { bar };
         let [text, beside] = match editor {
@@ -699,13 +728,18 @@ impl App {
             }
             None => [None, None],
         };
-        place(self.sci.hwnd, text, above, below);
+        self.cut_editor(text.filter(|_| is_moving && preview.is_some()).map(|(_, width)| (width, height)));
+        place(self.sci.hwnd, text.map(|(x, _)| (x, (width_of(editor_size) - side).max(0))), above, below);
         place(self.map.hwnd, beside.filter(|_| map > 0), above, 0);
         place_bar(&self.bars[0], beside.filter(|_| map == 0), above);
-        place_bar(&self.bars[1], text.filter(|_| below > 0), (height - below).max(0));
+        let across = text.filter(|_| below > 0).map(|(x, width)| {
+            let bottom = top + seen;
+            RECT { left: x, top: (bottom - below).max(top), right: x + width, bottom }
+        });
+        self.bars[1].place(across);
         // Until there is something to show, the window's own background looks calmer.
         let preview = preview.filter(|_| self.viewer_ready.get());
-        place(self.viewer.hwnd, preview.map(|(x, width)| (x, (width - bar).max(0))), 0, 0);
+        place(self.viewer.hwnd, preview.map(|(x, _)| (x, (width_of(preview_size) - bar).max(0))), 0, 0);
         place_bar(&self.viewer.bar, preview.map(|(x, width)| (x + width - bar, bar)), 0);
     }
 
@@ -809,9 +843,10 @@ impl App {
         };
         self.sci.send(SCI_SETTABWIDTH, indent as usize, 0);
         self.set_indent(self.kind());
-        let spaces = self.settings.borrow().spaces as usize;
-        self.sci.send(SCI_SETVIEWWS, spaces, 0);
-        self.sci.send(SCI_SETVIEWEOL, spaces, 0);
+        let spaces = self.settings.borrow().spaces;
+        let shown = if spaces { SCWS_VISIBLEALWAYS } else { SCWS_VISIBLEINSELECTION };
+        self.sci.send(SCI_SETVIEWWS, shown as usize, 0);
+        self.sci.send(SCI_SETVIEWEOL, spaces as usize, 0);
         let policy = if typewriter { CARET_STRICT | CARET_EVEN } else { CARET_EVEN };
         self.sci.send(SCI_SETYCARETPOLICY, policy as usize, 0);
         // The last line can only be in the middle if there may be nothing below it.
@@ -1167,6 +1202,9 @@ impl App {
             let bitmap = CreateCompatibleBitmap(screen, client.right.max(1), client.bottom.max(1));
             let before = SelectObject(dc, bitmap.into());
             SetBkMode(dc, TRANSPARENT);
+            let RECT { left, top, right, bottom } = paint.rcPaint;
+            // Nothing else is shown at the end, and it takes less time without it.
+            IntersectClipRect(dc, left, top, right, bottom);
             let fill = |area: RECT, colour: u32| {
                 let brush = CreateSolidBrush(COLORREF(bgr(colour) as u32));
                 FillRect(dc, &area, brush);
@@ -1209,11 +1247,10 @@ impl App {
                 DrawTextW(dc, &mut units, &mut area, format | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             };
             let pad = self.scale(12);
-            self.draw_opener(dc, self.status_hot.get() == Some(cmd::SEARCH_FILES));
+            self.draw_openers(dc, self.status_hot.get());
             self.draw_branch(dc);
             let parts = self.branch_parts();
-            let beside = parts.last().map(|(_, _, area)| *area).or(self.opener());
-            let start = beside.map_or(0, |area| area.right) + pad;
+            let start = parts.last().map_or(self.end_of_openers(), |(_, _, area)| area.right) + pad;
             let end = self.status_places().last().map_or(client.right - pad, |(_, part)| part.left);
             let line = area(start, status + pixel, end.max(start), client.bottom);
             self.draw_status(dc, |text, area, colour, align| write(text, area, colour, fonts_text, align));
@@ -1394,9 +1431,12 @@ impl App {
         self.leave_preview();
         // The text that was here is given up.
         self.forget_kept();
-        // A new document is of the kind that was there before, and a file that is only read again stays as it is.
-        let is_other = path.filter(|path| self.path.borrow().as_deref() != Some(path));
-        let kind = is_other.map_or(self.kind(), |path| kind_of(path, content));
+        let kind = match path {
+            None => Kind::Plain,
+            // It is only read again.
+            Some(path) if self.path.borrow().as_deref() == Some(path) => self.kind(),
+            Some(path) => kind_of(path, content),
+        };
         let eol = eol_mode(text::detect_eol(content).unwrap_or(self.settings.borrow().new_eol));
         self.keep_result(|| self.sci.load(content));
         self.sci.send(SCI_SETEOLMODE, eol as usize, 0);
@@ -2404,6 +2444,34 @@ impl App {
         }
     }
 
+    fn add_toolbar_looks(&self, menu: &mut Menu) {
+        let settings = self.settings.borrow();
+        let style = settings.toolbar_style;
+        menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
+        menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
+        menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
+    }
+
+    /// Shows what the toolbar can have, after a right click on it. Returns false if that was somewhere else.
+    fn show_toolbar_menu(&self, lparam: LPARAM) -> Result<bool> {
+        let Some(at) = menu::clicked(lparam) else { return Ok(false) };
+        let mut inside = at;
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut inside) };
+        let look = self.menu_look();
+        if !(0..self.client().right).contains(&inside.x) || !(0..self.toolbar.rows_height(&look)).contains(&inside.y) {
+            return Ok(false);
+        }
+        self.set_hot(None);
+        let mut menu = Menu::new()?;
+        menu.item(cmd::TOOLBAR, "Row with tools", true, self.settings.borrow().toolbar);
+        menu.separator();
+        self.add_toolbar_looks(&mut menu);
+        if let Some(command) = menu.show(self.hwnd, at.x, at.y, &look) {
+            self.command(command);
+        }
+        Ok(true)
+    }
+
     fn menu_of(&self, which: u16) -> Result<Menu> {
         let mut menu = Menu::new()?;
         menu.is_textless = self.is_blank();
@@ -2495,6 +2563,7 @@ impl App {
                 menu.item(cmd::FIND_PREVIOUS, "Find previous\tShift+F3", true, false);
                 menu.item(cmd::REPLACE, "Replace…\tCtrl+H", true, false);
                 menu.item(cmd::SEARCH_FILES, "Find in files…\tCtrl+Shift+F", self.has_folder(), false);
+                menu.item(cmd::REPLACE_FILES, "Replace in files…\tCtrl+Shift+H", self.has_folder(), false);
                 menu.item(cmd::GO_TO, "Go to…\tCtrl+G", !self.is_blank(), false);
                 let has_changes = self.has_changes() && self.view() != View::Preview;
                 menu.item(cmd::NEXT_CHANGE, "Next change\tAlt+F5", has_changes, false);
@@ -2521,10 +2590,7 @@ impl App {
                 menu.item(cmd::THEME_LIGHT, "Light", true, theme == ThemeChoice::Light);
                 menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
                 menu.separator();
-                let style = settings.toolbar_style;
-                menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
-                menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
-                menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
+                self.add_toolbar_looks(&mut menu);
             }
             cmd::HELP_MENU => {
                 menu.item(cmd::HELP, "Help\tF1", true, false);
@@ -2553,6 +2619,7 @@ impl App {
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
                 menu.item(cmd::SPACES, "Spaces and line ends", true, settings.spaces);
+                menu.item(cmd::INDENT_LINES, "Indent lines", self.code().is_some(), settings.indent_lines);
                 menu.item(cmd::MINIMAP, "Minimap", view == View::Editor, settings.minimap);
                 self.add_folding(&mut menu)?;
                 menu.separator();
@@ -2642,6 +2709,7 @@ impl App {
                     self.add_tab();
                     self.show_text("", Encoding::Utf8, None);
                 }
+                self.set_kind(Kind::Plain);
                 self.set_no_file(false);
                 self.focus_document();
             }
@@ -2671,6 +2739,7 @@ impl App {
             cmd::EXPLORER_SIDE => self.switch_explorer_side(),
             cmd::FIND_FILE => self.start_finding(),
             cmd::SEARCH_FILES => self.search_files(),
+            cmd::REPLACE_FILES => self.ask_what_to_replace(),
             cmd::PANEL_FULL_WIDTH | cmd::PANEL_TEXT_WIDTH => {
                 self.set_panel_width(command == cmd::PANEL_FULL_WIDTH);
             }
@@ -2695,12 +2764,13 @@ impl App {
             cmd::VIEW_EDITOR => self.set_view(View::Editor),
             cmd::VIEW_SPLIT => self.set_view(View::Split),
             cmd::VIEW_PREVIEW => self.set_view(View::Preview),
-            cmd::WRAP | cmd::LINE_NUMBERS | cmd::SPACES => {
+            cmd::WRAP | cmd::LINE_NUMBERS | cmd::SPACES | cmd::INDENT_LINES => {
                 {
                     let mut settings = self.settings.borrow_mut();
                     match command {
                         cmd::WRAP => settings.wrap = !settings.wrap,
                         cmd::SPACES => settings.spaces = !settings.spaces,
+                        cmd::INDENT_LINES => settings.indent_lines = !settings.indent_lines,
                         _ => settings.line_numbers = !settings.line_numbers,
                     }
                 }
@@ -2986,6 +3056,11 @@ impl App {
             WM_CONTEXTMENU if self.find.is_field(HWND(wparam.0 as _)) => {
                 let _ = menu::show_for_text_box(HWND(wparam.0 as _), self.hwnd, &self.menu_look(), lparam);
             }
+            WM_CONTEXTMENU if wparam.0 == self.hwnd.0 as usize => {
+                if !self.show_toolbar_menu(lparam).unwrap_or(false) {
+                    return None;
+                }
+            }
             WM_CONTEXTMENU => {
                 if !self.show_context_menu(HWND(wparam.0 as _), lparam).unwrap_or(false) {
                     return None;
@@ -3094,8 +3169,8 @@ impl App {
                     self.command(if closes { cmd::FIND_CLOSE } else { command });
                 } else if let Some(command) = self.status_at(x, y) {
                     match command {
-                        cmd::SEARCH_FILES => self.use_opener(),
-                        cmd::SHOW_CHANGES if self.is_page_shown(panel::Page::Changes) => self.hide_panel(),
+                        cmd::SEARCH_FILES => self.use_opener(panel::Page::Search),
+                        cmd::SHOW_CHANGES => self.use_opener(panel::Page::Changes),
                         _ => self.command(command),
                     }
                 } else if let Some(command) = self.start_hint_at(x, y) {
@@ -3142,9 +3217,11 @@ impl App {
             WM_FOLDER_WALKED => self.folder_was_walked(*unsafe { Box::from_raw(lparam.0 as *mut folder::Walked) }),
             WM_SEARCHED => self.files_were_searched(*unsafe { Box::from_raw(lparam.0 as *mut hunt::Catch) }),
             WM_FOLLOW_TABS => self.follow_tabs(),
+            WM_FRAME => self.next_frame(),
             WM_GIT => self.git_answered(*unsafe { Box::from_raw(lparam.0 as *mut git::Answer) }),
             WM_GIT_DONE => self.git_done(*unsafe { Box::from_raw(lparam.0 as *mut git::Done) }),
             WM_BRANCHES => self.choose_branch(*unsafe { Box::from_raw(lparam.0 as *mut git::Branches) }),
+            WM_REPLACED => self.files_were_changed(*unsafe { Box::from_raw(lparam.0 as *mut file_changes::Done) }),
             WM_REVIEWED => self.reviewed(*unsafe { Box::from_raw(lparam.0 as *mut git::Texts) }),
             WM_COMPARED => self.compared(*unsafe { Box::from_raw(lparam.0 as *mut changes::Compared) }),
             WM_SHOW_TOUR => self.show_tour(),
@@ -3190,7 +3267,11 @@ impl App {
                     }
                 }
             }
-            WM_DESTROY => unsafe { PostQuitMessage(0) },
+            WM_DESTROY => {
+                // No file is left out because the program ends.
+                self.panel.replace.wait();
+                unsafe { PostQuitMessage(0) }
+            }
             _ => return None,
         }
         Some(LRESULT(0))

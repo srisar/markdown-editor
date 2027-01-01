@@ -33,11 +33,11 @@ Up to version 0.5.0 it was called Markdown Editor. Updating keeps your settings 
 - **Everything has a button:** headings, lists, tables, links, pictures, notes and tips, code blocks and footnotes. And a shortcut, if you prefer the keyboard.
 - **Go to a heading or a function** by typing a few letters of its name, in markdown and in code.
 - **What changed since the last commit:** marks beside the lines, in the explorer and in the minimap. One click shows the old lines and brings them back. A page lists all changed files with the old and the new text side by side, to commit them or go to another branch. It uses the Git on your computer.
-- **Tools that fit the file:** the toolbar has formatting for markdown, sorting and tidying lines for plain text, and comments and folding for code. One click hides that row.
+- **Tools that fit the file:** the toolbar has formatting for markdown, sorting and tidying lines for plain text, and comments and folding for code. A right click on the toolbar can hide that row.
 - **Tables without counting pipes:** pick a size, then add, move, align and delete rows and columns with the mouse or the keys.
 - **Code in colour:** for more than 20 languages, with a button to copy it.
 - **Find and replace** in a bar below the toolbar, with all matches marked in the text, the minimap and the scroll bar.
-- **Search in all files** of the folder, in a panel below the text that lists the lines while you type.
+- **Search in all files** of the folder, in a panel below the text that lists the lines while you type. Replace what you tick, see each line before it changes, and take it all back with one click.
 - **Source code too:** about 50 languages with colours, from Python and JavaScript to C++ and SQL, also in files of many megabytes. With matching brackets, folding, words that are suggested as you type, a light bulb with what can be done with the selected text, comments by shortcut and indentation that follows the file.
 - **A minimap:** a small picture of the text next to the scroll bar or in place of it, to see where you are and go anywhere with one click.
 - **A plain text editor as well:** `.txt` and other files open as they are, without markdown. Sort lines, change the case, go to a line, see spaces, and change the encoding or the line endings.
@@ -73,9 +73,9 @@ Needs Windows 10 (version 1703 or later) or Windows 11, 64-bit.
 It installs for you only, so it needs no administrator rights. To update, run a newer setup; your settings stay. To
 remove it, use **Settings > Apps** in Windows.
 
-To open `.md` files with a double click, start the program, go to **File > Settings > Windows** and choose it there.
+To open `.md` and `.txt` files or source code with a double click, tick that in the setup. Files that Windows runs or shows in a browser, such as `.bat`, `.py` and `.html`, keep their program. Later, go to **File > Settings > Windows** and choose it there.
 
-Any other file, or a folder, opens with a right click and **Open with Stryk**. In Windows 11 that is below **Show more options**, or use Shift and a right click. The same page of the settings takes it out of the menu.
+Any other file, or a folder, opens with a right click and **Open with Stryk**. In Windows 11 that is below **Show more options**, or use Shift and a right click. A tick in the setup, or the same page of the settings, takes it out of the menu.
 
 A folder opens in a window of its own. A file opens in the window that has its folder, or else in the one you used last. **File > Settings > Files** can change both.
 
@@ -93,7 +93,7 @@ Press **F1** in the program for the [whole guide](assets/help.md). These shortcu
 | Find, or find and replace | Ctrl+F, Ctrl+H |
 | Show the editor, both, or the preview | Ctrl+Shift+1, 2 or 3 |
 | Open a folder, or find a file in it | Ctrl+Shift+O, Ctrl+Shift+P |
-| Search in all files of the folder | Ctrl+Shift+F |
+| Search in all files of the folder, or replace there | Ctrl+Shift+F, Ctrl+Shift+H |
 | Go to the next tab, or close one | Ctrl+Tab, Ctrl+W |
 
 Markdown that you type in the preview works as well: `# `, `- `, `1. `, `> ` or three backticks at the start of a

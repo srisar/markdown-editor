@@ -21,6 +21,7 @@ enum class WhiteSpace {
 	VisibleAlways = 1,
 	VisibleAfterIndent = 2,
 	VisibleOnlyInIndent = 3,
+	VisibleInSelection = 4,
 };
 
 enum class TabDrawMode {

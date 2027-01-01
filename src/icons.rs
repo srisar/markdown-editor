@@ -7,6 +7,8 @@ use windows::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows::core::{Interface, PCWSTR, Result, w};
 
+use mdcore::languages::Kind;
+
 use crate::commands as cmd;
 
 /// Only what is named here is in it.
@@ -81,6 +83,7 @@ icons! {
     TOOLBAR = "\u{EAD7}";
     WRAP = "\u{EBDD}";
     LINE_NUMBERS = "\u{EABC}";
+    INDENT_LINES = "\u{FAFA}";
     ZOOM_IN = "\u{EB56}";
     ZOOM_OUT = "\u{EB57}";
     ZOOM_RESET = "\u{F295}";
@@ -148,6 +151,94 @@ icons! {
     NEW_FOLDER = "\u{EAAB}";
     CLOSE_FOLDER = "\u{EAAC}";
     SEARCH_FILES = "\u{EEA9}";
+    CHANGES = "\u{ECF1}";
+    POWERSHELL = "\u{F5ED}";
+    C = "\u{F465}";
+    C_SHARP = "\u{F003}";
+    CPP = "\u{F5FE}";
+    MAKE = "\u{EF91}";
+    SASS = "\u{EDD4}";
+    DART = "\u{F466}";
+    DOCKER = "\u{EDCA}";
+    SHADER = "\u{FA97}";
+    GOLANG = "\u{F78D}";
+    GROOVY = "\u{F469}";
+    HASKELL = "\u{F541}";
+    CONFIG = "\u{F029}";
+    JAVA = "\u{EF0E}";
+    JSON = "\u{F61A}";
+    JULIA = "\u{F46C}";
+    KOTLIN = "\u{ED6D}";
+    LATEX = "\u{F4E0}";
+    LUA = "\u{F46E}";
+    NIM = "\u{ED12}";
+    OBJECTIVE_C = "\u{F471}";
+    LETTER_P = "\u{F472}";
+    PHP = "\u{EF72}";
+    LETTER_R = "\u{F474}";
+    RUBY = "\u{EB65}";
+    RUST = "\u{FA53}";
+    SCALA = "\u{F475}";
+    DATABASE = "\u{EA88}";
+    SVELTE = "\u{F0DF}";
+    SWIFT = "\u{FA55}";
+    VISUAL_BASIC = "\u{F4B3}";
+    VUE = "\u{F0E0}";
+    ZIG = "\u{EA38}";
+    TERMINAL = "\u{EBEF}";
+}
+
+/// The icon of a kind of document.
+pub fn of_kind(kind: Kind) -> &'static str {
+    let language = match kind {
+        Kind::Markdown => return MARKDOWN,
+        Kind::Plain => return PLAIN,
+        Kind::Code(language) => language.name,
+    };
+    match language {
+        "Batch" | "Shell" => TERMINAL,
+        "C" => C,
+        "C#" => C_SHARP,
+        "C++" => CPP,
+        "CMake" | "Makefile" => MAKE,
+        "CSS" | "Less" => CSS,
+        "Dart" => DART,
+        "Diff" => CHANGES,
+        "Dockerfile" => DOCKER,
+        "GLSL" | "HLSL" => SHADER,
+        "Go" => GOLANG,
+        "Groovy" => GROOVY,
+        "Haskell" => HASKELL,
+        "HTML" => HTML,
+        "INI" | "TOML" | "YAML" => CONFIG,
+        "Java" => JAVA,
+        "JavaScript" => JAVASCRIPT,
+        "JSON" => JSON,
+        "Julia" => JULIA,
+        "Kotlin" => KOTLIN,
+        "LaTeX" => LATEX,
+        "Lua" => LUA,
+        "Nim" => NIM,
+        "Objective-C" => OBJECTIVE_C,
+        "Pascal" | "Perl" => LETTER_P,
+        "PHP" => PHP,
+        "PowerShell" => POWERSHELL,
+        "Python" => PYTHON,
+        "R" => LETTER_R,
+        "Ruby" => RUBY,
+        "Rust" => RUST,
+        "Scala" => SCALA,
+        "SCSS" => SASS,
+        "SQL" => DATABASE,
+        "Svelte" => SVELTE,
+        "Swift" => SWIFT,
+        "TypeScript" => TYPESCRIPT,
+        "Visual Basic" => VISUAL_BASIC,
+        "Vue" => VUE,
+        "Zig" => ZIG,
+        // Such as XML.
+        _ => FILE_CODE,
+    }
 }
 
 /// The icon of a command in a menu.
@@ -190,7 +281,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::SEARCH_FILES => SEARCH_FILES,
         cmd::FIND_NEXT => DOWN,
         cmd::FIND_PREVIOUS => UP,
-        cmd::REPLACE => REPLACE,
+        cmd::REPLACE | cmd::REPLACE_FILES => REPLACE,
         cmd::BOLD => BOLD,
         cmd::ITALIC => ITALIC,
         cmd::STRIKE => STRIKE,
@@ -211,6 +302,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::TOOLBAR => TOOLBAR,
         cmd::WRAP => WRAP,
         cmd::LINE_NUMBERS => LINE_NUMBERS,
+        cmd::INDENT_LINES => INDENT_LINES,
         cmd::ZOOM_IN => ZOOM_IN,
         cmd::ZOOM_OUT => ZOOM_OUT,
         cmd::ZOOM_RESET => ZOOM_RESET,
@@ -273,15 +365,21 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
     let [on_light, on_dark] = match icon {
         OPEN | ALERT | PASTE | LIGHT | GLOSSY | WARNING => [0xA86A00, 0xF2C14E],
         SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
+        CHANGES => [0xA86A00, 0xF2C14E],
         COMMENT => [0x1C7430, 0x7FD08A],
         PARTNER | FOLDING => [0x6A37C2, 0xC3A2FF],
         GO_TO | SORT | SORT_BACK => [0x0B6E63, 0x5CCFB4],
         TEXT_TOOLS | UPPER | LOWER | MARKDOWN | PRINT => [0x0A55B8, 0x6CAEFF],
         DATE | KEYBOARD => [0x1C7430, 0x7FD08A],
         FILES | FOLDER | FOLDER_OPEN | NEW_FOLDER | CLOSE_FOLDER | JAVASCRIPT => [0xA86A00, 0xF2C14E],
-        CSS | PYTHON | TYPESCRIPT => [0x0A55B8, 0x6CAEFF],
-        HTML => [0xB3421B, 0xFF9D7A],
-        FILE_CODE => [0x6A37C2, 0xC3A2FF],
+        CSS | PYTHON | TYPESCRIPT | POWERSHELL | C | CPP | DOCKER | LUA | VISUAL_BASIC => [0x0A55B8, 0x6CAEFF],
+        LETTER_P | LETTER_R => [0x0A55B8, 0x6CAEFF],
+        HTML | RUST | SVELTE | SWIFT | JAVA => [0xB3421B, 0xFF9D7A],
+        FILE_CODE | C_SHARP | PHP | KOTLIN | HASKELL | JULIA | SHADER => [0x6A37C2, 0xC3A2FF],
+        JSON | NIM | ZIG | MAKE => [0xA86A00, 0xF2C14E],
+        TERMINAL | VUE => [0x1C7430, 0x7FD08A],
+        GOLANG | DART | DATABASE | LATEX | CONFIG | GROOVY | OBJECTIVE_C => [0x0B6E63, 0x5CCFB4],
+        RUBY | SCALA | SASS => [0xB3261E, 0xFF8A80],
         INDENT => [0x0B6E63, 0x5CCFB4],
         WINDOW | MOUSE => [0x6A37C2, 0xC3A2FF],
         FIND | REPLACE | SEARCH_FILES | TABLE | ZOOM_IN | ZOOM_OUT | ZOOM_RESET => [0x0B6E63, 0x5CCFB4],
@@ -410,6 +508,17 @@ mod tests {
         // It is a small arrow in the middle.
         assert!(covered(8..15) > 1000 && covered(0..5) == 0 && covered(17..21) == 0);
         assert!(picture.chunks(4).any(|pixel| (30..220).contains(&pixel[3])));
+    }
+
+    #[test]
+    fn every_language_has_an_icon_with_a_colour() {
+        for language in mdcore::languages::LANGUAGES {
+            let icon = of_kind(Kind::Code(language));
+            assert!(colour(icon, true).is_some() && colour(icon, false).is_some(), "{}", language.name);
+            // Those without an icon of their own have the one for any code.
+            assert_eq!(icon == FILE_CODE, ["Protobuf", "XML"].contains(&language.name), "{}", language.name);
+        }
+        assert_eq!([Kind::Markdown, Kind::Plain].map(of_kind), [MARKDOWN, PLAIN]);
     }
 
     #[test]

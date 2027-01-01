@@ -14,11 +14,13 @@ const SHELF: i32 = 2;
 const TOP: i32 = 4;
 const MARGIN: i32 = 6;
 const BUTTON: i32 = 30;
-const LEAST: i32 = 108;
-const MOST: i32 = 240;
+const LEAST: i32 = 130;
+const MOST: i32 = 260;
 /// Before the name, where the dot is, and after it, where the button for closing is.
 const BEFORE: i32 = 18;
 const AFTER: i32 = 30;
+/// The room for the icon, which is between the dot and the name.
+const ICON: i32 = 21;
 /// The size of the button for closing.
 const CROSS: i32 = 18;
 const ROUND: i32 = 6;
@@ -191,11 +193,12 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 }
 
 impl App {
-    /// How high the row is, or 0 without one. A single file only has a tab beside the explorer, and on the start page
-    /// there is nothing to show in it.
+    /// How high the row is, or 0 without one: on the start page there is nothing to show in it.
     pub(super) fn tab_bar_height(&self) -> i32 {
-        let has_row = self.tabs.borrow().len() > 1 || self.explorer_width() > 0;
-        if has_row && !self.shows_guide() && !self.is_blank() { self.tab_row_height() } else { 0 }
+        if self.shows_guide() || self.is_blank() {
+            return 0;
+        }
+        self.tab_row_height()
     }
 
     /// The row of tabs is as high as the part of the explorer beside it, with the name of the folder.
@@ -251,7 +254,7 @@ impl App {
     fn tab_row(&self, shown: Option<usize>) -> Row {
         let look = self.menu_look();
         // Drawn letters can reach a bit further than their measured width.
-        let around = look.scale(BEFORE) + look.scale(AFTER) + look.scale(3);
+        let around = look.scale(BEFORE) + look.scale(ICON) + look.scale(AFTER) + look.scale(3);
         let wanted: Vec<_> = self.tab_names().iter().map(|name| look.text_width(name) + around).collect();
         let sizes = Sizes {
             margin: look.scale(MARGIN),
@@ -562,6 +565,10 @@ impl App {
                 let (place, is_active) = (area(&places[index]), index == active);
                 let colour = if is_active || hot_tab == Some(index) { theme.text } else { theme.muted };
                 let left = place.left + look.scale(BEFORE);
+                let icon = self.tab_icon(index);
+                let own = icons::colour(icon, theme.dark).filter(|_| look.coloured.get());
+                write(icon, RECT { left, ..place }, own.unwrap_or(colour), look.small_icons, DT_LEFT);
+                let left = left + look.scale(ICON);
                 let name = RECT { left, right: place.right - look.scale(AFTER), ..place };
                 write(&names[index], name, colour, look.font(), DT_LEFT | DT_END_ELLIPSIS);
                 write(icons::CLOSE, self.cross(&places[index]), colour, look.small_icons, DT_CENTER);

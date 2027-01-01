@@ -168,6 +168,8 @@ pub struct Settings {
     pub line_numbers: bool,
     /// Whether spaces, tabs and line ends can be seen.
     pub spaces: bool,
+    /// Whether code has thin lines at its indentation.
+    pub indent_lines: bool,
     /// Whether there is a small picture of the text instead of a scroll bar.
     pub minimap: bool,
     /// Without the thin scroll bar beside it.
@@ -238,6 +240,8 @@ pub struct Settings {
     pub git: bool,
     /// Whether words are suggested while something is written.
     pub suggest_words: bool,
+    /// Whether those of other tabs are among them.
+    pub suggest_from_tabs: bool,
     /// Whether a light bulb shows that something can be done with what is selected.
     pub light_bulb: bool,
     /// The folders with repositories that it may be used in, in small letters.
@@ -285,6 +289,7 @@ impl Default for Settings {
             wrap: true,
             line_numbers: false,
             spaces: false,
+            indent_lines: true,
             minimap: true,
             minimap_width: 80,
             minimap_bar: true,
@@ -329,6 +334,7 @@ impl Default for Settings {
             keep_unsaved: true,
             git: true,
             suggest_words: true,
+            suggest_from_tabs: true,
             light_bulb: true,
             git_folders: Vec::new(),
             open: Vec::new(),
@@ -381,6 +387,7 @@ impl Settings {
                 ("wrap", _) => read_bool(value, &mut s.wrap),
                 ("line_numbers", _) => read_bool(value, &mut s.line_numbers),
                 ("spaces", _) => read_bool(value, &mut s.spaces),
+                ("indent_lines", _) => read_bool(value, &mut s.indent_lines),
                 ("toolbar", _) => read_bool(value, &mut s.toolbar),
                 ("toolbar_style", "groups") => s.toolbar_style = ToolbarStyle::Groups,
                 ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
@@ -453,6 +460,7 @@ impl Settings {
                 ("reopen", _) => read_bool(value, &mut s.reopen),
                 ("git", _) => read_bool(value, &mut s.git),
                 ("suggest_words", _) => read_bool(value, &mut s.suggest_words),
+                ("suggest_from_tabs", _) => read_bool(value, &mut s.suggest_from_tabs),
                 ("light_bulb", _) => read_bool(value, &mut s.light_bulb),
                 ("git_folder", _) => s.git_folders.push(value.to_string()),
                 ("keep_unsaved", _) => read_bool(value, &mut s.keep_unsaved),
@@ -541,9 +549,11 @@ impl Settings {
             ("keep_unsaved", self.keep_unsaved),
             ("git", self.git),
             ("suggest_words", self.suggest_words),
+            ("suggest_from_tabs", self.suggest_from_tabs),
             ("light_bulb", self.light_bulb),
             ("toolbar", self.toolbar),
             ("spaces", self.spaces),
+            ("indent_lines", self.indent_lines),
             ("minimap", self.minimap),
             ("minimap_bar", self.minimap_bar),
             ("coloured_icons", self.coloured_icons),

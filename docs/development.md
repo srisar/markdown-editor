@@ -6,7 +6,8 @@ There is no browser and no user interface framework in it.
 
 ## Build
 
-Needs Rust and the Visual Studio C++ build tools.
+Needs Rust and the Visual Studio C++ build tools. `rust-toolchain.toml` says which version of Rust, and `rustup` gets
+that one by itself. To move to a newer one, change it there and run the tests.
 
 ```bash
 cargo build --release
@@ -38,7 +39,14 @@ The test about cancelling is for running on its own: `cargo test cancelling -- -
   0.25 only ask that one, which starts a newer program for them.
 - "Open with Stryk" in the right-click menu of Windows is a plain entry in the registry. The short menu of Windows 11
   only takes entries from programs with a signed package. `RightClickMenu` = `off` in `Software\Stryk` tells the next
-  setup that the user has switched it off.
+  setup that the user has switched it off, and the setup sets it too, if the tick for the menu is taken out.
+- With its ticks for `.md`, `.markdown` and `.txt` files and for source code, the setup writes the default value of
+  these endings, and gives it back later. The endings of source code are those in `core/src/languages.rs`: with a new
+  language, a test says what to write into `installer/stryk.iss`. `Kept` there and `KEPT` in
+  `src/default_app.rs` have those that Windows runs or shows in a browser. Stryk isn't registered for them at all,
+  because Windows then asks at a double click instead of running the file.
+  What the user chose in Windows comes before that, and only the user can change it. In that case the last page of the
+  setup offers to show the settings of Windows.
 - Up to version 0.5.0 the program was called Markdown Editor. The installer's `AppId` and the file types
   `MarkdownEditor.Document` and `MarkdownEditor.Text` stay as they are, because Windows finds older copies and the
   user's chosen program by them. `read_settings` in `src/files.rs` still finds the settings from back then.
@@ -80,10 +88,14 @@ administrator rights. Its script is `installer/stryk.iss`.
   are in `core/src/explorer.rs` and `core/src/file_search.rs`. `src/folder.rs` reads, searches and watches folders on
   threads of their own, and `src/file_work.rs` changes files.
   `src/app/start_page.rs`: the hints while no file is open. `src/row_list.rs`: a list with drawn rows, for the explorer
-  and the panel below the text.
+  and the panel below the text. `src/motion.rs` lets the rows of a folder slide open and closed.
+- `src/app/sliding.rs`: the explorer and the panel slide in and out. While they do, the text keeps its size and only
+  moves, as wrapping the lines of a long text for each frame would take too long.
 - The panel below the text: `src/app/panel.rs` has the panel, which can get other pages later, and
   `src/app/searching.rs` its page for the search in all files. `src/hunt.rs` reads the files on threads of its own, and
-  `core/src/folder_search.rs` finds the lines and has the list of them.
+  `core/src/folder_search.rs` finds the lines and has the list of them, with their ticks.
+  `src/app/replacing.rs` replaces what is ticked: in tabs itself, and in other files with the threads of
+  `src/file_changes.rs`. `core/src/replace.rs` changes a text and knows how to take that back.
   `core/src/ignore.rs` has the rules of `.gitignore` files.
 - `src/default_app.rs`: what Windows has to know to open files with the program.
 - Changes since the last commit: `src/git.rs` asks the Git that is installed, and `core/src/git.rs` reads its answers.
@@ -93,7 +105,8 @@ administrator rights. Its script is `installer/stryk.iss`.
   window with the old lines.
 - Suggestions: `core/src/completion.rs` finds the words, `core/src/web.rs` has those of HTML and CSS and where they go,
   `src/app/completing.rs` says when, and `src/suggestions.rs` is
-  the small list. It never takes the keyboard from the text.
+  the small list. It never takes the keyboard from the text. `src/tab_words.rs` collects the words of other tabs on a
+  thread, when they are needed for the first time after a tab was left.
 - `src/ui_font.rs`: the font of menus and buttons, and which installed fonts fit there.
 - The light bulb: `src/app/hints.rs` says where it appears and what its menu offers, and `src/bulb.rs` is the small
   window with it. `core/src/bulb.rs` finds a corner of the selected text where no other text is, counts what is selected

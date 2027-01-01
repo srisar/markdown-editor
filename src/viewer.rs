@@ -15,7 +15,7 @@ use std::sync::mpsc::{Sender, channel};
 use mdcore::code;
 use mdcore::links::image_path;
 use mdcore::model::*;
-use mdcore::table;
+use mdcore::{rounded, table};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -316,6 +316,44 @@ impl<'a> Offsets<'a> {
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: x, top: y, right: x + width, bottom: y + height }
+}
+
+/// The outline of lines with the corners that `rounded::corners` gives.
+fn shape(d2d: &ID2D1Factory, rows: &[rounded::Row], corners: &[[f32; 4]]) -> Result<ID2D1PathGeometry> {
+    unsafe {
+        let shape = d2d.CreatePathGeometry()?;
+        let sink = shape.Open()?;
+        sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+        for (row, [top_left, top_right, bottom_left, bottom_right]) in rows.iter().zip(corners) {
+            let at = |x: f32, y: f32| Vector2 { x, y };
+            // A curve out to the line beside this one turns the other way.
+            let curve = |x: f32, y: f32, size: f32| {
+                let turn =
+                    if size < 0.0 { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_CLOCKWISE };
+                if size != 0.0 {
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: at(x, y),
+                        size: D2D_SIZE_F { width: size.abs(), height: size.abs() },
+                        rotationAngle: 0.0,
+                        sweepDirection: turn,
+                        arcSize: D2D1_ARC_SIZE_SMALL,
+                    });
+                }
+            };
+            sink.BeginFigure(at(row.left + top_left, row.top), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(at(row.right - top_right, row.top));
+            curve(row.right, row.top + top_right.abs(), *top_right);
+            sink.AddLine(at(row.right, row.bottom - bottom_right.abs()));
+            curve(row.right - bottom_right, row.bottom, *bottom_right);
+            sink.AddLine(at(row.left + bottom_left, row.bottom));
+            curve(row.left, row.bottom - bottom_left.abs(), *bottom_left);
+            sink.AddLine(at(row.left, row.top + top_left.abs()));
+            curve(row.left + top_left, row.top, *top_left);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        }
+        sink.Close()?;
+        Ok(shape)
+    }
 }
 
 pub fn colour(rgb: u32) -> D2D1_COLOR_F {
@@ -1196,6 +1234,8 @@ impl State {
     fn draw(&mut self) -> Result<()> {
         self.ensure_target()?;
         self.settle();
+        // The shape of what is selected depends on the block below.
+        self.walk(|_, _, _, _| None::<()>);
         let Some(target) = self.gfx.target.clone() else { return Ok(()) };
         let left = self.column_x();
         unsafe {
@@ -1245,9 +1285,62 @@ impl State {
         }
     }
 
+    /// What is selected of the lines of a block that can be seen, on whole pixels.
+    fn selected_rows(&self, index: usize, left: f32, top: f32) -> Vec<rounded::Row> {
+        let (from, to) = ordered(self.selection);
+        let Some(laid) = self.entries.get(index).and_then(|entry| entry.laid.as_ref()) else { return Vec::new() };
+        if from == to || index < from.block || index > to.block {
+            return Vec::new();
+        }
+        let (across, pixel) = (self.across_of(index), 96.0 / self.gfx.dpi);
+        let snap = |at: f32| (at / pixel).round() * pixel;
+        let mut rows = Vec::new();
+        for (number, run) in laid.runs.iter().enumerate() {
+            let here = (index, number);
+            if here < (from.block, from.run) || here > (to.block, to.run) {
+                continue;
+            }
+            let start = if here == (from.block, from.run) { from.offset as u32 } else { 0 };
+            let end = if here == (to.block, to.run) { to.offset as u32 } else { u32::MAX / 2 };
+            if end <= start {
+                continue;
+            }
+            for hit in range_rects(&run.layout, start, end - start) {
+                let (x, y) = (left + run.x + hit.left - across, top + run.y + hit.top);
+                // The lines just outside say where the corners are.
+                if y + 2.0 * hit.height > 0.0 && y - hit.height < self.height {
+                    let (right, bottom) = (x + hit.width.max(4.0), y + hit.height);
+                    rows.push(rounded::Row { left: snap(x), top: snap(y), right: snap(right), bottom: snap(bottom) });
+                }
+            }
+        }
+        rounded::joined(&rows)
+    }
+
+    /// The shape behind the selected text of a block.
+    fn selected_shape(&self, index: usize, left: f32, top: f32) -> Option<ID2D1PathGeometry> {
+        let rows = self.selected_rows(index, left, top);
+        let (first, last) = (rows.first()?, rows.last()?);
+        // A long listing is in several blocks, and the shape goes on in the next one.
+        let goes_on = |index: usize| {
+            matches!(self.doc.blocks.get(index), Some(Block { kind: Kind::Code { first: false, .. }, .. }))
+        };
+        let mut beside = Vec::new();
+        if goes_on(index) {
+            let above = self.selected_rows(index - 1, left, top - self.entries[index - 1].height);
+            beside.extend(above.last().map(|row| rounded::Row { bottom: first.top, ..*row }));
+        }
+        if goes_on(index + 1) {
+            let below = self.selected_rows(index + 1, left, top + self.entries[index].height);
+            beside.extend(below.first().map(|row| rounded::Row { top: last.bottom, ..*row }));
+        }
+        shape(&self.gfx.d2d, &rows, &rounded::corners(&rows, &beside)).ok()
+    }
+
     fn draw_block(&mut self, target: &ID2D1RenderTarget, index: usize, left: f32, top: f32) {
         let across = self.across_of(index);
-        let State { gfx, entries, pictures, selection, .. } = self;
+        let selected = self.selected_shape(index, left, top);
+        let State { gfx, entries, pictures, .. } = self;
         let Some(laid) = &entries[index].laid else { return };
         let shift = |r: &D2D_RECT_F| D2D_RECT_F {
             left: r.left + left,
@@ -1276,19 +1369,8 @@ impl State {
             if let Some(clip) = &laid.clip {
                 target.PushAxisAlignedClip(&shift(clip), D2D1_ANTIALIAS_MODE_ALIASED);
             }
-            let (from, to) = ordered(*selection);
-            for (number, run) in laid.runs.iter().enumerate() {
-                let here = (index, number);
-                if from != to && here >= (from.block, from.run) && here <= (to.block, to.run) {
-                    let start = if here == (from.block, from.run) { from.offset as u32 } else { 0 };
-                    let end = if here == (to.block, to.run) { to.offset as u32 } else { u32::MAX / 2 };
-                    if let (true, Some(brush)) = (end > start, gfx.brush(gfx.theme.selection)) {
-                        for hit in range_rects(&run.layout, start, end - start) {
-                            let area = rect(run.x + hit.left - across, run.y + hit.top, hit.width.max(4.0), hit.height);
-                            target.FillRectangle(&shift(&area), &brush);
-                        }
-                    }
-                }
+            if let (Some(shape), Some(brush)) = (&selected, gfx.brush(gfx.theme.selection)) {
+                target.FillGeometry(shape, &brush, None);
             }
             let write = |run: &Run, across: f32| {
                 if let Some(brush) = gfx.brush(run.colour) {

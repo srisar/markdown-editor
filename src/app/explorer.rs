@@ -1,5 +1,6 @@
 //! The panel with the files of a folder, beside the text.
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use mdcore::explorer::{self as tree, Found, Row, Tree};
 use mdcore::languages::kind_by_name;
@@ -13,6 +14,7 @@ use super::*;
 use crate::canvas::{Canvas, Round, mix};
 use crate::folder::{self, Watch};
 use crate::gloss::{Behind, Button, EDGE, ROUND};
+use crate::motion::{self, Picture, WM_FRAME};
 use crate::picker::name_window;
 use crate::tip::Tip;
 
@@ -40,6 +42,11 @@ const GAP: i32 = 3;
 const MORE: i32 = 24;
 /// Before the name of the folder, and around the text in an empty panel.
 const PAD: i32 = 12;
+
+/// How long the rows of a folder may take to come and still slide in. The first time, a drive can be slow.
+const LATE: Duration = Duration::from_secs(3);
+/// How far the mouse may move between two fast clicks on the same row, in pixels.
+const SAME_PLACE: i32 = 4;
 
 /// What can be clicked besides the rows.
 #[derive(Clone, Copy, PartialEq)]
@@ -91,6 +98,10 @@ pub(super) struct Explorer {
     had_focus: Cell<bool>,
     /// Whether the keyboard goes to the list as soon as it has rows.
     wants_focus: Cell<bool>,
+    /// The folder that somebody opened or closed just now. Its rows slide.
+    folded: RefCell<Option<(PathBuf, Instant)>>,
+    /// The last row that was clicked, with the place and the time.
+    last_press: RefCell<Option<(PathBuf, (i32, i32), Instant)>>,
 }
 
 impl Explorer {
@@ -133,6 +144,8 @@ impl Explorer {
                 grip: Cell::default(),
                 had_focus: Cell::default(),
                 wants_focus: Cell::default(),
+                folded: RefCell::default(),
+                last_press: RefCell::default(),
             })
         }
     }
@@ -237,17 +250,7 @@ fn icon_of(row: &Row) -> &'static str {
 pub(super) fn file_icon(path: &Path) -> &'static str {
     match kind_by_name(path) {
         _ if insert::is_picture(path) => icons::PICTURE,
-        Some(Kind::Markdown) => icons::MARKDOWN,
-        Some(Kind::Plain) => icons::PLAIN,
-        Some(Kind::Code(language)) => match language.name {
-            "CSS" | "SCSS" | "Less" => icons::CSS,
-            "HTML" => icons::HTML,
-            "JavaScript" => icons::JAVASCRIPT,
-            "TypeScript" => icons::TYPESCRIPT,
-            "Python" => icons::PYTHON,
-            "JSON" => icons::CODE,
-            _ => icons::FILE_CODE,
-        },
+        Some(kind) => icons::of_kind(kind),
         None => icons::NEW,
     }
 }
@@ -290,9 +293,19 @@ extern "system" fn list_procedure(
 impl App {
     // ---- The panel
 
-    /// How wide the panel is now, or 0 without one.
+    /// How wide the panel is, or 0 without one. While it slides, this is where it goes.
     pub(super) fn explorer_width(&self) -> i32 {
-        if !self.explorer.is_shown.get() || self.shows_guide() {
+        if self.explorer.is_shown.get() { self.wide_explorer() } else { 0 }
+    }
+
+    /// How much of the panel can be seen now, as it may be on its way.
+    pub(super) fn explorer_room(&self) -> i32 {
+        self.sliding.explorer.get().map_or_else(|| self.explorer_width(), |slide| slide.part_of(self.wide_explorer()))
+    }
+
+    /// How wide it would be, or 0 if there can't be one.
+    fn wide_explorer(&self) -> i32 {
+        if self.shows_guide() {
             return 0;
         }
         let wanted = self.scale(self.settings.borrow().explorer_width);
@@ -343,23 +356,34 @@ impl App {
 
     /// Positions the panel and what is in it, between the toolbar and the status bar.
     pub(super) fn arrange_explorer(&self, top: i32, bottom: i32) {
-        let (panel, width) = (&self.explorer, self.explorer_width());
-        if width == 0 {
-            let had_focus = panel.has_focus();
-            unsafe {
+        let (panel, width) = (&self.explorer, self.wide_explorer());
+        let (is_wanted, is_moving) = (self.explorer_width() > 0, self.sliding.explorer.get().is_some());
+        let is_there = is_wanted || is_moving;
+        // The outer part of it is beyond the edge of the window while it slides.
+        let room = self.explorer_room();
+        let left = if self.is_explorer_right() { self.client().right - room } else { room - width };
+        let had_focus = !is_wanted && panel.has_focus();
+        unsafe {
+            if is_there {
+                let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                let _ = SetWindowPos(panel.hwnd, None, left, top, width, (bottom - top).max(0), flags);
+            } else {
                 let _ = ShowWindow(panel.hwnd, SW_HIDE);
             }
-            if had_focus {
-                self.focus_document();
-            }
-            return self.end_naming();
         }
-        let left = if self.is_explorer_right() { self.client().right - width } else { 0 };
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        unsafe {
-            let _ = SetWindowPos(panel.hwnd, None, left, top, width, (bottom - top).max(0), flags | SWP_SHOWWINDOW);
+        if had_focus {
+            self.focus_document();
         }
-        self.arrange_rows();
+        if !is_wanted {
+            self.end_naming();
+        }
+        if self.sliding.is_frame.get() {
+            return if is_moving { panel.list.keep_still() };
+        }
+        panel.list.end_still();
+        if is_there {
+            self.arrange_rows();
+        }
     }
 
     /// The rows have the whole width if all of them can be seen.
@@ -398,6 +422,7 @@ impl App {
             if is_shown {
                 let _ = name_window(self.explorer.list.hwnd, "Files");
             }
+            self.start_sliding(&self.sliding.explorer, is_shown);
             self.follow_start_page();
             if self.no_file.get() {
                 // What had the keyboard may be out of sight now.
@@ -485,6 +510,8 @@ impl App {
         self.set_tree(None);
         self.show_explorer(false);
         self.remove_tabs(None);
+        // Without a folder there is nothing to see that could slide out.
+        self.stop_sliding();
         // It was closed on purpose, so it doesn't come back.
         let mut settings = self.settings.borrow_mut();
         (settings.folder, settings.folders) = Default::default();
@@ -594,13 +621,20 @@ impl App {
         // Enter opens the one that fits best.
         let selected = selected.or((panel.finder.has_letters() && !rows.is_empty()).then_some(0));
         let count = rows.len();
-        panel.rows.replace(rows);
+        let before = self.picture_before();
+        panel.list.hold(before.is_some());
+        let rows_before = panel.rows.replace(rows);
         panel.list.fill(count, selected, first);
         if self.explorer_width() > 0 {
             self.arrange_rows();
         }
         if let Some(row) = selected.filter(|_| chosen.is_some()) {
             panel.list.show(row);
+        }
+        if before.is_some_and(|before| !self.slide_rows(before, &rows_before)) {
+            panel.list.hold(false);
+            panel.list.stop();
+            panel.list.redraw();
         }
         let is_empty = panel.rows.borrow().is_empty();
         if is_empty && panel.has_focus() && !panel.finder.is_open() {
@@ -610,10 +644,39 @@ impl App {
         }
     }
 
+    /// How the list looks, if the rows of a folder may slide.
+    fn picture_before(&self) -> Option<(Picture, usize)> {
+        let panel = &self.explorer;
+        let is_new = panel.folded.borrow().as_ref().is_some_and(|(_, when)| when.elapsed() < LATE);
+        let is_plain = !panel.name.is_open() && !panel.finder.is_open() && self.explorer_width() > 0;
+        (is_new && is_plain && motion::is_wanted()).then(|| (Picture::of(panel.list.hwnd), panel.list.scroll().first))
+    }
+
+    fn slide_rows(&self, before: (Picture, usize), rows_before: &[Row]) -> bool {
+        let panel = &self.explorer;
+        let rows = panel.rows.borrow();
+        let Some(folded) = tree::folded(rows_before, &rows) else { return false };
+        let folder = panel.folded.take().map(|(folder, _)| folder);
+        let is_its = folded.first > 0 && folder.is_some_and(|folder| rows[folded.first - 1].path == folder);
+        drop(rows);
+        if is_its {
+            panel.list.slide(before, folded);
+        }
+        is_its
+    }
+
     /// Gives the list the keyboard, and selects the row at a place. The rows can move when a name is no longer typed.
     fn press_row(&self, x: i32, y: i32) -> Option<usize> {
         let panel = &self.explorer;
-        let path = panel.list.row_at(x, y).map(|row| panel.rows.borrow()[row].path.clone());
+        // The first of two fast clicks can move the rows, and the second one is for the same row.
+        let limit = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+        let is_again = |at: (i32, i32), when: Instant| {
+            (at.0 - x).abs() <= SAME_PLACE && (at.1 - y).abs() <= SAME_PLACE && when.elapsed() < limit
+        };
+        let again = panel.last_press.take().filter(|(_, at, when)| is_again(*at, *when)).map(|(path, ..)| path);
+        let again = again.filter(|path| tree::position(&panel.rows.borrow(), path).is_some());
+        let path = again.or_else(|| panel.list.row_at(x, y).map(|row| panel.rows.borrow()[row].path.clone()));
+        panel.last_press.replace(path.clone().map(|path| (path, (x, y), Instant::now())));
         self.end_naming();
         panel.focus();
         let row = path.and_then(|path| tree::position(&panel.rows.borrow(), &path))?;
@@ -660,6 +723,7 @@ impl App {
         if let Some(tree) = self.explorer.tree.borrow_mut().as_mut() {
             if is_open { tree.open(folder) } else { tree.close(folder) }
         }
+        self.explorer.folded.replace(Some((folder.to_path_buf(), Instant::now())));
         self.list_rows(Some(folder));
         if is_open {
             // Also if it was read before, as it can be different by now.
@@ -734,11 +798,11 @@ impl App {
                 self.notify("");
                 // Windows would take the last row for a click below it.
                 let Some(row) = self.press_row(x, y) else { return Some(LRESULT(0)) };
-                // With one click, the second one of a double click would undo what the first one did.
+                // Every click counts for a folder. For Windows, each second one of fast clicks is a double click.
                 let is_folder = panel.rows.borrow()[row].is_folder;
-                let needs_one = is_folder || self.settings.borrow().explorer_one_click;
+                let needs_one = self.settings.borrow().explorer_one_click;
                 let click = if needs_one { WM_LBUTTONDOWN } else { WM_LBUTTONDBLCLK };
-                if message == click || self.is_on_arrow(row, x) {
+                if is_folder || message == click {
                     self.use_row(row);
                 }
             }
@@ -761,6 +825,7 @@ impl App {
             }
             WM_MOUSELEAVE => panel.list.set_hot(None),
             WM_MOUSEWHEEL => {
+                panel.last_press.take();
                 panel.list.turn_wheel(wparam);
                 let mut at = POINT { x, y };
                 unsafe {
@@ -798,6 +863,8 @@ impl App {
                 let text = folder.map_or_else(|| spoken(row), |folder| format!("{}, in {folder}", row.name()));
                 return Some(panel.list.give_text(message, wparam, lparam, &text));
             }
+            WM_PAINT if panel.list.paint_sliding() => {}
+            WM_FRAME => panel.list.next_frame(),
             WM_ERASEBKGND => return Some(panel.list.erase(wparam, back(&self.menu_look()))),
             WM_SETFOCUS | WM_KILLFOCUS => {
                 if let Some(row) = panel.list.selected() {
@@ -844,12 +911,6 @@ impl App {
             _ => {}
         }
         true
-    }
-
-    fn is_on_arrow(&self, row: usize, x: i32) -> bool {
-        let rows = self.explorer.rows.borrow();
-        let start = self.scale(EDGE + STEP * rows[row].depth as i32);
-        rows[row].is_folder && (start..start + self.scale(ARROW)).contains(&x)
     }
 
     fn explorer_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -1228,6 +1289,9 @@ impl App {
 
     fn draw_tree_row(&self, item: &DRAWITEMSTRUCT) {
         let panel = &self.explorer;
+        if panel.list.is_held(item.hDC) {
+            return;
+        }
         let rows = panel.rows.borrow();
         let Some(row) = rows.get(item.itemID as usize) else { return };
         let look = self.menu_look();
@@ -1267,9 +1331,7 @@ impl App {
         let letter = state.map(|(_, letter)| letter).filter(|_| !row.is_folder);
         let quiet = if is_current { gloss.on_glass } else { theme.muted };
         let icon = icon_of(row);
-        // In the toolbar, this one has no colour.
-        let kind = if icon == icons::CODE { icons::FILE_CODE } else { icon };
-        let colour = icons::colour(kind, theme.dark).filter(|_| look.coloured.get() && !is_current).unwrap_or(quiet);
+        let colour = icons::colour(icon, theme.dark).filter(|_| look.coloured.get() && !is_current).unwrap_or(quiet);
         let line = DT_VCENTER | DT_SINGLELINE;
         let left = look.scale(EDGE + STEP * row.depth as i32);
         // Only files are found, and those have no arrow.

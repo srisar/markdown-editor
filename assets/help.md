@@ -63,8 +63,8 @@ the last folder opens when Stryk starts. The width of the panel for the search i
 
 ## Tabs
 
-With more than one file open, or with the explorer, each has a tab above the text. A dot in front of the name means that
-it isn't saved.
+Each file has a tab above the text, with an icon for its type. A dot in front of it means that it isn't
+saved.
 
 | To | Press |
 | --- | --- |
@@ -85,6 +85,11 @@ save. **File > Settings > Files** switches both off.
 or folder, or take it away. In Windows 11 it is below **Show more options**. Shift and a right click shows that menu at
 once.
 
+The setup can also have Stryk open your markdown and text files, and your source code, with a double click. Files that
+Windows runs or shows in a browser, such as `.bat`, `.py` and `.html`, stay as they are, also if you choose
+Stryk in the settings of Windows. To edit one, use **Open with Stryk** in that menu. `.js` and `.xml` files do count as
+source code: with that tick, they open in Stryk.
+
 ## The minimap
 
 Without a preview beside it, the text has a small picture of itself at its right edge, in place of the scroll bar. The box
@@ -95,16 +100,18 @@ wider it is, the bigger is what it shows.
 ## Suggested words
 
 While you type, a list suggests words that start like that: those in the file, the nearest first, and in code also those
-of the language. **Enter** or **Tab** takes the chosen one, the arrows choose another, and **Esc** closes the list for this
-word.
+of the language. Words from your other tabs come last. **Enter** or **Tab** takes the chosen one, the arrows choose
+another, and **Esc** closes the list for this word.
 
 - In code, the list comes after two letters, but not in comments and quotes.
 - In CSS, SCSS and Less, it has the properties, and after a colon their values and the names of colours. In HTML, it has
   the tags after `<`, and their attributes within a tag. Styles and scripts in a page have words of their own.
 - In markdown and plain text, it comes after three letters.
-- **Ctrl+Space** shows the list anywhere, at once.
+- Code gets words from other tabs with code, those in the same language first. Markdown and plain text get them from
+  other tabs with such text. Words of fewer than four letters are left out.
+- **Ctrl+Space** shows the list anywhere, at once, with the words from all tabs.
 
-**File > Settings > Editor** can switch it off, except for **Ctrl+Space**.
+**File > Settings > Editor** can switch it off, except for **Ctrl+Space**, or only leave out the words from other tabs.
 
 ## The light bulb
 
@@ -135,10 +142,13 @@ What helps with writing code, and only there:
   partner.
 - **Ctrl+/** makes comments of the selected lines, or of the line with the caret, and turns them back.
 - **Enter** starts a deeper line after an opening bracket, with the indentation that the file has.
+- Thin lines show how deep each block is indented. **View > Indent lines** switches them off.
 - The arrows beside the line numbers collapse and expand blocks. **Ctrl+Shift+[** and **Ctrl+Shift+]** do it for the
   block with the caret. The group Blocks of the toolbar and **View > Folding** can also do it for all of them at once.
   Of a collapsed block, the first line stays, and the closing bracket if it has one. A click on the three dots after
   the line expands it.
+
+A new document is plain text, until you save it with another ending, such as `.md`, or choose what it is.
 
 The status bar says what the document is. Click there to choose something else from the list, and type a few letters to
 find it. **View > Language** opens the same list.
@@ -241,7 +251,30 @@ A click on a line goes there, and a click on a file hides or shows its lines. Dr
 its height. The button with the three dots has a menu to give it the full width, or only that of the text.
 
 What a `.gitignore` file lists, such as folders with generated files, is left out too. **Leave out what .gitignore
-lists** in the menu with the three dots changes that.
+lists** in the menu with the three dots changes that. What Git keeps in `.git` is never searched or replaced.
+
+### Replace in all files
+
+**Edit > Replace in files**, or the small arrow beside **Search** in the panel, shows a second row for the new text.
+Each line then has a box to tick, and shows what goes and what comes. Take out the tick of a line that should stay as it
+is, or that of a file for all of its lines. The button says how many matches will be replaced.
+
+| To | Press |
+| --- | --- |
+| Replace in all files | Ctrl+Shift+H |
+| Take out or set the tick of a line or a file | Space in the list |
+| Go from one box to the next, and to the list | Tab |
+| Replace what is ticked | Ctrl+Enter |
+| Take it back | Ctrl+Z in the list, or **Undo** at the bottom |
+
+- A file that is open in a tab changes there and isn't saved yet, so you can look at it first.
+- All other files change right away, and keep their encoding.
+- **Undo** at the bottom of the panel takes back the last replacement in all files.
+- A file that was changed after the search, or that can't be written, stays as it is, and Stryk names it. The same is
+  true for Undo.
+- The new text goes in as you typed it. With **Aa** off, `City` and `city` both become `town`.
+
+### What is left out
 
 Files that the explorer doesn't show, files that aren't text, and those over 20 MB are left out. So are links to other
 places, and files of OneDrive that aren't on this computer yet. It stops after about 10,000 matches, or
@@ -254,10 +287,11 @@ for plain text, and comments and collapsing blocks for code.
 
 The first row has the buttons to cut, copy and paste. In a narrow window, they are behind the three dots.
 
-The arrow at the right end of the first row hides or shows the second one. **View > Row with tools** does the same.
+**Right-click the toolbar** to hide or show the second row, and to change how the toolbar looks.
+**View > Row with tools** does the first of these too.
 
-The pin beside the arrow keeps the window in front of those of other programs, until you click it again or close the
-window. **View > Always on top** does the same.
+The pin at the right end of the first row keeps the window in front of those of other programs, until you click it again
+or close the window. **View > Always on top** does the same.
 
 ## In the editor
 
@@ -284,8 +318,8 @@ new ones and red where some were deleted. Click a mark to see what was there bef
 arrows go to the next change. Alt+F5 and Shift+Alt+F5 do that from the text. The explorer shows changed and new files in
 the same colours, and the status bar has the branch. This needs Git on the computer.
 
-**Ctrl+Shift+G**, or a click on the number of changed files in the status bar, lists them. The last commit and the text
-now are beside each other, also while you type. Drag the edge between the list and the texts to make the list wider or
+**Ctrl+Shift+G**, or a click on **Changes** in the status bar, lists the changed files. The last commit and the text now
+are beside each other, also while you type. Drag the edge between the list and the texts to make the list wider or
 narrower; a double click on it brings the first width back. The arrows go from change to change, and a double click on a
 file or Enter opens it there.
 
@@ -312,8 +346,8 @@ changes the selected lines, or all of them if nothing is selected.
 
 The text can be scrolled until its last line is at the top. **File > Settings > Editor** switches that off.
 
-**View > Spaces and line ends** shows what can't be seen otherwise. A click on the line endings or the encoding in the
-status bar changes them.
+Spaces in the selected text are shown as dots, and tabs as arrows. **View > Spaces and line ends** shows them everywhere.
+A click on the line endings or the encoding in the status bar changes them.
 
 ## How it looks
 

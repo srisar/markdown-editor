@@ -1,14 +1,15 @@
 //! The panel below the text. It has two pages, the search in all files and the files that changed since the last commit.
-//! Their names are in the row at the top.
+//! Each has a button in the status bar, as they have nothing to do with each other.
 use mdcore::settings::CHANGES_WIDTH;
 
 use super::explorer::{hover, track_leaving, write};
 use super::review::{REACH, Review};
+use super::replacing::{Replace, focus_box};
 use super::searching::Search;
 use super::tab_bar::{Skin, draw_row};
 use super::*;
 use crate::canvas::{Canvas, Round, mix};
-use crate::gloss::{EDGE, ROUND};
+use crate::gloss::{EDGE, ROUND, field_border};
 use crate::tip::Tip;
 
 /// Sizes at 96 dots per inch: the least height of the panel, what is left for the text, and how much of the upper edge
@@ -23,25 +24,33 @@ const FIELD: i32 = 320;
 const LEAST_FIELD: i32 = 110;
 /// The box gives up some of its width for the number of matches, but not below the second of these.
 const COUNT: i32 = 170;
-const SHORT_FIELD: i32 = 180;
+const SHORT_FIELD: i32 = 170;
 const FIELD_HEIGHT: i32 = 26;
 const BUTTON: i32 = 28;
 const BUTTON_HEIGHT: i32 = 24;
+/// The arrow that shows the row to replace something, that row, and the line at the bottom that says what was done.
+const ARROW: i32 = 20;
+const REPLACE_ROW: i32 = 32;
+const TOLD: i32 = 32;
+/// On both sides of what a button says.
+const BUTTON_PAD: i32 = 14;
 /// A narrower panel doesn't have the name of the page.
 const WIDE: i32 = 460;
-/// Of the button in the status bar that opens the panel: before the icon, for the icon, and after the name.
+/// Of the buttons in the status bar that open the panel: before the icon, for the icon, and after the name.
 const OPENER_PAD: i32 = 10;
 const OPENER_ICON: i32 = 24;
-/// In a narrower window, that button has no name.
+/// In a narrower window, they have no names.
 const WIDE_WINDOW: i32 = 560;
-/// The line at the top of that button while the panel is open.
-pub(super) const OPEN_LINE: i32 = 2;
+/// The line at the top of a button while its page is open.
+const OPEN_LINE: i32 = 2;
 
 const NAME: &str = "Search";
 const CHANGES: &str = "Changes";
-/// Around the name of a page, if there are two.
-const TAB_PAD: i32 = 9;
+/// Around what a button in the row at the top says.
+const WORD_PAD: i32 = 9;
 const OPEN_FILE: &str = "Open file";
+const REPLACE: &str = "Replace";
+const UNDO: &str = "Undo";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Page {
@@ -53,7 +62,6 @@ pub(super) enum Page {
 /// What can be clicked in the row at the top.
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
-    Page(Page),
     Previous,
     Next,
     Open,
@@ -62,6 +70,14 @@ enum Part {
     Word,
     More,
     Close,
+    /// Shows or hides the row to replace something.
+    Arrow,
+    /// The button in that row.
+    Replace,
+    /// The line at the bottom, the button in it, and its cross.
+    Told,
+    Undo,
+    Forget,
     /// The edge between the list of files and their texts.
     Divider,
     /// The edge towards the text, for the height.
@@ -71,6 +87,7 @@ enum Part {
 pub(super) struct Panel {
     pub hwnd: HWND,
     pub search: Search,
+    pub replace: Replace,
     pub review: Review,
     pub page: Cell<Page>,
     tip: Tip,
@@ -78,6 +95,8 @@ pub(super) struct Panel {
     opener_tip: Tip,
     /// Whether it is wanted. There can be no room for it.
     is_shown: Cell<bool>,
+    /// How high it is once it is there.
+    height: Cell<i32>,
     hot: Cell<Option<Part>>,
     pressed: Cell<Option<Part>>,
     /// How far from the edge the mouse took it.
@@ -106,11 +125,13 @@ impl Panel {
             Ok(Panel {
                 hwnd,
                 search: Search::new(hwnd, instance)?,
+                replace: Replace::new(hwnd, instance)?,
                 review: Review::new(hwnd, instance)?,
                 page: Cell::default(),
                 tip: Tip::new(hwnd),
                 opener_tip: Tip::new(parent),
                 is_shown: Cell::default(),
+                height: Cell::default(),
                 hot: Cell::default(),
                 pressed: Cell::default(),
                 grip: Cell::default(),
@@ -123,6 +144,10 @@ impl Panel {
         self.tip.set_look(look);
         self.opener_tip.set_look(look);
         self.search.set_look(look, code_font);
+        unsafe {
+            let font = WPARAM(look.font().0 as usize);
+            SendMessageW(self.replace.edit, WM_SETFONT, Some(font), Some(LPARAM(1)));
+        }
         self.review.set_look(look, code_font);
         self.redraw();
     }
@@ -141,7 +166,7 @@ impl Panel {
 
     /// Whether the keyboard works in the panel when it is in this window.
     pub fn is_part(&self, window: HWND) -> bool {
-        let review = [self.review.list.hwnd, self.review.edit, self.hwnd];
+        let review = [self.review.list.hwnd, self.review.edit, self.hwnd, self.replace.edit];
         [self.search.edit, self.search.list.hwnd].contains(&window) || review.contains(&window)
     }
 
@@ -162,20 +187,30 @@ impl Panel {
         back.is_some()
     }
 
+    /// With the part that can't be seen while it slides.
     fn size(&self) -> (i32, i32) {
         let mut client = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut client);
         }
-        (client.right, client.bottom)
+        (client.right, self.height.get())
+    }
+}
+
+/// The command that opens a page.
+fn opener_of(page: Page) -> u16 {
+    match page {
+        Page::Search => cmd::SEARCH_FILES,
+        Page::Changes => cmd::SHOW_CHANGES,
     }
 }
 
 /// Where everything in the row at the top goes.
 #[derive(Debug, PartialEq)]
 struct Places {
-    /// For the names of the pages.
+    /// For the name of the page.
     name: Option<RECT>,
+    arrow: RECT,
     field: RECT,
     case: RECT,
     word: RECT,
@@ -195,7 +230,9 @@ fn places(width: i32, name: i32, room: std::ops::Range<i32>, scale: impl Fn(i32)
     let close = at(width - scale(EDGE) - button, button, high);
     let more = at(close.left - button, button, high);
     let has_name = width >= scale(WIDE);
-    let start = scale(PAD) + if has_name { name + gap } else { 0 };
+    let arrow = if has_name { scale(PAD) + name + scale(EDGE) } else { scale(EDGE) };
+    let arrow = at(arrow, scale(ARROW), high);
+    let start = arrow.right + scale(EDGE);
     let buttons = scale(EDGE) + 2 * button;
     let most = more.left - start - buttons - gap;
     let beside_count = (most - gap - scale(COUNT)).max(scale(SHORT_FIELD));
@@ -206,26 +243,74 @@ fn places(width: i32, name: i32, room: std::ops::Range<i32>, scale: impl Fn(i32)
     let left = word.right + gap;
     let count = RECT { left, right: (more.left - gap).max(left), top: room.start, bottom: room.end };
     let name = has_name.then(|| RECT { left: scale(PAD), right: scale(PAD) + name, top: room.start, bottom: room.end });
-    Places { name, field, case, word, count, more, close }
+    Places { name, arrow, field, case, word, count, more, close }
 }
 
-/// The same for the page with the files that changed. `open` is the width of the button that opens one.
+/// The parts of the row to replace something, which are below those of the search.
+struct ReplacePlaces {
+    label: Option<RECT>,
+    field: RECT,
+    button: RECT,
+}
+
+/// The row begins at `top`. `label` and `button` are the widths of what is written there.
+fn replace_places(
+    places: &Places, top: i32, width: i32, [label, button]: [i32; 2], scale: impl Fn(i32) -> i32,
+) -> ReplacePlaces {
+    let field = RECT { top, bottom: top + scale(FIELD_HEIGHT), ..places.field };
+    // Below the name of the page.
+    let right = scale(PAD) + label;
+    let has_label = places.name.is_some() && right < field.left;
+    let label = has_label.then(|| RECT { left: scale(PAD), right, ..field });
+    let left = places.case.left;
+    let right = (left + button + 2 * scale(BUTTON_PAD)).min(width - scale(EDGE));
+    ReplacePlaces { label, field, button: RECT { left, right, ..field } }
+}
+
+/// The line at the bottom: what it says, its button if it has one, and its cross. `undo` is the width of what is
+/// written on the button.
+struct ToldPlaces {
+    row: RECT,
+    text: RECT,
+    undo: RECT,
+    close: RECT,
+}
+
+/// `told` is how wide the text is.
+fn told_places((width, height): (i32, i32), told: i32, undo: Option<i32>, scale: impl Fn(i32) -> i32) -> ToldPlaces {
+    let row = RECT { left: 0, top: height - scale(TOLD), right: width, bottom: height };
+    let high = scale(BUTTON_HEIGHT);
+    let top = (row.top + row.bottom - high) / 2;
+    let button = |left: i32, wide: i32| RECT { left, top, right: left + wide, bottom: top + high };
+    let close = button(width - scale(EDGE) - scale(BUTTON), scale(BUTTON));
+    let wide = undo.map_or(0, |undo| undo + 2 * scale(BUTTON_PAD));
+    let (left, gap) = (scale(PAD), if undo.is_some() { scale(PAD) } else { 0 });
+    // The button is right after the text, or before the cross.
+    let right = (left + told).min(close.left - scale(EDGE) - wide - gap).max(left);
+    ToldPlaces { row, text: RECT { left, right, ..row }, undo: button(right + gap, wide), close }
+}
+
+/// The same for the page with the files that changed. `name` is the width of its name, and `open` that of the button
+/// that opens a file.
 struct ReviewPlaces {
+    /// The name of the page, for which there is always room.
+    name: RECT,
     file: RECT,
     previous: RECT,
     next: RECT,
     open: RECT,
 }
 
-fn review_places(places: &Places, start: i32, open: i32, scale: impl Fn(i32) -> i32) -> ReviewPlaces {
+fn review_places(places: &Places, name: i32, open: i32, scale: impl Fn(i32) -> i32) -> ReviewPlaces {
     let beside = |right: i32, width: i32| RECT { left: right - width, right, ..places.close };
-    let open = beside(places.more.left - scale(EDGE), open + 2 * scale(TAB_PAD));
+    let open = beside(places.more.left - scale(EDGE), open + 2 * scale(WORD_PAD));
     let next = beside(open.left - scale(EDGE), scale(BUTTON));
     let previous = beside(next.left, scale(BUTTON));
-    let left = start + scale(GAP);
     let RECT { top, bottom, .. } = places.count;
+    let name = RECT { left: scale(PAD), top, right: scale(PAD) + name, bottom };
+    let left = name.right + scale(GAP);
     let file = RECT { left, top, right: (previous.left - scale(GAP)).max(left), bottom };
-    ReviewPlaces { file, previous, next, open }
+    ReviewPlaces { name, file, previous, next, open }
 }
 
 extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -236,19 +321,34 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 }
 
 impl App {
-    /// How high the panel is now, or 0 without one.
+    /// How high the panel is, or 0 without one. While it slides, this is where it goes.
     pub(super) fn panel_height(&self) -> i32 {
-        if !self.panel.is_shown.get() || self.shows_guide() {
+        if self.panel.is_shown.get() { self.high_panel() } else { 0 }
+    }
+
+    /// How high it would be, or 0 if there can't be one.
+    fn high_panel(&self) -> i32 {
+        if self.shows_guide() {
             return 0;
         }
         let room = self.client().bottom - self.scale(STATUS) - self.top();
         let (wanted, most) = (self.scale(self.settings.borrow().panel_height), room - self.scale(TEXT));
-        if most < self.scale(LEAST) { 0 } else { wanted.clamp(self.scale(LEAST), most) }
+        if most < self.scale(LEAST) { 0 } else { wanted.max(self.least_panel()).min(most) }
+    }
+
+    /// Lower, there would be no room for the list.
+    fn least_panel(&self) -> i32 {
+        let replace = &self.panel.replace;
+        let row = if replace.is_open() { REPLACE_ROW } else { 0 };
+        let told = if replace.told().is_some() { TOLD } else { 0 };
+        self.scale(LEAST + row + told)
     }
 
     /// Where the text ends, above the panel and the status bar.
     pub(super) fn text_bottom(&self) -> i32 {
-        self.client().bottom - self.scale(STATUS) - self.panel_height()
+        let slide = self.sliding.panel.get();
+        let panel = slide.map_or_else(|| self.panel_height(), |slide| slide.part_of(self.high_panel()));
+        self.client().bottom - self.scale(STATUS) - panel
     }
 
     pub(super) fn set_panel_look(&self) {
@@ -258,7 +358,9 @@ impl App {
 
     /// Returns false if there is no room for it.
     pub(super) fn show_panel(&self) -> bool {
-        self.panel.is_shown.set(true);
+        if !self.panel.is_shown.replace(true) {
+            self.start_sliding(&self.sliding.panel, true);
+        }
         self.arrange();
         let has_room = self.panel_height() > 0;
         if !has_room {
@@ -274,6 +376,7 @@ impl App {
         }
         self.stop_searching();
         self.drop_other_results();
+        self.start_sliding(&self.sliding.panel, false);
         self.arrange();
         self.look_up();
     }
@@ -297,40 +400,71 @@ impl App {
         }
     }
 
-    // ---- The button in the status bar
+    // ---- The buttons in the status bar
 
-    /// Where the button is that opens the panel and closes it, at the left of the status bar.
-    pub(super) fn opener(&self) -> Option<RECT> {
+    /// The buttons that open a page and close it, at the left of the status bar: what each says, and where it is.
+    fn openers(&self) -> Vec<(Page, String, RECT)> {
         if !self.has_folder() || self.shows_guide() {
-            return None;
+            return Vec::new();
         }
         let (client, look) = (self.client(), self.menu_look());
-        let has_name = client.right >= look.scale(WIDE_WINDOW);
-        let name = if has_name { look.text_width(NAME) + look.scale(OPENER_PAD) } else { look.scale(EDGE) };
-        let right = look.scale(OPENER_PAD) + look.scale(OPENER_ICON) + name;
+        let has_names = client.right >= look.scale(WIDE_WINDOW);
         let top = client.bottom - look.scale(STATUS) + look.scale(1).max(1);
-        Some(RECT { left: 0, top, right, bottom: client.bottom })
+        let pages = [Page::Search].into_iter().chain(self.knows_changes().then_some(Page::Changes));
+        let mut left = 0;
+        let place = |page| {
+            // The number stays, as that is different each time.
+            let text = match (page, self.panel.review.count()) {
+                _ if has_names => self.title_of(page),
+                (Page::Changes, count) if count > 0 => count.to_string(),
+                _ => String::new(),
+            };
+            let wide = if text.is_empty() { look.scale(EDGE) } else { look.text_width(&text) + look.scale(OPENER_PAD) };
+            let right = left + look.scale(OPENER_PAD) + look.scale(OPENER_ICON) + wide;
+            let area = RECT { left, top, right, bottom: client.bottom };
+            left = right;
+            (page, text, area)
+        };
+        pages.map(place).collect()
     }
 
-    pub(super) fn use_opener(&self) {
-        if self.panel_height() > 0 && self.panel.page.get() == Page::Search {
-            self.hide_panel()
-        } else {
-            self.search_files()
+    /// Where the rest of the status bar begins.
+    pub(super) fn end_of_openers(&self) -> i32 {
+        self.openers().last().map_or(0, |(_, _, area)| area.right)
+    }
+
+    /// The command of the button at a place in the status bar.
+    pub(super) fn opener_at(&self, x: i32) -> Option<u16> {
+        let openers = self.openers();
+        let (page, ..) = openers.iter().find(|(_, _, area)| (area.left..area.right).contains(&x))?;
+        Some(opener_of(*page))
+    }
+
+    /// A click on a button for a page. That closes the page if it is open.
+    pub(super) fn use_opener(&self, page: Page) {
+        match page {
+            _ if self.panel_height() > 0 && self.is_page_shown(page) => self.hide_panel(),
+            Page::Search => self.search_files(),
+            Page::Changes => self.show_changes(),
         }
     }
 
-    /// Shows or hides what the button is for.
-    pub(super) fn set_opener_hot(&self, is_hot: bool) {
-        match self.opener().filter(|_| is_hot) {
-            Some(area) => self.panel.opener_tip.show(0, area, "Search in all files (Ctrl+Shift+F)"),
-            None => self.panel.opener_tip.hide(),
-        }
+    /// Shows what the button of this command is for, or hides that.
+    pub(super) fn set_opener_hot(&self, command: Option<u16>) {
+        let Some((page, _, area)) = self.openers().into_iter().find(|(page, ..)| command == Some(opener_of(*page)))
+        else {
+            return self.panel.opener_tip.hide();
+        };
+        let what = match (page, self.panel.review.count()) {
+            (Page::Search, _) => "Search in all files (Ctrl+Shift+F)".to_string(),
+            (Page::Changes, 0) => "Nothing changed since the last commit (Ctrl+Shift+G)".to_string(),
+            (Page::Changes, 1) => "1 file changed since the last commit (Ctrl+Shift+G)".to_string(),
+            (Page::Changes, count) => format!("{count} files changed since the last commit (Ctrl+Shift+G)"),
+        };
+        self.panel.opener_tip.show(page as usize, area, &what);
     }
 
-    pub(super) fn draw_opener(&self, dc: HDC, is_hot: bool) {
-        let Some(area) = self.opener() else { return };
-        let is_open = self.panel_height() > 0 && self.panel.page.get() == Page::Search;
+    pub(super) fn draw_openers(&self, dc: HDC, hot: Option<u16>) {
         let look = self.menu_look();
         let theme = look.theme();
         let fill = |area: RECT, colour: u32| unsafe {
@@ -338,21 +472,24 @@ impl App {
             FillRect(dc, &area, brush);
             let _ = DeleteObject(brush.into());
         };
-        if is_hot || is_open {
-            fill(area, theme.hover);
-        }
-        if is_open {
-            fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
-        }
-        let colour = if is_hot || is_open { theme.text } else { theme.muted };
-        let own = icons::colour(icons::SEARCH_FILES, theme.dark).filter(|_| look.coloured.get());
-        let left = look.scale(OPENER_PAD);
-        let icon = RECT { left, right: left + look.scale(OPENER_ICON), ..area };
-        let line = DT_SINGLELINE | DT_VCENTER;
-        unsafe {
-            write(dc, icons::SEARCH_FILES, look.small_icons, icon, own.unwrap_or(colour), line);
-            if area.right > icon.right + look.scale(EDGE) {
-                write(dc, NAME, look.font(), RECT { left: icon.right, ..area }, colour, line);
+        for (page, text, area) in self.openers() {
+            let is_open = self.panel_height() > 0 && self.is_page_shown(page);
+            let is_lit = is_open || hot == Some(opener_of(page));
+            if is_lit {
+                fill(area, theme.hover);
+            }
+            if is_open {
+                fill(RECT { bottom: area.top + look.scale(OPEN_LINE), ..area }, look.accent());
+            }
+            let colour = if is_lit { theme.text } else { theme.muted };
+            let sign = if page == Page::Search { icons::SEARCH_FILES } else { icons::CHANGES };
+            let own = icons::colour(sign, theme.dark).filter(|_| look.coloured.get());
+            let left = area.left + look.scale(OPENER_PAD);
+            let icon = RECT { left, right: left + look.scale(OPENER_ICON), ..area };
+            let line = DT_SINGLELINE | DT_VCENTER;
+            unsafe {
+                write(dc, sign, look.small_icons, icon, own.unwrap_or(colour), line);
+                write(dc, &text, look.font(), RECT { left: icon.right, ..area }, colour, line);
             }
         }
     }
@@ -361,33 +498,50 @@ impl App {
 
     /// Positions the panel below the text and what is in it.
     pub(super) fn arrange_panel(&self) {
-        let (panel, height) = (&self.panel, self.panel_height());
+        let (panel, height) = (&self.panel, self.high_panel());
+        let (is_wanted, is_moving) = (self.panel_height() > 0, self.sliding.panel.get().is_some());
         let is_full = self.settings.borrow().panel_full_width;
         let across = if is_full { 0..self.client().right } else { self.text_area() };
-        if height == 0 {
-            let had_focus = panel.has_focus();
+        let had_focus = !is_wanted && panel.has_focus();
+        if is_wanted || is_moving {
+            let (top, width) = (self.text_bottom(), across.end - across.start);
+            let seen = (self.client().bottom - self.scale(STATUS) - top).max(0);
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            let before = (panel.size().0, panel.height.replace(height));
+            unsafe {
+                let _ = SetWindowPos(panel.hwnd, None, across.start, top, width, seen, flags);
+            }
+            if self.sliding.is_frame.get() && before == (width, height) {
+                return;
+            }
+        } else {
             unsafe {
                 let _ = ShowWindow(panel.hwnd, SW_HIDE);
             }
-            if had_focus {
-                self.focus_document();
-            }
+        }
+        if had_focus {
+            self.focus_document();
+        }
+        if !is_wanted {
             return;
         }
-        let (top, width) = (self.text_bottom(), across.end - across.start);
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        unsafe {
-            let _ = SetWindowPos(panel.hwnd, None, across.start, top, width, height, flags);
-        }
         let look = self.menu_look();
-        let frame = self.panel_places().field;
-        panel.search.place_field(frame, &look);
         let is_search = panel.page.get() == Page::Search;
-        unsafe {
-            let had_focus = GetFocus() == panel.search.edit;
-            let _ = ShowWindow(panel.search.edit, if is_search { SW_SHOWNA } else { SW_HIDE });
-            if had_focus && !is_search {
-                let _ = SetFocus(Some(panel.hwnd));
+        let boxes = [
+            (panel.search.edit, self.panel_places().field, is_search),
+            (panel.replace.edit, self.replace_places().field, is_search && panel.replace.is_open()),
+        ];
+        for (edit, frame, is_shown) in boxes {
+            let (line, flags) = (look.text_height(), SWP_NOZORDER | SWP_NOACTIVATE);
+            let (left, right) = (frame.left + look.scale(ICON), frame.right - look.scale(8));
+            unsafe {
+                let had_focus = GetFocus() == edit;
+                let top = (frame.top + frame.bottom - line) / 2;
+                let _ = SetWindowPos(edit, None, left, top, (right - left).max(0), line, flags);
+                let _ = ShowWindow(edit, if is_shown { SW_SHOWNA } else { SW_HIDE });
+                if had_focus && !is_shown {
+                    let _ = SetFocus(Some(if is_search { panel.search.edit } else { panel.hwnd }));
+                }
             }
         }
         self.arrange_results();
@@ -395,10 +549,33 @@ impl App {
         panel.redraw();
     }
 
-    /// Below the row at the top.
+    /// Below the rows at the top, and above the line at the bottom.
     pub(super) fn panel_room(&self) -> RECT {
-        let (width, height) = self.panel.size();
-        RECT { left: 0, top: self.panel_top() + self.scale(EDGE), right: width, bottom: height }
+        let ((width, height), replace) = (self.panel.size(), &self.panel.replace);
+        let is_search = self.panel.page.get() == Page::Search;
+        let row = if is_search && replace.is_open() { self.scale(REPLACE_ROW) } else { 0 };
+        let told = if is_search && replace.told().is_some() { self.scale(TOLD) } else { 0 };
+        let top = self.panel_top() + row + self.scale(EDGE);
+        RECT { left: 0, top, right: width, bottom: (height - told).max(top) }
+    }
+
+    fn replace_places(&self) -> ReplacePlaces {
+        let look = self.menu_look();
+        // It doesn't get smaller while the matches are counted.
+        let button = look.text_width(&self.replace_button().0).max(look.text_width("Replace all 99"));
+        let top = self.panel_top() + look.scale(EDGE + 2);
+        let widths = [look.text_width(REPLACE) + look.scale(2), button];
+        replace_places(&self.panel_places(), top, self.panel.size().0, widths, |size| look.scale(size))
+    }
+
+    /// The line at the bottom, if there is one.
+    fn told_places(&self) -> Option<ToldPlaces> {
+        let replace = &self.panel.replace;
+        let told = replace.told().filter(|_| self.panel.page.get() == Page::Search)?;
+        let look = self.menu_look();
+        let undo = replace.can_take_back().then(|| look.text_width(UNDO));
+        let wide = look.text_width(&told.text) + look.scale(2);
+        Some(told_places(self.panel.size(), wide, undo, |size| look.scale(size)))
     }
 
     /// How high the row at the top is, with the line above it.
@@ -408,48 +585,26 @@ impl App {
 
     fn panel_places(&self) -> Places {
         let (look, room, line) = (self.menu_look(), self.tab_room(), self.scale(1).max(1));
-        let tabs = self.page_tabs(&look);
-        let name = match tabs.last() {
-            Some((_, _, right)) => right - look.scale(PAD),
-            None => look.text_width(NAME) + look.scale(2),
-        };
+        let name = look.text_width(&self.page_title()) + look.scale(2);
         places(self.panel.size().0, name, room.start + line..room.end + line, |size| self.scale(size))
     }
 
-    /// The names of the pages, and where they are. If there is only the search, it has no tab.
-    fn page_tabs(&self, look: &menu::Look) -> Vec<(Page, String, i32)> {
-        if !self.has_repository() && self.panel.page.get() == Page::Search {
-            return Vec::new();
-        }
-        let count = self.panel.review.count();
-        let changes = if count > 0 { format!("{CHANGES}  {count}") } else { CHANGES.to_string() };
-        let mut right = look.scale(EDGE);
-        let mut place = |page, name: String| {
-            right += look.text_width(&name) + 2 * look.scale(TAB_PAD);
-            (page, name, right)
-        };
-        vec![place(Page::Search, NAME.into()), place(Page::Changes, changes)]
+    fn page_title(&self) -> String {
+        self.title_of(self.panel.page.get())
     }
 
-    /// Where the tab of each page is. A narrow panel only has them on the page that has no other parts there.
-    fn tab_places(&self) -> Vec<(Page, String, RECT)> {
-        let (look, places) = (self.menu_look(), self.panel_places());
-        if places.name.is_none() && self.panel.page.get() == Page::Search {
-            return Vec::new();
+    fn title_of(&self, page: Page) -> String {
+        match (page, self.panel.review.count()) {
+            (Page::Search, _) => NAME.into(),
+            (Page::Changes, 0) => CHANGES.into(),
+            (Page::Changes, count) => format!("{CHANGES}  {count}"),
         }
-        let mut left = look.scale(EDGE);
-        let place = |(page, name, right): (Page, String, i32)| {
-            let area = RECT { left, right, ..places.count };
-            left = right;
-            (page, name, area)
-        };
-        self.page_tabs(&look).into_iter().map(place).collect()
     }
 
     fn review_places(&self) -> ReviewPlaces {
         let look = self.menu_look();
-        let start = self.page_tabs(&look).last().map_or(0, |(_, _, right)| *right);
-        review_places(&self.panel_places(), start, look.text_width(OPEN_FILE), |size| look.scale(size))
+        let name = look.text_width(&self.page_title()) + look.scale(2);
+        review_places(&self.panel_places(), name, look.text_width(OPEN_FILE), |size| look.scale(size))
     }
 
     fn panel_part_at(&self, x: i32, y: i32) -> Option<Part> {
@@ -458,12 +613,17 @@ impl App {
         }
         let is_in = |area: RECT| (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
         let places = self.panel_places();
-        if let Some((page, ..)) = self.tab_places().into_iter().find(|(_, _, area)| is_in(*area)) {
-            return Some(Part::Page(page));
-        }
         let mut parts = vec![(Part::More, places.more), (Part::Close, places.close)];
         match self.panel.page.get() {
-            Page::Search => parts.extend([(Part::Case, places.case), (Part::Word, places.word)]),
+            Page::Search => {
+                if let Some(told) = self.told_places() {
+                    parts.extend([(Part::Undo, told.undo), (Part::Forget, told.close), (Part::Told, told.text)]);
+                }
+                if self.panel.replace.is_open() {
+                    parts.push((Part::Replace, self.replace_places().button));
+                }
+                parts.extend([(Part::Case, places.case), (Part::Word, places.word), (Part::Arrow, places.arrow)]);
+            }
             Page::Changes if self.is_near_divider(x, y) => return Some(Part::Divider),
             Page::Changes if self.panel.review.count() > 0 => {
                 let own = self.review_places();
@@ -504,6 +664,23 @@ impl App {
             Some(Part::More) => panel.tip.show(3, places.more, "More"),
             Some(Part::Previous) => panel.tip.show(4, self.review_places().previous, "Previous change (Shift+Alt+F5)"),
             Some(Part::Next) => panel.tip.show(5, self.review_places().next, "Next change (Alt+F5)"),
+            Some(Part::Arrow) => {
+                let is_open = panel.replace.is_open();
+                let what = if is_open { "Hide the row to replace it" } else { "Replace (Ctrl+Shift+H)" };
+                panel.tip.show(7, places.arrow, what);
+            }
+            Some(Part::Replace) => {
+                panel.tip.show(8, self.replace_places().button, "Replace what is ticked, in all files (Ctrl+Enter)");
+            }
+            Some(part @ (Part::Told | Part::Undo | Part::Forget)) => {
+                let (Some(own), Some(told)) = (self.told_places(), panel.replace.told()) else { return };
+                match part {
+                    Part::Undo => panel.tip.show(9, own.undo, "Take this back in all files"),
+                    Part::Forget => panel.tip.show(10, own.close, "Close"),
+                    _ if !told.more.is_empty() => panel.tip.show(11, own.text, &told.more),
+                    _ => panel.tip.hide(),
+                }
+            }
             _ => panel.tip.hide(),
         }
     }
@@ -543,7 +720,7 @@ impl App {
     fn drag_panel_edge(&self, y: i32) {
         let height = self.panel.size().1 - y + self.panel.grip.get();
         let most = self.client().bottom - self.scale(STATUS) - self.top() - self.scale(TEXT);
-        let (least, dots) = (self.scale(LEAST), unsafe { GetDpiForWindow(self.hwnd) } as i32);
+        let (least, dots) = (self.least_panel(), unsafe { GetDpiForWindow(self.hwnd) } as i32);
         let wanted = (height.clamp(least, most.max(least)) * 96 + dots / 2) / dots;
         if self.settings.borrow().panel_height != wanted {
             self.settings.borrow_mut().panel_height = wanted;
@@ -568,6 +745,11 @@ impl App {
             WM_COMMAND if lparam.0 == panel.search.edit.0 as isize => {
                 if (wparam.0 >> 16) as u32 == EN_CHANGE {
                     self.search_typed();
+                }
+            }
+            WM_COMMAND if lparam.0 == panel.replace.edit.0 as isize => {
+                if (wparam.0 >> 16) as u32 == EN_CHANGE {
+                    self.replacement_typed();
                 }
             }
             WM_TIMER => self.search_waited(wparam.0),
@@ -643,14 +825,20 @@ impl App {
                     Some(Part::Case) => self.switch_search_option(true),
                     Some(Part::Word) => self.switch_search_option(false),
                     Some(Part::Close) => self.hide_panel(),
-                    Some(Part::Page(Page::Search)) => self.search_files(),
-                    Some(Part::Page(Page::Changes)) => self.show_changes(),
                     Some(Part::Previous) => self.step_in_review(false),
                     Some(Part::Next) => self.step_in_review(true),
                     Some(Part::Open) => self.open_reviewed(),
                     Some(Part::Commit) => self.commit(),
+                    Some(Part::Arrow) => self.switch_replace_row(),
+                    Some(Part::Replace) => self.replace_in_files(),
+                    Some(Part::Undo) => self.take_back_in_files(),
+                    Some(Part::Forget) => self.forget_replaced(),
+                    Some(Part::Told) => {}
                     // Beside the parts, such as in the frame around the box.
-                    None if panel.page.get() == Page::Search => panel.search.focus(false),
+                    None if panel.page.get() == Page::Search => {
+                        let is_low = panel.replace.is_open() && y >= self.panel_top();
+                        focus_box(if is_low { panel.replace.edit } else { panel.search.edit }, false);
+                    }
                     None => {}
                 }
             }
@@ -661,6 +849,19 @@ impl App {
             _ => return None,
         }
         Some(LRESULT(0))
+    }
+
+    /// A button of glass, or only its frame while it does nothing.
+    fn lay_button(&self, canvas: &mut Canvas, part: Part, area: RECT, is_on: bool) {
+        let (panel, look) = (&self.panel, self.menu_look());
+        let (theme, gloss, round) = (look.theme(), look.gloss(), Round::all(look.scale(ROUND)));
+        if !is_on {
+            return canvas.framed(area, round, look.scale(1).max(1), theme.border, &[theme.bar]);
+        }
+        gloss.lay_glass(canvas, area, round, panel.pressed.get() == Some(part), false, look.dpi);
+        if panel.hot.get() == Some(part) {
+            gloss.light_up(canvas, area, round, look.dpi);
+        }
     }
 
     fn paint_panel(&self) {
@@ -678,23 +879,15 @@ impl App {
         let (case, word) = panel.search.options();
         let round = Round::all(look.scale(ROUND));
         let is_search = panel.page.get() == Page::Search;
-        let (tabs, own) = (self.tab_places(), self.review_places());
+        let own = self.review_places();
         let has_files = !is_search && panel.review.count() > 0;
         let mut parts = vec![(Part::More, places.more, false), (Part::Close, places.close, false)];
         if is_search {
             parts.extend([(Part::Case, places.case, case), (Part::Word, places.word, word)]);
+            parts.push((Part::Arrow, places.arrow, false));
         } else if has_files {
             parts.extend([(Part::Previous, own.previous, false), (Part::Next, own.next, false)]);
             parts.push((Part::Open, own.open, false));
-        }
-        for (page, _, area) in &tabs {
-            if *page == panel.page.get() {
-                // As the button of the status bar that opens it.
-                canvas.fill(RECT { top: area.bottom - look.scale(OPEN_LINE), ..*area }, &[look.accent()]);
-            } else if panel.hot.get() == Some(Part::Page(*page)) {
-                let inner = RECT { left: area.left + pixel, right: area.right - pixel, ..places.close };
-                canvas.shape(inner, round, &[skin.hover.0], skin.hover.1);
-            }
         }
         for (part, area, is_on) in parts {
             if is_on {
@@ -709,19 +902,27 @@ impl App {
         if has_files {
             let writes = unsafe { GetFocus() } == panel.review.edit;
             look.draw_box(&mut canvas, commit.field, writes.then_some(gloss.accent));
-            let round = Round::all(look.scale(ROUND));
-            if can_commit {
-                let is_pressed = panel.pressed.get() == Some(Part::Commit);
-                gloss.lay_glass(&mut canvas, commit.button, round, is_pressed, false, look.dpi);
-                if panel.hot.get() == Some(Part::Commit) {
-                    gloss.light_up(&mut canvas, commit.button, round, look.dpi);
-                }
-            } else {
-                canvas.framed(commit.button, round, pixel, theme.border, &[theme.bar]);
-            }
+            self.lay_button(&mut canvas, Part::Commit, commit.button, can_commit);
         }
+        let (row, told, replace) = (self.replace_places(), self.told_places(), self.replace_button());
+        let can_replace = panel.replace.is_open() && is_search;
         if is_search {
             look.draw_box(&mut canvas, places.field, has_focus.then_some(gloss.accent));
+        }
+        if can_replace {
+            let writes = unsafe { GetFocus() } == panel.replace.edit;
+            look.draw_box(&mut canvas, row.field, writes.then_some(gloss.accent));
+            self.lay_button(&mut canvas, Part::Replace, row.button, replace.1);
+        }
+        if let Some(told) = &told {
+            canvas.fill(RECT { bottom: told.row.top + pixel, ..told.row }, &[theme.border]);
+            if panel.replace.can_take_back() {
+                let fill = if panel.hot.get() == Some(Part::Undo) { hover_colour(&look) } else { theme.bar };
+                canvas.framed(told.undo, round, pixel, field_border(theme), &[fill]);
+            }
+            if panel.hot.get() == Some(Part::Forget) {
+                canvas.shape(told.close, round, &[skin.hover.0], skin.hover.1);
+            }
         }
         let colour = |is_on: bool| if is_on { theme.text } else { theme.muted };
         let half = look.text_width("ab") / 2 + look.scale(1);
@@ -740,12 +941,8 @@ impl App {
             let before = SelectObject(dc, bitmap.into());
             canvas.show(dc);
             let line = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-            if tabs.is_empty() && let Some(name) = places.name {
-                write(dc, NAME, look.font(), name, theme.text, line);
-            }
-            for (page, name, area) in &tabs {
-                let is_on = *page == panel.page.get() || panel.hot.get() == Some(Part::Page(*page));
-                write(dc, name, look.font(), *area, colour(is_on), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            if let Some(name) = if is_search { places.name } else { Some(own.name) } {
+                write(dc, &self.page_title(), look.font(), name, theme.text, line);
             }
             write(dc, icons::MORE, look.icons, places.more, theme.muted, DT_CENTER | line);
             write(dc, icons::CLOSE, look.small_icons, places.close, theme.muted, DT_CENTER | line);
@@ -773,6 +970,22 @@ impl App {
                     write(dc, text, font, area, colour, format);
                 }
             };
+            let arrow = if can_replace { icons::DOWN } else { icons::RIGHT };
+            write(dc, arrow, look.small_icons, places.arrow, theme.muted, DT_CENTER | line);
+            if can_replace {
+                let icon = RECT { right: row.field.left + look.scale(ICON), ..row.field };
+                write(dc, icons::REPLACE, look.small_icons, icon, theme.muted, DT_CENTER | line);
+                if let Some(label) = row.label {
+                    write(dc, REPLACE, look.font(), label, theme.text, line);
+                }
+                let colour = if replace.1 { gloss.on_glass } else { theme.muted };
+                write(dc, &replace.0, look.font(), row.button, colour, DT_CENTER | line);
+            }
+            if let Some((own, told)) = told.zip(panel.replace.told()) {
+                write(dc, &told.text, look.font(), own.text, theme.text, line);
+                write(dc, UNDO, look.font(), own.undo, theme.text, DT_CENTER | line);
+                write(dc, icons::CLOSE, look.small_icons, own.close, theme.muted, DT_CENTER | line);
+            }
             write(dc, icons::FIND, look.small_icons, icon, theme.muted, DT_CENTER | line);
             write(dc, "Aa", look.font(), places.case, colour(case), DT_CENTER | line);
             write(dc, "ab", look.font(), places.word, colour(word), DT_CENTER | line);
@@ -809,15 +1022,35 @@ mod tests {
             let scale = |size: i32| size * dpi / 96;
             for width in [320, 400, 460, 580, 700, 2000] {
                 let places = places(scale(width), scale(42), 0..scale(30), scale);
-                let row = [places.field, places.case, places.word, places.count, places.more, places.close];
+                let Places { arrow, field, case, word, count, more, close, .. } = places;
+                let row = [arrow, field, case, word, count, more, close];
                 assert!(row.windows(2).all(|two| two[0].right <= two[1].left), "{width} at {dpi}: {places:?}");
-                assert!(places.name.is_none_or(|name| name.right < places.field.left));
+                assert!(places.name.is_none_or(|name| name.right < places.arrow.left));
                 assert_eq!(places.name.is_some(), width >= 460);
                 // "10,878 matches in 98 files" is seen where the box doesn't need the room.
                 let count = places.count.right - places.count.left;
                 assert!(count >= scale(170) || width < 580, "{width} at {dpi}: {count}");
                 assert!(places.close.right < scale(width) && places.field.right - places.field.left >= scale(110));
+
+                let own = replace_places(&places, scale(40), scale(width), [scale(46), scale(140)], scale);
+                assert_eq!((own.field.left, own.field.right), (places.field.left, places.field.right));
+                assert!(own.field.right < own.button.left && own.button.right < scale(width));
+                assert!(own.button.right - own.button.left >= scale(120), "{width} at {dpi}");
+                assert!(own.label.is_none_or(|label| label.left > 0 && label.right < own.field.left));
+                assert_eq!(own.label.is_some(), width >= 460);
             }
+        }
+    }
+
+    #[test]
+    fn the_button_to_take_it_back_is_beside_what_was_done() {
+        let scale = |size: i32| size * 3 / 2;
+        for (told, undo) in [(200, Some(40)), (5000, Some(40)), (5000, None), (0, None)] {
+            let own = told_places((900, 300), told, undo, scale);
+            assert_eq!((own.row.bottom, own.row.top), (300, 300 - scale(TOLD)));
+            assert!(own.text.left == scale(PAD) && own.text.right <= own.undo.left && own.undo.right < own.close.left);
+            assert_eq!(own.text.right - own.text.left == told, told < 900);
+            assert_eq!(own.undo.right > own.undo.left, undo.is_some());
         }
     }
 }

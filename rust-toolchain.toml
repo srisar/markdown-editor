@@ -1,0 +1,5 @@
+# The same Rust for everyone who builds Stryk, and on GitHub.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy"]

@@ -8,21 +8,42 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW, SW_SHOWNORMAL};
 use windows::core::{Error, HSTRING, PWSTR, Result, w};
 
-/// The files this program is offered for, as in `installer/stryk.iss`.
+use mdcore::languages::LANGUAGES;
+
+/// The files that aren't source code. The program is offered for these and for `source_endings`.
 pub const ENDINGS: [&str; 3] = [".md", ".markdown", ".txt"];
+
+/// Source files that Windows runs, or that open in a browser or as something else than a text. The program isn't
+/// registered for them at all: one button on the page of Windows' settings gives a program all files that are listed
+/// there, and with just an entry under "Open with", Windows asks at a double click instead of running a script. The
+/// right-click menu and "Choose another app" have the program for every file.
+const KEPT: [&str; 27] = [
+    ".bat", ".cmd", ".ps1", ".reg", ".inf", ".py", ".pyw", ".pl", ".rb", ".lua", ".sh", ".bash", ".vbs", ".html",
+    ".htm", ".xhtml", ".svg", ".rss", ".atom", ".kml", ".gpx", ".mts", ".ipynb", ".csproj", ".vbproj", ".fsproj",
+    ".vcxproj",
+];
 
 const APP: &str = "Stryk";
 const EXE: &str = "stryk.exe";
 // From the program's old name. Windows keeps the user's choice under these, so another name would undo it.
 const MARKDOWN: &str = "MarkdownEditor.Document";
 const TEXT: &str = "MarkdownEditor.Text";
+const SOURCE: &str = "Stryk.Source";
 const CAPABILITIES: &str = r"Software\Stryk\Capabilities";
 const REGISTERED: &str = r"Software\RegisteredApplications";
 /// Says that the user doesn't want the entry in the right-click menu, so that a setup doesn't bring it back.
 const MENU_SWITCH: &str = "RightClickMenu";
 
+/// The endings of all languages. To Windows, a name such as `.editorconfig` is one too.
+fn source_endings() -> impl Iterator<Item = String> {
+    LANGUAGES.iter().flat_map(|language| {
+        let names = language.names.iter().filter(|name| name.starts_with('.')).map(|name| name.to_string());
+        language.ends.iter().map(|end| format!(".{end}")).chain(names)
+    })
+}
+
 /// What the registry has to say for the program at `exe`: keys, names and values.
-fn entries(exe: &Path) -> Vec<(String, &'static str, String)> {
+fn entries(exe: &Path) -> Vec<(String, String, String)> {
     let exe = exe.display();
     let mut entries = vec![
         (REGISTERED.to_string(), APP, CAPABILITIES.to_string()),
@@ -30,7 +51,7 @@ fn entries(exe: &Path) -> Vec<(String, &'static str, String)> {
         (CAPABILITIES.to_string(), "ApplicationDescription", "Edits markdown, text and source code".to_string()),
         (CAPABILITIES.to_string(), "ApplicationIcon", format!("{exe},0")),
     ];
-    for (kind, name) in [(MARKDOWN, "Markdown document"), (TEXT, "Text document")] {
+    for (kind, name) in [(MARKDOWN, "Markdown document"), (TEXT, "Text document"), (SOURCE, "Source code")] {
         let key = format!(r"Software\Classes\{kind}");
         entries.extend([
             (key.clone(), "", name.to_string()),
@@ -40,15 +61,20 @@ fn entries(exe: &Path) -> Vec<(String, &'static str, String)> {
             (format!(r"{key}\shell\open\command"), "", format!("\"{exe}\" \"%1\"")),
         ]);
     }
-    for ending in ENDINGS {
-        let kind = if ending == ".txt" { TEXT } else { MARKDOWN };
-        entries.push((format!(r"{CAPABILITIES}\FileAssociations"), ending, kind.to_string()));
-        entries.push((format!(r"Software\Classes\{ending}\OpenWithProgids"), kind, String::new()));
-    }
     // With this, "Choose another app" has the program for every file.
     let key = format!(r"Software\Classes\Applications\{EXE}");
     entries.push((key.clone(), "FriendlyAppName", APP.to_string()));
     entries.push((format!(r"{key}\shell\open\command"), "", format!("\"{exe}\" \"%1\"")));
+    // Without this, `cscript` doesn't run a `.js` file that is opened by the program.
+    entries.push((format!(r"Software\Classes\{SOURCE}\ScriptEngine"), "", "JScript".to_string()));
+    let mut entries: Vec<_> = entries.into_iter().map(|(key, name, value)| (key, name.to_string(), value)).collect();
+    let kinds = ENDINGS.map(|ending| (ending.to_string(), if ending == ".txt" { TEXT } else { MARKDOWN }));
+    for (ending, kind) in kinds.into_iter().chain(source_endings().map(|ending| (ending, SOURCE))) {
+        if !KEPT.contains(&ending.as_str()) {
+            entries.push((format!(r"Software\Classes\{ending}\OpenWithProgids"), kind.to_string(), String::new()));
+            entries.push((format!(r"{CAPABILITIES}\FileAssociations"), ending, kind.to_string()));
+        }
+    }
     entries
 }
 
@@ -155,7 +181,18 @@ fn installed() -> Result<PathBuf> {
 /// Tells Windows which files the program opens, and shows the page where the user can choose it for them.
 pub fn choose(owner: HWND) -> Result<()> {
     for (key, name, value) in entries(&installed()?) {
-        write(&key, name, &value)?;
+        write(&key, &name, &value)?;
+    }
+    for ending in KEPT {
+        // Versions before 0.77.1 wrote these.
+        let places = [
+            (format!(r"{CAPABILITIES}\FileAssociations"), ending),
+            (format!(r"Software\Classes\{ending}\OpenWithProgids"), SOURCE),
+        ];
+        for (key, name) in places {
+            let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+            remove(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name) })?;
+        }
     }
     remove_old_name();
     unsafe {
@@ -203,7 +240,7 @@ mod tests {
             found[0].2.clone()
         };
         let capabilities = find(REGISTERED, APP);
-        for ending in ENDINGS {
+        for ending in ENDINGS.into_iter().chain([".rs", ".js", ".editorconfig"]) {
             let kind = find(&format!(r"{capabilities}\FileAssociations"), ending);
             assert_eq!(find(&format!(r"Software\Classes\{ending}\OpenWithProgids"), &kind), "");
             let command = find(&format!(r"Software\Classes\{kind}\shell\open\command"), "");
@@ -212,13 +249,43 @@ mod tests {
     }
 
     #[test]
+    fn what_windows_runs_is_left_alone() {
+        for (key, name, _) in entries(Path::new("stryk.exe")) {
+            let is_kept = |ending: &&str| name == **ending || key.contains(&format!(r"\{ending}\"));
+            assert!(!KEPT.iter().any(|ending| is_kept(&ending)), "{key} | {name}");
+        }
+    }
+
+    #[test]
     fn the_installer_writes_the_same() {
         let script = include_str!("../installer/stryk.iss");
         let quoted = |text: &str| text.replace('"', "\"\"");
         let exe = Path::new(r"{app}\{#AppExe}");
-        for (key, name, value) in entries(exe).into_iter().chain(menu_entries("Software", exe)) {
+        // The source files are in a loop there.
+        let listed = |name: &str| -> Vec<&str> {
+            let start = format!("#define {name} \"");
+            let line = script.lines().find_map(|line| line.strip_prefix(&start)).unwrap();
+            line.trim_end_matches('"').split(' ').collect()
+        };
+        let sources: Vec<String> = source_endings().collect();
+        assert_eq!(listed("Sources"), sources, "write this there: {}", sources.join(" "));
+        assert_eq!(listed("Kept"), KEPT);
+        assert!(KEPT.iter().all(|ending| sources.iter().any(|source| source == ending)));
+        // Those are taken out of the list again.
+        let skipped = "#if Pos(\" \" + Ending + \" \", \" \" + Kept + \" \") == 0";
+        assert!(script.lines().any(|line| line.trim() == skipped));
+        let menu = menu_entries("Software", exe).into_iter().map(|(key, name, value)| (key, name.to_string(), value));
+        for (key, name, value) in entries(exe).into_iter().chain(menu) {
+            let source = sources.iter().find(|ending| **ending == name || key.contains(&format!(r"\{ending}\")));
+            let (key, name) = match source {
+                Some(ending) => {
+                    (key.replace(&format!(r"\{ending}\"), r"\{#Ending}\"), name.replace(ending, "{#Ending}"))
+                }
+                None => (key, name),
+            };
             let line = script.lines().find(|line| {
                 let line = line.replace("{#FileType}", MARKDOWN).replace("{#TextType}", TEXT);
+                let line = line.replace("{#SourceType}", SOURCE);
                 let line = line.replace("{#Capabilities}", CAPABILITIES).replace("{#AppName}", APP);
                 let line = line.replace(r"Applications\{#AppExe}", &format!(r"Applications\{EXE}"));
                 let has_name = if name.is_empty() {
@@ -231,6 +298,11 @@ mod tests {
                     && line.contains(&format!("ValueData: \"{}\"", quoted(&value)))
             });
             assert!(line.is_some(), "{key} | {name} | {value}");
+        }
+        // With a tick, the setup makes the program the one that opens these files.
+        for ending in ENDINGS {
+            let kind = if ending == ".txt" { "{#TextType}" } else { "{#FileType}" };
+            assert!(script.contains(&format!("SetOpener('{ending}', '{kind}', 'openfiles');")), "{ending}");
         }
     }
 

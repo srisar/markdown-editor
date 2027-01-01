@@ -1,5 +1,5 @@
 //! Suggests words while something is written, see `mdcore::completion`.
-use mdcore::completion::{Letters, suggest};
+use mdcore::completion::{Letters, Source, suggest};
 use mdcore::languages::Look;
 use mdcore::web::{Words, words_at};
 
@@ -27,11 +27,20 @@ pub(super) struct Completing {
     closed: Cell<Option<(usize, usize)>>,
 }
 
+/// What the letters of a word can be in such a text.
+pub(super) fn letters_of(kind: Kind) -> Letters {
+    Letters { dash: matches!(kind, Kind::Code(language) if language.has_dashes()) }
+}
+
 impl App {
     /// Suggests words after a letter was written.
     pub(super) fn suggest_while_writing(&self) {
         let own = &self.completing;
         let is_asked = own.list.is_open() && own.is_asked.get();
+        if self.settings.borrow().suggest_words && self.settings.borrow().suggest_from_tabs {
+            // With the first letter, so that they are there when they are needed.
+            self.words_of_tabs(false);
+        }
         if is_asked || self.settings.borrow().suggest_words {
             self.suggest_words(is_asked, is_asked as usize);
         }
@@ -69,7 +78,7 @@ impl App {
             Kind::Code(language) => Some(language),
             _ => None,
         };
-        let letters = Letters { dash: language.is_some_and(Language::has_dashes) };
+        let letters = letters_of(kind);
         let first = caret.saturating_sub(AROUND);
         let before = self.text_around(first..caret);
         let before = letters.whole(&before, first > 0, false);
@@ -96,7 +105,11 @@ impl App {
             return false;
         }
         let is_loose = language.is_some_and(Language::ignores_case);
-        let found = suggest(letters, before, after, typed, words.iter(), is_loose, words.is_exact);
+        let has_tabs = self.settings.borrow().suggest_from_tabs;
+        let tabs = if has_tabs { self.words_of_tabs(is_asked) } else { Vec::new() };
+        let of_tabs = tabs.iter().filter_map(|words| words.get()).flatten().map(|word| (&**word, Source::Tab));
+        let known = words.iter().map(|word| (word, Source::Language)).chain(of_tabs);
+        let found = suggest(letters, before, after, typed, known, is_loose, words.is_exact);
         if found.is_empty() {
             return false;
         }

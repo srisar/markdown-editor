@@ -1,7 +1,7 @@
 //! The small list below a word that is being written. The keyboard stays in the text, which tells the list what to do.
 use std::cell::{Cell, OnceCell, RefCell};
 
-use mdcore::completion::Suggestion;
+use mdcore::completion::{Source, Suggestion};
 use mdcore::minimap::Scroll;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -311,8 +311,11 @@ impl Window {
         };
         for (index, (row, one)) in rows {
             let (area, is_chosen) = (area(index), row == self.chosen.get());
-            let icon = if one.is_language { icons::CODE } else { icons::TEXT_STYLE };
-            let colour = if one.is_language { theme.keyword } else { gloss.muted };
+            let (icon, colour) = match one.source {
+                Source::Text => (icons::TEXT_STYLE, gloss.muted),
+                Source::Language => (icons::CODE, theme.keyword),
+                Source::Tab => (icons::FILES, gloss.muted),
+            };
             let place = RECT { left: look.scale(EDGE), right: look.scale(ICONS), ..area };
             write(icon, look.small_icons, place, if is_chosen { gloss.on_glass } else { colour }, DT_CENTER);
             let mut right = area.right - look.scale(SIDE);
