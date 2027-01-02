@@ -116,11 +116,12 @@ const LEFT: i32 = SIDE + PAD;
 const HELP: i32 = 22;
 /// Where the boxes start.
 const TOP: i32 = PAD - 4 + HELP + 10;
-/// A box: the row with the name of its group, one with a button, what is below the last one, and what is around rows.
-const HEAD: i32 = 34;
-const ROW: i32 = 29;
-const END: i32 = 4;
-const AROUND: i32 = 3;
+/// A box: the part with the name of its group, a row with a button, and what is around both, on all sides. These and all
+/// other places of boxes are even, so that what is around rows is the same everywhere at 150 % too.
+const HEAD: i32 = 36;
+const ROW: i32 = 28;
+const AROUND: i32 = 4;
+const BELOW_HEAD: i32 = 2;
 /// Between boxes.
 const GAP: i32 = 12;
 /// In a row: the square with the tick, the icon, and the name.
@@ -146,7 +147,16 @@ const PAGES: [(&str, &str); 4] = [
 ];
 
 fn box_height(buttons: usize) -> i32 {
-    HEAD + buttons as i32 * ROW + END
+    HEAD + AROUND + buttons as i32 * ROW + AROUND
+}
+
+/// Where the row with the name is in a box. It reaches a little below what is drawn, see `draw_item`.
+fn head_area([left, top, width, _]: [i32; 4]) -> [i32; 4] {
+    [left + AROUND, top + AROUND, width - 2 * AROUND, HEAD - 2 * AROUND + BELOW_HEAD]
+}
+
+fn row_area([left, top, width, _]: [i32; 4], index: i32) -> [i32; 4] {
+    [left + AROUND, top + HEAD + AROUND + index * ROW, width - 2 * AROUND, ROW]
 }
 
 /// The column and the top of each box with this many buttons. Each goes below the column that is shorter so far.
@@ -209,7 +219,7 @@ pub fn show(
     owner: HWND, look: Look, pages: [Vec<Choice>; 4], page: usize, hidden: Vec<String>, apply: &dyn Fn(&[String]),
 ) -> Result<()> {
     let widest = pages.iter().flatten().map(|button| look.text_width(button.name)).max().unwrap_or(0);
-    let column = (widest * 96 / look.dpi + 3 + TEXT + 8 + 2 * AROUND).clamp(LEAST, MOST);
+    let column = (widest * 96 / look.dpi + 3 + TEXT + 8 + 2 * AROUND).clamp(LEAST, MOST) / 2 * 2;
     let pages = pages.map(|buttons| groups(buttons, column));
     let inner = 2 * column + GAP;
     let width = LEFT + inner + PAD;
@@ -232,13 +242,10 @@ pub fn show(
     for (index, page) in chooser.pages.iter().enumerate() {
         let (part, mut next) = (PART * (index as i32 + 1), 0);
         for (number, group) in page.iter().enumerate() {
-            let [left, top, width, _] = group.area;
-            let (left, width) = (left + AROUND, width - 2 * AROUND);
             let text = chooser.spoken(&Row::Group(group));
-            let head = [left, top + AROUND, width, HEAD - 2 * AROUND];
-            dialog.sample(part + GROUP + number as i32, &text, head)?;
+            dialog.sample(part + GROUP + number as i32, &text, head_area(group.area))?;
             for (row, button) in group.buttons.iter().enumerate() {
-                let area = [left, top + HEAD + 1 + row as i32 * ROW, width, ROW];
+                let area = row_area(group.area, row as i32);
                 dialog.sample(part + next, &chooser.spoken(&Row::Button(button)), area)?;
                 next += 1;
             }
@@ -325,8 +332,9 @@ impl Content for Chooser<'_> {
         let line = look.scale(1).max(1);
         for group in &self.pages[self.page.get()] {
             let [left, top, width, height] = group.area;
+            let (right, bottom, head) = (look.scale(left + width), look.scale(top + height), look.scale(top + HEAD));
             let (left, top) = (look.scale(left), look.scale(top));
-            let (width, height, head) = (look.scale(width), look.scale(height), look.scale(HEAD));
+            let (width, height, head) = (right - left, bottom - top, head - top);
             let whole = RECT { left: 0, top: 0, right: width, bottom: height };
             let mut canvas = Canvas::new(width, height);
             canvas.fill(whole, &[theme.editor]);
@@ -359,17 +367,23 @@ impl Content for Chooser<'_> {
     /// A row with its tick. That of a group also says how many of its buttons are shown.
     fn draw_item(&self, dialog: &Dialog, item: &DRAWITEMSTRUCT) {
         let Some(row) = self.row(item.CtlID as i32) else { return };
-        let (look, theme, area) = (&dialog.look, dialog.look.theme(), item.rcItem);
+        let (look, theme, mut area) = (&dialog.look, dialog.look.theme(), item.rcItem);
+        let line = look.scale(1).max(1);
+        let whole = area;
+        if let Row::Group(_) = row {
+            // As far from the line below it as from the one above.
+            area.bottom += line - look.scale(BELOW_HEAD);
+        }
         let has_focus = item.itemState.0 & (ODS_FOCUS.0 | ODS_NOFOCUSRECT.0) == ODS_FOCUS.0;
         let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
         let is_hot = dialog.is_hot(item.hwndItem) || pressed;
         let behind = if let Row::Group(_) = row { theme.bar } else { theme.editor };
         let fill = if is_hot { theme.hover } else { behind };
-        let mut canvas = Canvas::new(area.right, area.bottom);
-        canvas.fill(area, &[behind]);
+        let mut canvas = Canvas::new(whole.right, whole.bottom);
+        canvas.fill(whole, &[behind]);
         let round = Round::all(look.scale(4));
         if has_focus {
-            canvas.framed(area, round, look.scale(1).max(1), look.accent(), &[fill]);
+            canvas.framed(area, round, line, look.accent(), &[fill]);
         } else {
             canvas.shape(area, round, &[fill], 256);
         }
@@ -487,8 +501,29 @@ mod tests {
     }
 
     #[test]
+    fn there_is_as_much_on_all_sides_of_the_rows() {
+        for dpi in [96, 120, 144, 168, 192, 240] {
+            let scale = |size: i32| size * dpi / 96;
+            let line = scale(1).max(1);
+            for (left, top) in [(LEFT, TOP), (LEFT + LEAST + GAP, TOP + box_height(3) + GAP)] {
+                let area = [left, top, LEAST, box_height(4)];
+                let (first, last) = (row_area(area, 0), row_area(area, 3));
+                // From the lines around them, which are inside the box, and the one below the name.
+                let gaps = [
+                    scale(first[0]) - scale(left) - line,
+                    scale(left + LEAST) - line - scale(first[0] + first[2]),
+                    scale(first[1]) - scale(top + HEAD) - line,
+                    scale(top + area[3]) - line - scale(last[1] + last[3]),
+                ];
+                let (least, most) = (gaps.iter().min().unwrap(), gaps.iter().max().unwrap());
+                assert!(most - least <= i32::from(dpi % 48 != 0) && *least >= 3, "{dpi}: {gaps:?}");
+            }
+        }
+    }
+
+    #[test]
     fn boxes_go_where_there_is_more_room() {
-        let box_ = |buttons: i32| HEAD + buttons * ROW + END;
+        let box_ = |buttons: i32| HEAD + 2 * AROUND + buttons * ROW;
         let places = columns(&[4, 5, 1, 4]);
         let below = |buttons: i32| box_(buttons) + GAP;
         assert_eq!(places, [(0, 0), (1, 0), (0, below(4)), (1, below(5))]);
