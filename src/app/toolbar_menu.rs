@@ -39,14 +39,14 @@ impl App {
         let mut menu = Menu::new()?;
         if let Some((_, name)) = button {
             menu.item(cmd::HIDE_BUTTON, &format!("Hide “{name}”"), true, false);
+            menu.separator();
         }
-        menu.item(cmd::CHOOSE_BUTTONS, "Choose buttons…", true, false);
-        menu.separator();
         menu.item(cmd::TOOLBAR, "Row with tools", self.toolbar.has_tools(), self.settings.borrow().toolbar);
         self.add_group_names(&mut menu);
         menu.separator();
         self.add_themes(&mut menu)?;
         self.add_coloured_icons(&mut menu);
+        menu.item(cmd::CHOOSE_BUTTONS, "Choose buttons…", true, false);
         match (menu.show(self.hwnd, at.x, at.y, &look), button) {
             (Some(cmd::HIDE_BUTTON), Some((command, name))) => {
                 let mut names = self.settings.borrow().hidden_buttons.clone();
