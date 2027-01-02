@@ -379,7 +379,7 @@ A click on the line endings or the encoding in the status bar changes them.
 ## How it looks
 
 **Appearance > Theme** has two themes for the bars, menus and windows: **Glossy** and **Matte**. Both can be light or
-dark, or follow Windows. **Group names** shows what the groups in the second row of the toolbar are called.
+dark, or follow Windows. **Appearance > Group names** shows what the groups in the second row of the toolbar are called.
 
 **File > Settings > Theme** has all of this too, and eight colours for what is chosen or turned on. Each theme keeps its
 own colour.

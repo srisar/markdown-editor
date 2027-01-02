@@ -563,7 +563,7 @@ impl SettingsWindow<'_> {
         dialog.redraw();
     }
 
-    /// Which colour is chosen for the style.
+    /// Which colour is chosen for the theme.
     fn show_colours(&self, dialog: &Dialog) {
         let accent = self.settings.borrow().accent();
         for (index, (_, other)) in Accent::ALL.iter().enumerate() {
