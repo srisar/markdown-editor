@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::canvas::{Canvas, Round, inside};
+use crate::canvas::{Canvas, Round, inside, mix};
 use crate::gloss;
 use crate::icons;
 use crate::menu::{self, Look};
@@ -30,6 +30,8 @@ pub const FIELD: i32 = 30;
 const PAGE_TEXT: i32 = 40;
 /// The control number of all lines of help.
 const HELP: i32 = -2;
+/// The same for the text of a bar that says something good to know.
+const INFO: i32 = -3;
 /// The glass of a sample.
 const SAMPLE: [i32; 2] = [42, 28];
 /// The part of a table's row that takes the row out.
@@ -554,6 +556,32 @@ impl Dialog {
     pub fn help(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
         // SS_ENDELLIPSIS: with a wide font, it can be too long.
         self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x4000, HELP, self.area(left, top, width, height))
+    }
+
+    /// The text of a bar with something good to know. `paint_info` draws the bar at the same place.
+    pub fn info(&self, text: &str, [left, top, width, height]: [i32; 4]) -> Result<HWND> {
+        let area = self.area(left + 34, top + 4, width - 34 - 10, height - 8);
+        self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x4000, INFO, area)
+    }
+
+    /// The colour of the sign in such a bar, and what is behind the text.
+    fn info_colours(&self) -> [u32; 2] {
+        let theme = self.look.theme();
+        [theme.alerts[0], mix(theme.editor, theme.alerts[0], 30)]
+    }
+
+    pub fn paint_info(&self, dc: HDC, [left, top, width, height]: [i32; 4]) {
+        let (look, [sign, fill]) = (&self.look, self.info_colours());
+        let (left, top, right, bottom) =
+            (look.scale(left), look.scale(top), look.scale(left + width), look.scale(top + height));
+        let whole = RECT { left: 0, top: 0, right: right - left, bottom: bottom - top };
+        let mut canvas = Canvas::new(whole.right, whole.bottom);
+        canvas.fill(whole, &[look.theme().editor]);
+        let border = mix(look.theme().editor, sign, 110);
+        canvas.framed(whole, Round::all(look.scale(6)), look.scale(1).max(1), border, &[fill]);
+        canvas.show_at(dc, left, top);
+        let icon = RECT { left: left + look.scale(6), top, right: left + look.scale(32), bottom };
+        self.write(dc, icons::NOTE, icon, look.icons, sign, DT_CENTER);
     }
 
     /// The same, up to the right edge.
@@ -1178,7 +1206,15 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let dc = HDC(wparam.0 as _);
                 let theme = dialog.look.theme();
-                let is_help = GetDlgCtrlID(HWND(lparam.0 as _)) == HELP;
+                let id = GetDlgCtrlID(HWND(lparam.0 as _));
+                if id == INFO {
+                    let [_, fill] = dialog.info_colours();
+                    SetTextColor(dc, COLORREF(bgr(theme.text) as u32));
+                    SetBkColor(dc, COLORREF(bgr(fill) as u32));
+                    SetDCBrushColor(dc, COLORREF(bgr(fill) as u32));
+                    return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
+                }
+                let is_help = id == HELP;
                 SetTextColor(dc, COLORREF(bgr(if is_help { theme.muted } else { theme.text }) as u32));
                 SetBkColor(dc, COLORREF(bgr(theme.editor) as u32));
                 return LRESULT(dialog.background.get().0 as isize);

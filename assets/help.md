@@ -244,7 +244,7 @@ files that have it, also of text that isn't saved yet. If a word is selected, it
 
 | To | Press |
 | --- | --- |
-| Search in all files | Ctrl+Shift+F, or click **Search** in the status bar |
+| Search in all files | Ctrl+Shift+F, or click **Find in files** in the toolbar or **Search** in the status bar |
 | Select a line, and go there | Up and Down, Enter |
 | Go to the next or previous line, also from the text | F4, Shift+F4 |
 | Match case, or whole words only | Alt+C, Alt+W |
@@ -310,6 +310,7 @@ or close the window. **View > Always on top** does the same.
 | To | Press |
 | --- | --- |
 | Undo, redo | Ctrl+Z, Ctrl+Y |
+| Bring back the text as it was when you opened it | **Revert** in the toolbar, or in the **Edit** menu |
 | Copy a line below itself | Ctrl+D |
 | Move a line up or down | Alt+Up, Alt+Down |
 | Go to a heading, a function or a line | Ctrl+G, or click the line in the status bar |

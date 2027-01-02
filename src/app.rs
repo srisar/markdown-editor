@@ -238,6 +238,8 @@ pub struct App {
     status_hot: Cell<Option<u16>>,
     /// Whether the small window for a line is open.
     asks_line: Cell<bool>,
+    /// While looking for the text as it was when it was opened, which changes nothing in the end.
+    looks_back: Cell<bool>,
     /// Whether the mouse is on the three dots of a folded block.
     on_dots: Cell<bool>,
     dragging_splitter: Cell<bool>,
@@ -392,6 +394,7 @@ pub fn run() -> Result<()> {
             hidden: Hidden::read(&settings.hidden_buttons),
             on_top: false,
             asks_line: false,
+            searches: false,
             find: Shown::Closed,
             case: false,
             word: false,
@@ -432,6 +435,7 @@ pub fn run() -> Result<()> {
             status: RefCell::default(),
             status_hot: Cell::new(None),
             asks_line: Cell::new(false),
+            looks_back: Cell::new(false),
             on_dots: Cell::new(false),
             saved_encoding: Cell::new(Encoding::Utf8),
             is_converted: Cell::new(false),
@@ -1177,6 +1181,7 @@ impl App {
             on_top: self.is_on_top(),
             asks_line: self.asks_line.get(),
             find: self.find.shown.get(),
+            searches: self.is_page_shown(panel::Page::Search),
             case: self.find.case.get(),
             word: self.find.word.get(),
             found: !self.find.matches.borrow().is_empty(),
@@ -2110,9 +2115,45 @@ impl App {
         self.update_status();
     }
 
-    /// Undoes or redoes the last change.
-    fn undo(&self, message: u32) {
-        self.sci.send(message, 0, 0);
+    /// Undoes or redoes the last change, or takes back all of them.
+    fn go_back(&self, command: u16) {
+        match command {
+            cmd::UNDO => self.sci.send(SCI_UNDO, 0, 0),
+            cmd::REDO => self.sci.send(SCI_REDO, 0, 0),
+            _ => return self.revert(),
+        };
+        self.follow_line_ends();
+    }
+
+    /// Brings back the text as it was when the file was opened. That is one step, which can be undone like others.
+    fn revert(&self) {
+        if self.sci.send(SCI_CANUNDO, 0, 0) == 0 {
+            return;
+        }
+        self.looks_back.set(true);
+        let (first, is_saved) = self.sci.first_text();
+        self.looks_back.set(false);
+        let len = self.sci.len();
+        let part = self.sci.with_text(|text| match text {
+            _ if text == first => None,
+            // Damaged text has other places.
+            _ if text.len() != len => Some((0..len, 0..first.len())),
+            _ => Some(mdcore::changes::different_part(text, &first)),
+        });
+        let Some((place, with)) = part else {
+            return self.notify("The text is as it was when you opened the file");
+        };
+        self.sci.replace(place, &first[with]);
+        if is_saved {
+            self.sci.send(SCI_SETSAVEPOINT, 0, 0);
+        }
+        let caret = self.sci.selection().end;
+        self.sci.select(caret..caret);
+        self.follow_line_ends();
+        self.notify("The text is as it was when you opened the file. Undo brings your changes back");
+    }
+
+    fn follow_line_ends(&self) {
         // The line ends come back, but not which ones new lines get.
         if self.is_converted.get()
             && let Some(eol) = self.sci.with_text(text::detect_eol)
@@ -2334,6 +2375,7 @@ impl App {
             };
             menu.item(cmd::UNDO, "Undo\tCtrl+Z", can_undo, false);
             menu.item(cmd::REDO, "Redo\tCtrl+Y", !in_field && can(SCI_CANREDO), false);
+            menu.item(cmd::REVERT, "Revert to the opened text", !in_field && can_undo, false);
             menu.separator();
             menu.item(cmd::CUT, "Cut\tCtrl+X", in_field || (editing && can_cut), false);
         }
@@ -2739,6 +2781,7 @@ impl App {
             cmd::FIND_FILE => self.start_finding(),
             cmd::SEARCH_FILES => self.search_files(),
             cmd::REPLACE_FILES => self.ask_what_to_replace(),
+            cmd::REVERT => self.go_back(command),
             cmd::PANEL_FULL_WIDTH | cmd::PANEL_TEXT_WIDTH => {
                 self.set_panel_width(command == cmd::PANEL_FULL_WIDTH);
             }
@@ -2836,8 +2879,7 @@ impl App {
             }
             // The rest change the text, which must not happen while it is hidden.
             _ if self.view() == View::Preview => {}
-            cmd::UNDO => self.undo(SCI_UNDO),
-            cmd::REDO => self.undo(SCI_REDO),
+            cmd::UNDO | cmd::REDO => self.go_back(command),
             cmd::CUT => self.copy(true),
             cmd::PASTE => {
                 if !self.paste_files_or_picture() {
@@ -2917,6 +2959,7 @@ impl App {
                     self.insert_emoji(notification.position as usize - 1, found);
                 }
             }
+            SCN_SAVEPOINTREACHED | SCN_SAVEPOINTLEFT if self.looks_back.get() => {}
             SCN_SAVEPOINTREACHED | SCN_SAVEPOINTLEFT => self.update_title(),
             SCN_UPDATEUI => {
                 self.update_status();
@@ -3166,7 +3209,11 @@ impl App {
                 } else if let Some(command) = self.toolbar.command_at(x, y) {
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
-                    self.command(if closes { cmd::FIND_CLOSE } else { command });
+                    match command {
+                        _ if closes => self.command(cmd::FIND_CLOSE),
+                        cmd::SEARCH_FILES => self.use_opener(panel::Page::Search),
+                        _ => self.command(command),
+                    }
                 } else if let Some(command) = self.status_at(x, y) {
                     match command {
                         cmd::SEARCH_FILES => self.use_opener(panel::Page::Search),

@@ -119,7 +119,7 @@ impl Sci {
         self.send(SCI_SETTECHNOLOGY, SC_TECHNOLOGY_DIRECTWRITE as usize, 0);
         self.send(SCI_SETBUFFEREDDRAW, 0, 0);
         self.send(SCI_SETCODEPAGE, SC_CP_UTF8 as usize, 0);
-        self.send(SCI_SETMODEVENTMASK, (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT) as usize, 0);
+        self.tell_changes(true);
         self.send(SCI_SETLAYOUTCACHE, SC_CACHE_PAGE as usize, 0);
         self.send(SCI_SETMULTIPLESELECTION, 1, 0);
         self.send(SCI_SETADDITIONALSELECTIONTYPING, 1, 0);
@@ -297,6 +297,32 @@ impl Sci {
         self.send(SCI_EMPTYUNDOBUFFER, 0, 0);
         self.send(SCI_SETSAVEPOINT, 0, 0);
         self.send(SCI_SETSEL, 0, 0);
+    }
+
+    /// Whether changes of the text are reported.
+    fn tell_changes(&self, tell: bool) {
+        let events = if tell { SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT } else { 0 };
+        self.send(SCI_SETMODEVENTMASK, events as usize, 0);
+    }
+
+    /// The text before all that can be undone, and whether that is what was saved last. The undo history has it, so it
+    /// needs no memory of its own. Afterwards, everything is as before.
+    pub fn first_text(&self) -> (String, bool) {
+        let (selected, top) = (self.selected(), self.send(SCI_GETFIRSTVISIBLELINE, 0, 0));
+        self.tell_changes(false);
+        let mut steps = 0;
+        while self.send(SCI_CANUNDO, 0, 0) != 0 {
+            self.send(SCI_UNDO, 0, 0);
+            steps += 1;
+        }
+        let first = (self.with_text(str::to_string), self.send(SCI_GETMODIFY, 0, 0) == 0);
+        for _ in 0..steps {
+            self.send(SCI_REDO, 0, 0);
+        }
+        self.tell_changes(true);
+        self.select_again(&selected);
+        self.send(SCI_SETFIRSTVISIBLELINE, top as usize, 0);
+        first
     }
 
     pub fn selection(&self) -> Range<usize> {

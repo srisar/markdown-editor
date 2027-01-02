@@ -150,6 +150,8 @@ pub struct State {
     pub asks_line: bool,
     /// The bar for Find and Replace: its options, and whether anything was found.
     pub find: Shown,
+    /// Whether the panel with the search in all files is open.
+    pub searches: bool,
     pub case: bool,
     pub word: bool,
     pub found: bool,
@@ -203,6 +205,9 @@ impl Button {
     }
 
     fn tip(&self) -> String {
+        if self.command == cmd::REVERT {
+            return "Revert to the text as it was when you opened the file".to_string();
+        }
         if self.keys.is_empty() { self.name.to_string() } else { format!("{} ({})", self.name, self.keys) }
     }
 }
@@ -278,6 +283,7 @@ fn window_buttons(state: &State, is_narrow: bool) -> Vec<Group> {
         ("History", vec![
             button(cmd::UNDO, Icon(icons::UNDO), "Undo", "Ctrl+Z", state.undo),
             button(cmd::REDO, Icon(icons::REDO), "Redo", "Ctrl+Y", state.redo),
+            button(cmd::REVERT, Icon(icons::REVERT), "Revert", "", state.undo),
         ]),
         ("Search", vec![
             Button {
@@ -287,6 +293,10 @@ fn window_buttons(state: &State, is_narrow: bool) -> Vec<Group> {
             Button {
                 active: state.find == Shown::Replace,
                 ..button(cmd::REPLACE, Icon(icons::REPLACE), "Replace…", "Ctrl+H", true)
+            },
+            Button {
+                active: state.searches,
+                ..button(cmd::SEARCH_FILES, Icon(icons::SEARCH_FILES), "Find in files…", "Ctrl+Shift+F", true)
             },
         ]),
     ];
@@ -966,6 +976,7 @@ mod tests {
             hidden: Hidden::default(),
             on_top: false,
             asks_line: false,
+            searches: false,
             find: Shown::Replace,
             case: false,
             word: false,
@@ -1096,7 +1107,8 @@ mod tests {
             row.iter().skip(8).filter(|button| button.enabled).map(|button| button.command).collect()
         };
         let state = State { undo: true, redo: true, ..state() };
-        let (undo, search) = ([cmd::UNDO, cmd::REDO], [cmd::FIND, cmd::REPLACE]);
+        let undo = [cmd::UNDO, cmd::REDO, cmd::REVERT];
+        let search = [cmd::FIND, cmd::REPLACE, cmd::SEARCH_FILES];
         let clipboard = [cmd::CUT, cmd::COPY, cmd::PASTE];
         assert_eq!(commands(state, false), [&undo[..], &clipboard, &search].concat());
         assert_eq!(commands(state, true), [&undo[..], &search, &clipboard].concat());

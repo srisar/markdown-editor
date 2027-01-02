@@ -68,6 +68,8 @@ const NAMES: &[(u16, &str)] = &[
     (cmd::LINE_NUMBERS, "line_numbers"),
     (cmd::SPACES, "spaces"),
     (cmd::MINIMAP, "minimap"),
+    (cmd::REVERT, "revert"),
+    (cmd::SEARCH_FILES, "search_files"),
 ];
 
 /// The hidden buttons: a bit for each of `NAMES`.
@@ -113,9 +115,10 @@ fn switch_group(names: &mut Vec<String>, commands: &[u16]) {
 const SIDE: i32 = 156;
 const PAD: i32 = 20;
 const LEFT: i32 = SIDE + PAD;
-const HELP: i32 = 22;
+/// The bar that says what hiding does not change, as high as the page beside it.
+const INFO: i32 = PAD - 6;
 /// Where the boxes start.
-const TOP: i32 = PAD - 4 + HELP + 10;
+const TOP: i32 = INFO + FIELD + GAP;
 /// A box: the part with the name of its group, a row with a button, and what is around both, on all sides. These and all
 /// other places of boxes are even, so that what is around rows is the same everywhere at 150 % too.
 const HEAD: i32 = 36;
@@ -231,14 +234,14 @@ pub fn show(
     let chooser = Chooser { pages, page: Cell::new(page), height, hidden: RefCell::new(hidden), apply };
     let mut first = HWND::default();
     for (index, (name, _)) in PAGES.iter().enumerate() {
-        let button = dialog.button(PAGE + index as i32, name, 10, PAD - 6 + index as i32 * 36, SIDE - 20)?;
+        let button = dialog.button(PAGE + index as i32, name, 10, INFO + index as i32 * 36, SIDE - 20)?;
         if index == page {
             first = button;
         }
     }
     dialog.start_body(SIDE, width - SIDE, height - below + 4)?;
     let help = "Hidden buttons stay in the menus, and their shortcuts still work.";
-    dialog.help(help, LEFT, PAD - 4, inner, HELP)?;
+    dialog.info(help, [LEFT, INFO, inner, FIELD])?;
     for (index, page) in chooser.pages.iter().enumerate() {
         let (part, mut next) = (PART * (index as i32 + 1), 0);
         for (number, group) in page.iter().enumerate() {
@@ -329,6 +332,8 @@ impl Content for Chooser<'_> {
     /// The boxes. The row with the name of the group has the colour of bars.
     fn paint_body(&self, dialog: &Dialog, dc: HDC) {
         let (look, theme) = (&dialog.look, dialog.look.theme());
+        let width = self.pages.iter().flatten().map(|group| group.area[0] + group.area[2]).max().unwrap_or(LEFT) - LEFT;
+        dialog.paint_info(dc, [LEFT, INFO, width, FIELD]);
         let line = look.scale(1).max(1);
         for group in &self.pages[self.page.get()] {
             let [left, top, width, height] = group.area;

@@ -796,11 +796,11 @@ impl App {
         if self.shows_guide() {
             return false;
         }
-        if matches!(command, cmd::UNDO | cmd::REDO) && (self.in_preview() || self.view() == View::Preview) {
-            let message = if command == cmd::UNDO { SCI_UNDO } else { SCI_REDO };
+        let goes_back = matches!(command, cmd::UNDO | cmd::REDO | cmd::REVERT);
+        if goes_back && (self.in_preview() || self.view() == View::Preview) {
             self.wait_for_preview();
             self.preview.all.set(false);
-            self.while_changing(|| self.undo(message));
+            self.while_changing(|| self.go_back(command));
             // The selection is back too, and that can be everything.
             let selection = self.sci.selection();
             let is_all = selection == (0..self.sci.len()) && !selection.is_empty();

@@ -29,6 +29,7 @@ icons! {
     SAVE = "\u{EB62}";
     UNDO = "\u{EB77}";
     REDO = "\u{EB78}";
+    REVERT = "\u{F9EC}";
     FIND = "\u{EB1C}";
     REPLACE = "\u{EBC7}";
     EDITOR = "\u{EB04}";
@@ -261,6 +262,7 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::TOUR => TIP,
         cmd::UNDO => UNDO,
         cmd::REDO => REDO,
+        cmd::REVERT => REVERT,
         cmd::CUT => CUT,
         cmd::COPY | cmd::TABLE_COPY | cmd::CODE_COPY => COPY,
         cmd::PASTE => PASTE,
@@ -367,7 +369,7 @@ pub fn of(command: u16) -> Option<&'static str> {
 pub fn colour(icon: &str, dark: bool) -> Option<u32> {
     let [on_light, on_dark] = match icon {
         OPEN | ALERT | PASTE | LIGHT | GLOSSY | WARNING => [0xA86A00, 0xF2C14E],
-        SAVE | SAVE_AS | UNDO | REDO | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
+        SAVE | SAVE_AS | UNDO | REDO | REVERT | LINK | HISTORY | HEADING | TEXT_STYLE | NOTE => [0x0A55B8, 0x6CAEFF],
         CHANGES | ASIDE => [0xA86A00, 0xF2C14E],
         COMMENT => [0x1C7430, 0x7FD08A],
         PARTNER | FOLDING => [0x6A37C2, 0xC3A2FF],
