@@ -3,7 +3,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::time::Instant;
 
 use mdcore::minimap::Scroll;
-use mdcore::settings::Accent;
+use mdcore::settings::{Accent, Design};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
@@ -771,8 +771,8 @@ impl Dialog {
         self.redraw();
     }
 
-    pub fn set_glossy(&self, glossy: bool) {
-        self.look.glossy.set(glossy);
+    pub fn set_design(&self, design: Design) {
+        self.look.design.set(design);
         self.redraw();
     }
 
@@ -1023,7 +1023,7 @@ impl Dialog {
 
     /// How round buttons are.
     fn round(&self) -> i32 {
-        if self.look.glossy.get() { 6 } else { 4 }
+        if self.look.is_glossy() { 6 } else { 4 }
     }
 
     /// Where the icon is on the button of a page.
@@ -1039,7 +1039,7 @@ impl Dialog {
     /// The side with the buttons of pages.
     pub fn paint_side(&self, dc: HDC, width: i32, height: i32) {
         let (side, height, line) = (self.look.scale(width), self.look.scale(height), self.look.scale(1).max(1));
-        if self.look.glossy.get() {
+        if self.look.is_glossy() {
             self.look.gloss().surface(side, height, 0, height).show(dc);
         } else {
             self.fill(dc, RECT { left: 0, top: 0, right: side, bottom: height }, self.look.theme().bar);
@@ -1051,7 +1051,7 @@ impl Dialog {
     pub fn draw_tick(&self, dc: HDC, square: RECT, tick: Tick, pressed: bool, is_hot: bool, behind: u32) {
         let (theme, gloss, side) = (self.look.theme(), self.look.gloss(), square.right - square.left);
         let on = tick != Tick::Off;
-        if on || self.look.glossy.get() {
+        if on || self.look.is_glossy() {
             let mut canvas = Canvas::new(side, side);
             let whole = RECT { left: 0, top: 0, right: side, bottom: side };
             canvas.fill(whole, &[behind]);

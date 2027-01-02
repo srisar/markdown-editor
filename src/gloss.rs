@@ -1,7 +1,7 @@
-//! The glass of what is chosen, and the look of menus and lists. The glossy style has more of it than the other.
+//! The glass of what is chosen, and the look of menus and lists. The glossy theme has more of it than the matte one.
 use windows::Win32::Foundation::RECT;
 
-use mdcore::settings::Accent;
+use mdcore::settings::{Accent, Design};
 
 use crate::canvas::{Canvas, Glass, Round, inside, mix};
 use crate::theme::{DARK as DARK_THEME, LIGHT as LIGHT_THEME, Theme};
@@ -122,7 +122,7 @@ fn on_light(accent: Accent) -> [u32; 3] {
     }
 }
 
-/// Clear glass for what is under the mouse in the toolbar with labelled groups, which only has to be noticed.
+/// Clear glass for what is under the mouse in the matte toolbar, which only has to be noticed.
 pub fn clear(theme: &Theme, dpi: i32) -> Glass {
     let glass = if theme.dark {
         Glass { tint: [0x9AA6B4, 0x5E6A78], body: [44, 84], reach: 11, light: 0xB4C0CD, rim: [96, 56] }
@@ -182,6 +182,13 @@ pub fn field_line(dpi: i32) -> i32 {
 }
 
 impl Gloss {
+    pub fn of(design: Design, theme: &Theme, accent: Accent) -> Gloss {
+        match design {
+            Design::Glossy => Gloss::new(theme, accent),
+            Design::Matte => Gloss::soft(theme, accent),
+        }
+    }
+
     pub fn new(theme: &Theme, accent: Accent) -> Gloss {
         let all = if theme.dark { DARK } else { LIGHT };
         if accent == Accent::Blue {
@@ -198,7 +205,7 @@ impl Gloss {
         }
     }
 
-    /// For the toolbar with labelled groups: surfaces are even, and the glass has less colour and light.
+    /// For matte: surfaces are even, and the glass has less colour and light.
     pub fn soft(theme: &Theme, accent: Accent) -> Gloss {
         let [middle, edge, light] = match (accent, theme.dark) {
             (Accent::Gold, true) => [0xC89A74, 0x55391F, 0xE2B68F],

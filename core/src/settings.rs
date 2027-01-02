@@ -14,19 +14,25 @@ pub enum View {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Theme {
+pub enum Mode {
     System,
     Light,
     Dark,
 }
 
-/// How the toolbar looks.
+/// How everything around the text looks: the toolbar, tabs, menus and windows. In the app, this is called the theme.
+/// Each one has a light and a dark version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToolbarStyle {
-    /// Every group in a box with its name.
-    Groups,
-    /// Every group as one raised, shiny button.
+pub enum Design {
+    /// Every group of buttons is raised and shiny.
     Glossy,
+    /// Even surfaces, with every group in a box.
+    Matte,
+}
+
+impl Design {
+    /// With their names in the settings file, where matte has the name that it had at first.
+    pub const ALL: [(&str, Design); 2] = [("glossy", Design::Glossy), ("groups", Design::Matte)];
 }
 
 /// The colour of what is chosen or turned on.
@@ -163,7 +169,7 @@ pub const CHANGES_WIDTH: i32 = 250;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub view: View,
-    pub theme: Theme,
+    pub mode: Mode,
     pub wrap: bool,
     pub line_numbers: bool,
     /// Whether spaces, tabs and line ends can be seen.
@@ -181,12 +187,13 @@ pub struct Settings {
     pub found_style: FoundStyle,
     /// Whether the toolbar has its second row.
     pub toolbar: bool,
-    pub toolbar_style: ToolbarStyle,
+    pub design: Design,
+    /// Whether the groups in the second row of the toolbar have their names below them.
+    pub group_names: bool,
     /// The names of the buttons that the toolbar doesn't show. Another version can know more of them.
     pub hidden_buttons: Vec<String>,
-    /// The colours of the two styles, see `accent`.
-    pub glossy_accent: Accent,
-    pub groups_accent: Accent,
+    /// The colour of each design, in the order of `Design::ALL`. See `accent`.
+    pub accents: [Accent; Design::ALL.len()],
     pub coloured_icons: bool,
     /// Points added to the default text size.
     pub zoom: i32,
@@ -287,7 +294,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             view: View::Split,
-            theme: Theme::System,
+            mode: Mode::System,
             wrap: true,
             line_numbers: false,
             spaces: false,
@@ -300,10 +307,10 @@ impl Default for Settings {
             minimap_background: MapBackground::Soft,
             found_style: FoundStyle::Outline,
             toolbar: true,
-            toolbar_style: ToolbarStyle::Glossy,
+            design: Design::Glossy,
+            group_names: false,
             hidden_buttons: Vec::new(),
-            glossy_accent: Accent::Blue,
-            groups_accent: Accent::Gold,
+            accents: [Accent::Blue, Accent::Gold],
             coloured_icons: true,
             zoom: 0,
             split: 0.5,
@@ -361,45 +368,44 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The colour of the toolbar style in use. Each style keeps its own.
+    /// The colour of the design in use. Each one keeps its own.
     pub fn accent(&self) -> Accent {
-        match self.toolbar_style {
-            ToolbarStyle::Glossy => self.glossy_accent,
-            ToolbarStyle::Groups => self.groups_accent,
-        }
+        self.accents[self.design as usize]
     }
 
     pub fn set_accent(&mut self, accent: Accent) {
-        match self.toolbar_style {
-            ToolbarStyle::Glossy => self.glossy_accent = accent,
-            ToolbarStyle::Groups => self.groups_accent = accent,
-        }
+        self.accents[self.design as usize] = accent;
     }
 
     /// Reads settings, ignoring anything missing or invalid.
     pub fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
+        let mut group_names = None;
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match (key, value) {
                 ("view", "editor") => s.view = View::Editor,
                 ("view", "split") => s.view = View::Split,
                 ("view", "preview") => s.view = View::Preview,
-                ("theme", "system") => s.theme = Theme::System,
-                ("theme", "light") => s.theme = Theme::Light,
-                ("theme", "dark") => s.theme = Theme::Dark,
+                ("theme", "system") => s.mode = Mode::System,
+                ("theme", "light") => s.mode = Mode::Light,
+                ("theme", "dark") => s.mode = Mode::Dark,
                 ("wrap", _) => read_bool(value, &mut s.wrap),
                 ("line_numbers", _) => read_bool(value, &mut s.line_numbers),
                 ("spaces", _) => read_bool(value, &mut s.spaces),
                 ("indent_lines", _) => read_bool(value, &mut s.indent_lines),
                 ("toolbar", _) => read_bool(value, &mut s.toolbar),
-                ("toolbar_style", "groups") => s.toolbar_style = ToolbarStyle::Groups,
-                ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
+                ("toolbar_style", name) => read_name(name, &Design::ALL, &mut s.design),
+                ("group_names", "0" | "1") => group_names = Some(value == "1"),
                 ("hidden_buttons", names) => {
                     let names = names.split(',').map(str::trim).filter(|name| !name.is_empty());
                     s.hidden_buttons = names.map(String::from).collect();
                 }
-                ("glossy_accent", name) => read_name(name, &Accent::ALL, &mut s.glossy_accent),
-                ("groups_accent", name) => read_name(name, &Accent::ALL, &mut s.groups_accent),
+                (key, name) if key.ends_with("_accent") => {
+                    let design = Design::ALL.iter().position(|design| key.strip_suffix("_accent") == Some(design.0));
+                    if let Some(design) = design {
+                        read_name(name, &Accent::ALL, &mut s.accents[design]);
+                    }
+                }
                 ("minimap", _) => read_bool(value, &mut s.minimap),
                 ("minimap_width", _) => read_number(value, 40, 300, &mut s.minimap_width),
                 ("minimap_bar", _) => read_bool(value, &mut s.minimap_bar),
@@ -493,6 +499,8 @@ impl Settings {
                 _ => {}
             }
         }
+        // Before this was a setting, only matte had names.
+        s.group_names = group_names.unwrap_or(s.design == Design::Matte);
         if !s.reopen {
             (s.open, s.front) = (Vec::new(), 0);
         }
@@ -512,10 +520,10 @@ impl Settings {
             View::Split => "split",
             View::Preview => "preview",
         };
-        let theme = match self.theme {
-            Theme::System => "system",
-            Theme::Light => "light",
-            Theme::Dark => "dark",
+        let theme = match self.mode {
+            Mode::System => "system",
+            Mode::Light => "light",
+            Mode::Dark => "dark",
         };
         let mut out = format!(
             "view={view}\ntheme={theme}\nwrap={}\nline_numbers={}\nzoom={}\nsplit={}\nmaximized={}\n",
@@ -559,6 +567,7 @@ impl Settings {
             ("suggest_from_tabs", self.suggest_from_tabs),
             ("light_bulb", self.light_bulb),
             ("toolbar", self.toolbar),
+            ("group_names", self.group_names),
             ("spaces", self.spaces),
             ("indent_lines", self.indent_lines),
             ("minimap", self.minimap),
@@ -576,14 +585,11 @@ impl Settings {
         ] {
             out += &format!("{key}={}\n", on as u8);
         }
-        out += match self.toolbar_style {
-            ToolbarStyle::Groups => "toolbar_style=groups\n",
-            ToolbarStyle::Glossy => "toolbar_style=glossy\n",
-        };
+        out += &format!("toolbar_style={}\n", name_of(self.design, &Design::ALL));
         if !self.hidden_buttons.is_empty() {
             out += &format!("hidden_buttons={}\n", self.hidden_buttons.join(","));
         }
-        for (key, accent) in [("glossy", self.glossy_accent), ("groups", self.groups_accent)] {
+        for ((key, _), accent) in Design::ALL.into_iter().zip(self.accents) {
             out += &format!("{key}_accent={}\n", name_of(accent, &Accent::ALL));
         }
         out += &format!(

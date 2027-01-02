@@ -63,7 +63,7 @@ pub(super) struct Skin {
     shine: u32,
 }
 
-const GROUPS_DARK: Skin = Skin {
+const MATTE_DARK: Skin = Skin {
     back: [0x292D32, 0x202327],
     line: 0x121416,
     tab: [0x3D434A, 0x32373D],
@@ -71,7 +71,7 @@ const GROUPS_DARK: Skin = Skin {
     hover: (0xFFFFFF, 18),
     shine: 20,
 };
-const GROUPS_LIGHT: Skin = Skin {
+const MATTE_LIGHT: Skin = Skin {
     back: [0xE6ECF4, 0xD6DFEA],
     line: 0xA9B6C7,
     tab: [0xFFFFFF, 0xF4F7FB],
@@ -98,11 +98,11 @@ const GLOSSY_LIGHT: Skin = Skin {
 
 impl Skin {
     pub fn of(look: &menu::Look) -> &'static Skin {
-        match (look.glossy.get(), look.theme().dark) {
-            (true, true) => &GLOSSY_DARK,
-            (true, false) => &GLOSSY_LIGHT,
-            (false, true) => &GROUPS_DARK,
-            (false, false) => &GROUPS_LIGHT,
+        match (look.design.get(), look.theme().dark) {
+            (Design::Glossy, true) => &GLOSSY_DARK,
+            (Design::Glossy, false) => &GLOSSY_LIGHT,
+            (Design::Matte, true) => &MATTE_DARK,
+            (Design::Matte, false) => &MATTE_LIGHT,
         }
     }
 
@@ -660,9 +660,9 @@ mod tests {
 
     #[test]
     fn the_dot_of_a_changed_tab_can_be_seen() {
-        for (theme, groups, glossy) in [(&DARK, &GROUPS_DARK, &GLOSSY_DARK), (&LIGHT, &GROUPS_LIGHT, &GLOSSY_LIGHT)] {
+        for (theme, matte, glossy) in [(&DARK, &MATTE_DARK, &GLOSSY_DARK), (&LIGHT, &MATTE_LIGHT, &GLOSSY_LIGHT)] {
             for (_, accent) in Accent::ALL {
-                for (skin, gloss) in [(groups, Gloss::soft(theme, accent)), (glossy, Gloss::new(theme, accent))] {
+                for (skin, gloss) in [(matte, Gloss::soft(theme, accent)), (glossy, Gloss::new(theme, accent))] {
                     let (dot, back) = (dot_colour(gloss.accent, theme), mix(skin.back[0], skin.back[1], 128));
                     assert!(contrast(dot, back) >= 3.0, "{accent:?} {} {dot:x} {back:x}", contrast(dot, back));
                 }
@@ -670,7 +670,7 @@ mod tests {
         }
     }
 
-    const SKINS: [&Skin; 4] = [&GROUPS_DARK, &GROUPS_LIGHT, &GLOSSY_DARK, &GLOSSY_LIGHT];
+    const SKINS: [&Skin; 4] = [&MATTE_DARK, &MATTE_LIGHT, &GLOSSY_DARK, &GLOSSY_LIGHT];
 
     /// A row with one tab, or without any, and where its tabs end.
     fn row(skin: &Skin, tab: Option<bool>) -> (Canvas, i32) {

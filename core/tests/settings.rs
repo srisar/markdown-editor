@@ -7,7 +7,7 @@ use mdcore::text::Eol;
 fn settings_round_trip() {
     let s = Settings {
         view: View::Preview,
-        theme: Theme::Dark,
+        mode: Mode::Dark,
         wrap: false,
         line_numbers: true,
         zoom: -2,
@@ -42,10 +42,10 @@ fn settings_round_trip() {
         minimap_colour: MapColour::Teal,
         minimap_background: MapBackground::Darker,
         found_style: FoundStyle::Underline,
-        toolbar_style: ToolbarStyle::Groups,
+        design: Design::Matte,
         hidden_buttons: vec!["cut".into(), "from_later".into()],
-        glossy_accent: Accent::Rose,
-        groups_accent: Accent::Teal,
+        accents: [Accent::Rose, Accent::Teal],
+        group_names: false,
         coloured_icons: false,
         code_indent: 2,
         code_language: "c++".into(),
@@ -113,24 +113,55 @@ fn out_of_range_values_are_limited() {
 
 #[test]
 fn only_known_colours_are_read() {
-    assert_eq!(Settings::parse("glossy_accent=pink").glossy_accent, Accent::Blue);
+    assert_eq!(Settings::parse("glossy_accent=pink").accents, [Accent::Blue, Accent::Gold]);
     for (name, accent) in Accent::ALL {
         let s = Settings::parse(&format!("glossy_accent={name}"));
-        assert_eq!((s.glossy_accent, s.groups_accent), (accent, Accent::Gold));
+        assert_eq!(s.accents, [accent, Accent::Gold]);
         assert!(s.serialize().contains(&format!("glossy_accent={name}\n")));
     }
 }
 
 #[test]
-fn each_style_keeps_its_own_colour() {
+fn each_design_keeps_its_own_colour() {
     let mut s = Settings::default();
     assert_eq!(s.accent(), Accent::Blue);
     s.set_accent(Accent::Green);
-    s.toolbar_style = ToolbarStyle::Groups;
+    s.design = Design::Matte;
     assert_eq!(s.accent(), Accent::Gold);
     s.set_accent(Accent::Purple);
     s = Settings::parse(&s.serialize());
-    assert_eq!((s.accent(), s.glossy_accent), (Accent::Purple, Accent::Green));
+    assert_eq!((s.accent(), s.accents), (Accent::Purple, [Accent::Green, Accent::Purple]));
+}
+
+#[test]
+fn the_colours_are_in_the_order_of_the_designs() {
+    for (index, (_, design)) in Design::ALL.into_iter().enumerate() {
+        let mut s = Settings { design, ..Settings::default() };
+        s.set_accent(Accent::Rose);
+        assert_eq!(s.accents[index], Accent::Rose);
+    }
+}
+
+#[test]
+fn the_toolbar_looks_the_same_after_an_update() {
+    // Older versions had names only in the one that is called matte now.
+    let look = |text: &str| {
+        let s = Settings::parse(text);
+        (s.design, s.group_names)
+    };
+    assert_eq!(look(""), (Design::Glossy, false));
+    assert_eq!(look("toolbar_style=glossy"), (Design::Glossy, false));
+    assert_eq!(look("toolbar_style=groups"), (Design::Matte, true));
+    // What is chosen since then counts, in any order.
+    assert_eq!(look("toolbar_style=groups\ngroup_names=0"), (Design::Matte, false));
+    assert_eq!(look("group_names=1\ntoolbar_style=glossy"), (Design::Glossy, true));
+    assert_eq!(look("group_names=x\ntoolbar_style=groups"), (Design::Matte, true));
+    for group_names in [true, false] {
+        for (_, design) in Design::ALL {
+            let s = Settings { design, group_names, ..Settings::default() };
+            assert_eq!(Settings::parse(&s.serialize()), s);
+        }
+    }
 }
 
 #[test]
@@ -274,12 +305,12 @@ fn files_open_again_where_they_were() {
 
 #[test]
 fn what_another_window_saved_stays() {
-    let before = Settings { theme: Theme::Light, split: 0.5, recent: vec!["a".into()], ..Settings::default() };
+    let before = Settings { mode: Mode::Light, split: 0.5, recent: vec!["a".into()], ..Settings::default() };
     let (open, spots) = (vec!["b".into()], vec![Spot::default()]);
-    let theirs = Settings { theme: Theme::Dark, reopen: true, open, spots, ..before.clone() };
+    let theirs = Settings { mode: Mode::Dark, reopen: true, open, spots, ..before.clone() };
     let own = Settings { split: 0.3, recent: vec!["c".into(), "a".into()], ..before.clone() };
     let all = own.merged(&before, &theirs);
-    assert_eq!((all.theme, all.split, all.reopen), (Theme::Dark, 0.3, true));
+    assert_eq!((all.mode, all.split, all.reopen), (Mode::Dark, 0.3, true));
     assert_eq!((&all.recent, &all.open), (&own.recent, &theirs.open));
     // What was turned off here doesn't come back.
     let off = Settings { reopen: false, ..theirs.clone() };

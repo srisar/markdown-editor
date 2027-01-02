@@ -378,9 +378,12 @@ A click on the line endings or the encoding in the status bar changes them.
 
 ## How it looks
 
-The **Appearance** menu has the light and the dark theme, two styles for the toolbar, and coloured icons.
-**File > Settings > Theme** has the theme and the style too, and eight colours for what is chosen or turned on. Each style
-keeps its own colour.
+**Appearance > Theme** has two themes for the bars, menus and windows: **Glossy** and **Matte**. Both can be light or
+dark, or follow Windows. **Appearance > Group names** shows what the groups in the second row of the toolbar are called.
+
+**File > Settings > Theme** has all of this too, and eight colours for what is chosen or turned on. Each theme keeps its
+own colour.
+
 **File > Settings** also has the fonts, how new lists are written, and which extras of markdown are used, such as
 `==highlight==`. The settings are chosen in the window of a document; in this guide they are grey.
 

@@ -92,7 +92,9 @@ icons! {
     LIGHT = "\u{EB30}";
     DARK = "\u{EAF8}";
     GLOSSY = "\u{F6D7}";
-    GROUPS = "\u{F1F6}";
+    MATTE = "\u{F59A}";
+    GROUP_NAMES = "\u{F4A4}";
+    SWATCHES = "\u{EB61}";
     COLOURS = "\u{EB01}";
     NOTE = "\u{F635}";
     TIP = "\u{EA51}";
@@ -314,9 +316,10 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::THEME_SYSTEM => SYSTEM,
         cmd::THEME_LIGHT => LIGHT,
         cmd::THEME_DARK => DARK,
-        cmd::TOOLBAR_GLOSSY => GLOSSY,
-        cmd::TOOLBAR_GROUPS => GROUPS,
-        cmd::COLOURED_ICONS => COLOURS,
+        cmd::GLOSSY => GLOSSY,
+        cmd::MATTE => MATTE,
+        cmd::GROUP_NAMES => GROUP_NAMES,
+        cmd::COLOURED_ICONS => SWATCHES,
         cmd::ROW_ABOVE => ROW_ABOVE,
         cmd::ROW_BELOW => ROW_BELOW,
         cmd::ROW_DELETE => ROW_DELETE,
@@ -392,7 +395,7 @@ pub fn colour(icon: &str, dark: bool) -> Option<u32> {
         OPEN_LINK => [0x0A55B8, 0x6CAEFF],
         TO_TOP => [0x6A37C2, 0xC3A2FF],
         UPDATES | BULLETS | NUMBERS | TASKS | PICTURE | TIP => [0x1C7430, 0x7FD08A],
-        HELP | QUOTE | CODE_BLOCK | FOOTNOTE | DARK | COLOURS | IMPORTANT => [0x6A37C2, 0xC3A2FF],
+        HELP | QUOTE | CODE_BLOCK | FOOTNOTE | DARK | COLOURS | SWATCHES | IMPORTANT => [0x6A37C2, 0xC3A2FF],
         EDITOR => [0xB3421B, 0xFF9D7A],
         UNIQUE | NO_EMPTY | TRIM | DELETE | EXIT | CAUTION | ROW_DELETE | COLUMN_DELETE => [0xB3261E, 0xFF8A80],
         _ => return None,

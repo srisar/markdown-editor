@@ -151,8 +151,8 @@ pub const ZOOM_RESET: u16 = 157;
 pub const THEME_SYSTEM: u16 = 158;
 pub const THEME_LIGHT: u16 = 159;
 pub const THEME_DARK: u16 = 160;
-pub const TOOLBAR_GROUPS: u16 = 161;
-pub const TOOLBAR_GLOSSY: u16 = 162;
+pub const MATTE: u16 = 161;
+pub const GLOSSY: u16 = 162;
 pub const COLOURED_ICONS: u16 = 163;
 pub const NUMBERS: u16 = 170;
 pub const TASKS: u16 = 171;
@@ -169,6 +169,8 @@ pub const HIDE_BUTTON: u16 = 337;
 pub const CHOOSE_BUTTONS: u16 = 338;
 /// Brings back the text as it was when the file was opened.
 pub const REVERT: u16 = 339;
+/// Shows the names of groups in the toolbar, or not.
+pub const GROUP_NAMES: u16 = 340;
 /// Whether the window stays in front of those of other programs.
 pub const ON_TOP: u16 = 49;
 /// Buttons of the bar for Find and Replace.

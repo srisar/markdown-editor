@@ -115,12 +115,12 @@ pub static DARK: Theme = Theme {
     alerts: [0x4493F8, 0x3FB950, 0xAB7DF8, 0xD29922, 0xF85149],
 };
 
-pub fn of(choice: mdcore::settings::Theme) -> &'static Theme {
-    use mdcore::settings::Theme as Choice;
-    let dark = match choice {
-        Choice::System => system_is_dark(),
-        Choice::Light => false,
-        Choice::Dark => true,
+pub fn of(mode: mdcore::settings::Mode) -> &'static Theme {
+    use mdcore::settings::Mode;
+    let dark = match mode {
+        Mode::System => system_is_dark(),
+        Mode::Light => false,
+        Mode::Dark => true,
     };
     if dark { &DARK } else { &LIGHT }
 }

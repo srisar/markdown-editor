@@ -2,7 +2,7 @@
 use std::cell::{Cell, Ref, RefCell};
 
 use mdcore::languages::{Kind, LANGUAGES, Language};
-use mdcore::settings::{ToolbarStyle, View};
+use mdcore::settings::{Design, View};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 
@@ -29,25 +29,23 @@ struct Sizes {
     margin: i32,
     /// How far the box of a group goes around its buttons.
     around: i32,
-    /// Whether the groups of a row have their names below the buttons.
-    names: [bool; 2],
     round: i32,
 }
 
-const GROUPS: Sizes = Sizes {
-    rows: [38, 52], top: 7, button: 24, icon: 32,
-    gap: 3, between: 10, margin: 9, around: 3, names: [false, true], round: 5,
+const MATTE: Sizes = Sizes {
+    rows: [38; 2], top: 7, button: 24, icon: 32,
+    gap: 3, between: 10, margin: 9, around: 3, round: 5,
 };
 const GLOSSY: Sizes = Sizes {
-    rows: [39, 39], top: 6, button: 26, icon: 34,
-    gap: 0, between: 10, margin: 7, around: 1, names: [false; 2], round: 6,
+    rows: [39; 2], top: 6, button: 26, icon: 34,
+    gap: 0, between: 10, margin: 7, around: 1, round: 6,
 };
-/// The height of a group's name.
+/// The height of a group's name. Only those in the second row can be shown, which is so much higher then.
 const NAME: i32 = 14;
 const ARROW: i32 = 12;
 const LIST: i32 = 112;
 
-/// The colours of a toolbar style. Several shades go from top to bottom.
+/// The colours of a toolbar. Several shades go from top to bottom.
 struct Skin {
     rows: [[u32; 2]; 2],
     /// The two lines between rows.
@@ -64,7 +62,7 @@ struct Skin {
     disabled: u32,
 }
 
-const GROUPS_DARK: Skin = Skin {
+const MATTE_DARK: Skin = Skin {
     rows: [[0x363B42, 0x2B2F35]; 2],
     line: [0x15171A, 0x4A5059],
     group: &[0x30343A],
@@ -75,7 +73,7 @@ const GROUPS_DARK: Skin = Skin {
     hover: None,
     disabled: 0x737C87,
 };
-const GROUPS_LIGHT: Skin = Skin {
+const MATTE_LIGHT: Skin = Skin {
     rows: [[0xFBFCFE, 0xE3E9F1]; 2],
     line: [0xB9C4D2, 0xFFFFFF],
     group: &[0xF4F7FB],
@@ -93,7 +91,7 @@ const GLOSSY_DARK: Skin = Skin {
     border: 0x14161A,
     shine: 0x4A5058,
     divider: 0x22262B,
-    name: [0, 0],
+    name: [0x202327, 0xAEB7C2],
     hover: Some((0xFFFFFF, 28)),
     disabled: 0x7F8893,
 };
@@ -104,7 +102,7 @@ const GLOSSY_LIGHT: Skin = Skin {
     border: 0x9DA5B0,
     shine: 0xFFFFFF,
     divider: 0xC6CCD5,
-    name: [0, 0],
+    name: [0xD3D8DF, 0x3D4650],
     hover: Some((0x000000, 22)),
     disabled: 0x9AA2AC,
 };
@@ -139,7 +137,8 @@ pub struct State {
     pub map: bool,
     /// Whether the files of a folder are shown, or `None` where they can't be.
     pub explorer: Option<bool>,
-    pub style: ToolbarStyle,
+    pub design: Design,
+    pub group_names: bool,
     /// Whether icons have colours.
     pub coloured: bool,
     /// The buttons that somebody doesn't want to see.
@@ -598,25 +597,32 @@ impl Toolbar {
     }
 
     fn sizes(&self) -> &'static Sizes {
-        match self.state.get().style {
-            ToolbarStyle::Groups => &GROUPS,
-            ToolbarStyle::Glossy => &GLOSSY,
+        match self.state.get().design {
+            Design::Matte => &MATTE,
+            Design::Glossy => &GLOSSY,
         }
     }
 
     fn skin(&self, theme: &Theme) -> &'static Skin {
-        match (self.state.get().style, theme.dark) {
-            (ToolbarStyle::Groups, true) => &GROUPS_DARK,
-            (ToolbarStyle::Groups, false) => &GROUPS_LIGHT,
-            (ToolbarStyle::Glossy, true) => &GLOSSY_DARK,
-            (ToolbarStyle::Glossy, false) => &GLOSSY_LIGHT,
+        match (self.state.get().design, theme.dark) {
+            (Design::Matte, true) => &MATTE_DARK,
+            (Design::Matte, false) => &MATTE_LIGHT,
+            (Design::Glossy, true) => &GLOSSY_DARK,
+            (Design::Glossy, false) => &GLOSSY_LIGHT,
         }
+    }
+
+    fn has_names(&self, row: usize) -> bool {
+        row == 1 && self.state.get().group_names
+    }
+
+    fn row_height(&self, row: usize, look: &Look) -> i32 {
+        look.scale(self.sizes().rows[row]) + if self.has_names(row) { look.scale(NAME) } else { 0 }
     }
 
     /// The height of the rows with menus and buttons.
     pub fn rows_height(&self, look: &Look) -> i32 {
-        let rows = self.sizes().rows;
-        look.scale(rows[0]) + if self.has_second() { look.scale(rows[1]) } else { 0 }
+        (0..1 + self.has_second() as usize).map(|row| self.row_height(row, look)).sum()
     }
 
     /// The height of everything above the text in a window that is `width` wide, with the bar for Find
@@ -772,8 +778,8 @@ impl Toolbar {
         let across = |top, bottom| RECT { left: 0, top, right: width, bottom };
 
         let mut top = 0;
-        for (height, shades) in sizes.rows.iter().zip(&skin.rows).take(1 + self.has_second() as usize) {
-            let end = top + look.scale(*height);
+        for (row, shades) in skin.rows.iter().enumerate().take(1 + self.has_second() as usize) {
+            let end = top + self.row_height(row, look);
             canvas.fill(across(top, end), shades);
             if top > 0 {
                 canvas.fill(across(top, top + pixel), &skin.line[..1]);
@@ -796,13 +802,13 @@ impl Toolbar {
         let round = look.scale(sizes.round);
         let mut names = Vec::new();
         for (name, area) in &groups {
-            let has_name = sizes.names[(area.top >= look.scale(sizes.rows[0])) as usize];
+            let has_name = self.has_names((area.top >= self.row_height(0, look)) as usize);
             let mut area = inside(*area, -look.scale(sizes.around).max(1));
             if has_name {
                 area.bottom += look.scale(NAME);
             }
-            match state.style {
-                ToolbarStyle::Groups => {
+            match state.design {
+                Design::Matte => {
                     canvas.framed(area, Round::all(round), pixel, skin.border, &[skin.shine]);
                     // The name is on a strip along the bottom.
                     let area = inside(area, 2 * pixel);
@@ -817,10 +823,24 @@ impl Toolbar {
                     canvas.fill(RECT { top: (area.top + name_top) / 2, bottom: name_top, ..area }, skin.group);
                     names.push((*name, RECT { top: name_top, ..area }));
                 }
-                ToolbarStyle::Glossy => {
+                Design::Glossy => {
                     let below = RECT { top: area.top + pixel, bottom: area.bottom + pixel, ..area };
                     canvas.shape(below, Round::all(round), &[skin.shine], 256);
                     canvas.framed(area, Round::all(round), pixel, skin.border, skin.group);
+                    if has_name {
+                        // The buttons keep their shades, and the strip is the lower end of the box.
+                        let area = inside(area, pixel);
+                        let round = Round::all(round - pixel);
+                        let name_top = area.bottom - look.scale(NAME);
+                        let buttons = RECT { bottom: name_top, ..area };
+                        canvas.shape(area, round, &skin.name[..1], 256);
+                        canvas.shape(buttons, round, skin.group, 256);
+                        // The buttons end in a straight line.
+                        let middle = (area.top + name_top) / 2;
+                        canvas.fill(RECT { top: middle, ..buttons }, &skin.group[skin.group.len() / 2..]);
+                        canvas.fill(RECT { top: name_top, bottom: name_top + pixel, ..area }, &[skin.border]);
+                        names.push((*name, RECT { top: name_top + pixel, ..area }));
+                    }
                 }
             }
         }
@@ -829,12 +849,12 @@ impl Toolbar {
             let is_hot = self.hot.get() == Some(button.command) && button.enabled;
             let mut area = button.area;
             // Inside the box of a group, corners are less round, so that they run parallel to those of the box.
-            let is_boxed = state.style == ToolbarStyle::Groups && !button.group.is_empty();
+            let is_boxed = state.design == Design::Matte && !button.group.is_empty();
             let mut round = Round::all(look.scale(if is_boxed { 3 } else { 5 }));
             if let Face::Framed(_) = button.face {
                 canvas.framed(area, round, pixel, skin.border, skin.group);
             }
-            if state.style == ToolbarStyle::Glossy && !button.group.is_empty() {
+            if state.design == Design::Glossy && !button.group.is_empty() {
                 // It fills its part of the group, so only the ends of that are round.
                 let is_in = |group: &&(&str, RECT)| group.0 == button.group && group.1.top == area.top;
                 let all = groups.iter().find(is_in).map_or(area, |group| group.1);
@@ -973,7 +993,8 @@ mod tests {
             spaces: false,
             map: false,
             explorer: Some(false),
-            style: ToolbarStyle::Glossy,
+            design: Design::Glossy,
+            group_names: false,
             coloured: true,
             hidden: Hidden::default(),
             on_top: false,
@@ -988,9 +1009,9 @@ mod tests {
 
     #[test]
     fn a_button_under_the_mouse_stands_out_and_nothing_else_changes() {
-        for style in [ToolbarStyle::Groups, ToolbarStyle::Glossy] {
+        for (_, design) in Design::ALL {
             for theme in [&crate::theme::DARK, &crate::theme::LIGHT] {
-                let toolbar = Toolbar::new(HWND::default(), State { style, ..state() });
+                let toolbar = Toolbar::new(HWND::default(), State { design, ..state() });
                 let look = look(theme);
                 toolbar.arrange(1200, &look);
                 let (before, _) = toolbar.paint(1200, &look);
@@ -1040,19 +1061,53 @@ mod tests {
 
     fn look(theme: &'static Theme) -> Look {
         let none = HFONT::default();
-        let (glossy, coloured) = (Cell::new(false), Cell::new(true));
+        let (design, coloured) = (Cell::new(Design::Matte), Cell::new(true));
         let (shown, colour) = (Cell::new(theme), Cell::new(mdcore::settings::Accent::Blue));
-        Look { shown, text: Cell::new(none), icons: none, small_icons: none, dpi: 96, glossy, colour, coloured }
+        Look { shown, text: Cell::new(none), icons: none, small_icons: none, dpi: 96, design, colour, coloured }
     }
 
     #[test]
     fn the_rows_are_as_high_for_every_kind_of_file() {
         let look = look(&crate::theme::DARK);
-        for style in [ToolbarStyle::Groups, ToolbarStyle::Glossy] {
-            for second in [true, false] {
-                let height = |state| Toolbar::new(HWND::default(), State { style, second, ..state }).height(900, &look);
+        for (_, design) in Design::ALL {
+            for (second, group_names) in [(true, true), (true, false), (false, true)] {
+                let all = |state| State { design, group_names, second, ..state };
+                let height = |state| Toolbar::new(HWND::default(), all(state)).height(900, &look);
                 assert_eq!(height(plain()), height(state()));
                 assert_eq!(height(code("Rust")), height(state()));
+            }
+        }
+    }
+
+    #[test]
+    fn every_design_can_show_the_names_of_groups() {
+        for theme in [&crate::theme::DARK, &crate::theme::LIGHT] {
+            let look = look(theme);
+            for (_, design) in Design::ALL {
+                let toolbar = |group_names, second| {
+                    let toolbar = Toolbar::new(HWND::default(), State { design, group_names, second, ..state() });
+                    toolbar.arrange(1200, &look);
+                    toolbar
+                };
+                let (with, without) = (toolbar(true, true), toolbar(false, true));
+                assert_eq!(with.rows_height(&look), without.rows_height(&look) + NAME);
+                // Without the second row, nothing has a name.
+                assert_eq!(toolbar(true, false).rows_height(&look), toolbar(false, false).rows_height(&look));
+                assert!(toolbar(true, false).paint(1200, &look).1.is_empty());
+                assert!(without.paint(1200, &look).1.is_empty());
+                let (canvas, names) = with.paint(1200, &look);
+                let found: Vec<_> = names.iter().map(|(name, _)| *name).collect();
+                assert_eq!(found, ["Style", "Text", "Lists", "Blocks", "Insert", "Go to"]);
+                // The buttons stay where they are, and the names are below them and can be read.
+                let place = |toolbar: &Toolbar| toolbar.place_of(cmd::BOLD).unwrap();
+                let (bold, text) = (place(&with), names[1].1);
+                assert_eq!((bold.left, bold.top, bold.bottom), {
+                    let other = place(&without);
+                    (other.left, other.top, other.bottom)
+                });
+                assert!(text.top >= bold.bottom && text.bottom < with.rows_height(&look), "{bold:?} {text:?}");
+                let behind = canvas.at((text.left + text.right) / 2, (text.top + text.bottom) / 2);
+                assert!(crate::canvas::contrast(behind, with.skin(theme).name[1]) >= 4.5);
             }
         }
     }
