@@ -77,6 +77,8 @@ administrator rights. Its script is `installer/stryk.iss`.
 - `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glass of
   what is chosen, and the look of menus, lists and buttons. `src/find_bar.rs`: the bar for
   Find and Replace; `src/app/finding.rs` has what it does.
+  `src/toolbar_buttons.rs`: the names of the buttons in the settings, and the window to choose them in. A new button
+  needs a name there. `src/app/toolbar_menu.rs`: the menu after a right click on the toolbar.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
 - Tabs: `src/app/tabs.rs` keeps the documents that aren't in use, and `src/app/tab_bar.rs` has the row, with the rules for
   both in `core/src/tabs.rs`. `src/unsaved.rs` asks about several unsaved files. When the last
@@ -125,7 +127,8 @@ administrator rights. Its script is `installer/stryk.iss`.
 - Plain text: `core/src/lines.rs` changes lines, and `src/app/plain_text.rs` has the mode, the tools and the status bar.
   `src/go_to.rs`: the small window that asks for a line, and lists the headings or the functions and classes.
   `core/src/outline.rs` finds those, with a few rules for each language that look at one line after the other.
-  `core/src/quotes.rs` finds the text in the quotes around the caret.
+  `core/src/quotes.rs` finds the text in the quotes around the caret. `core/src/history.rs` finds the text that a tab
+  began with, from the undo history, for Revert.
 - Source code: `core/src/languages.rs` has the languages, how to tell them from a file, and what the style numbers of
   Lexilla mean. `src/code_colours.rs` gives Scintilla the module and the colours, and `src/lexers.cxx` finds a module.
 - The minimap: `src/app/minimap.rs`, with where things are and lead in `core/src/minimap.rs`

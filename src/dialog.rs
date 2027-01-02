@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::canvas::{Canvas, Round, inside};
+use crate::canvas::{Canvas, Round, inside, mix};
 use crate::gloss;
 use crate::icons;
 use crate::menu::{self, Look};
@@ -30,6 +30,8 @@ pub const FIELD: i32 = 30;
 const PAGE_TEXT: i32 = 40;
 /// The control number of all lines of help.
 const HELP: i32 = -2;
+/// The same for the text of a bar that says something good to know.
+const INFO: i32 = -3;
 /// The glass of a sample.
 const SAMPLE: [i32; 2] = [42, 28];
 /// The part of a table's row that takes the row out.
@@ -61,6 +63,14 @@ pub enum Role {
     Link,
     /// `Content::draw_item` draws it. It opens a page too.
     Own,
+}
+
+/// Whether something is turned on, or some of a group.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tick {
+    Off,
+    Some,
+    On,
 }
 
 /// What a dialog does.
@@ -548,6 +558,32 @@ impl Dialog {
         self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x4000, HELP, self.area(left, top, width, height))
     }
 
+    /// The text of a bar with something good to know. `paint_info` draws the bar at the same place.
+    pub fn info(&self, text: &str, [left, top, width, height]: [i32; 4]) -> Result<HWND> {
+        let area = self.area(left + 34, top + 4, width - 34 - 10, height - 8);
+        self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x4000, INFO, area)
+    }
+
+    /// The colour of the sign in such a bar, and what is behind the text.
+    fn info_colours(&self) -> [u32; 2] {
+        let theme = self.look.theme();
+        [theme.alerts[0], mix(theme.editor, theme.alerts[0], 30)]
+    }
+
+    pub fn paint_info(&self, dc: HDC, [left, top, width, height]: [i32; 4]) {
+        let (look, [sign, fill]) = (&self.look, self.info_colours());
+        let (left, top, right, bottom) =
+            (look.scale(left), look.scale(top), look.scale(left + width), look.scale(top + height));
+        let whole = RECT { left: 0, top: 0, right: right - left, bottom: bottom - top };
+        let mut canvas = Canvas::new(whole.right, whole.bottom);
+        canvas.fill(whole, &[look.theme().editor]);
+        let border = mix(look.theme().editor, sign, 110);
+        canvas.framed(whole, Round::all(look.scale(6)), look.scale(1).max(1), border, &[fill]);
+        canvas.show_at(dc, left, top);
+        let icon = RECT { left: left + look.scale(6), top, right: left + look.scale(32), bottom };
+        self.write(dc, icons::NOTE, icon, look.icons, sign, DT_CENTER);
+    }
+
     /// The same, up to the right edge.
     pub fn help_at_right(&self, text: &str, left: i32, top: i32, width: i32, height: i32) -> Result<HWND> {
         self.child(w!("STATIC"), text, 0x200 | 0x80 | 0x2, HELP, self.area(left, top, width, height))
@@ -995,6 +1031,53 @@ impl Dialog {
         RECT { left: area.left + self.look.scale(8), right: area.left + self.look.scale(PAGE_TEXT - 6), ..area }
     }
 
+    /// The font for headings.
+    pub fn bold(&self) -> HFONT {
+        self.bold.get()
+    }
+
+    /// The side with the buttons of pages.
+    pub fn paint_side(&self, dc: HDC, width: i32, height: i32) {
+        let (side, height, line) = (self.look.scale(width), self.look.scale(height), self.look.scale(1).max(1));
+        if self.look.glossy.get() {
+            self.look.gloss().surface(side, height, 0, height).show(dc);
+        } else {
+            self.fill(dc, RECT { left: 0, top: 0, right: side, bottom: height }, self.look.theme().bar);
+        }
+        self.fill(dc, RECT { left: side - line, top: 0, right: side, bottom: height }, self.look.theme().border);
+    }
+
+    /// The square of something that can be turned on, on a colour.
+    pub fn draw_tick(&self, dc: HDC, square: RECT, tick: Tick, pressed: bool, is_hot: bool, behind: u32) {
+        let (theme, gloss, side) = (self.look.theme(), self.look.gloss(), square.right - square.left);
+        let on = tick != Tick::Off;
+        if on || self.look.glossy.get() {
+            let mut canvas = Canvas::new(side, side);
+            let whole = RECT { left: 0, top: 0, right: side, bottom: side };
+            canvas.fill(whole, &[behind]);
+            let button = gloss::Button { is_glass: on, pressed, focus: false, round: 4 };
+            gloss.draw_button(&mut canvas, whole, button, self.look.dpi);
+            if is_hot && on {
+                gloss.light_up(&mut canvas, whole, Round::all(self.look.scale(4)), self.look.dpi);
+            } else if is_hot {
+                let glass = gloss::clear(theme, self.look.dpi);
+                canvas.glass(whole, Round::all(self.look.scale(4)), (self.look.dpi / 96).max(1), &glass);
+            }
+            if tick == Tick::Some {
+                let (from, line) = (self.look.scale(5), self.look.scale(2));
+                let top = (side - line) / 2;
+                canvas.fill(RECT { left: from, top, right: side - from, bottom: top + line }, &[gloss.on_glass]);
+            }
+            canvas.show_at(dc, square.left, square.top);
+        } else {
+            let fill = if pressed || is_hot { theme.hover } else { behind };
+            self.look.frame(dc, square, fill, if is_hot { theme.muted } else { theme.faint });
+        }
+        if tick == Tick::On {
+            self.write(dc, icons::CHECK, square, self.look.small_icons, gloss.on_glass, DT_CENTER);
+        }
+    }
+
     fn draw_check_box(&self, dc: HDC, item: &NMCUSTOMDRAW) {
         let (theme, area, is_hot) = (self.look.theme(), item.rc, self.is_hot(item.hdr.hwndFrom));
         let has = |state: NMCUSTOMDRAW_DRAW_STATE_FLAGS| item.uItemState.0 & state.0 != 0;
@@ -1006,27 +1089,7 @@ impl Dialog {
         let side = self.look.scale(18);
         let (left, top) = (area.left + self.look.scale(6), (area.top + area.bottom - side) / 2);
         let square = RECT { left, top, right: left + side, bottom: top + side };
-        let gloss = self.look.gloss();
-        if on || self.look.glossy.get() {
-            let mut canvas = Canvas::new(side, side);
-            let whole = RECT { left: 0, top: 0, right: side, bottom: side };
-            canvas.fill(whole, &[theme.editor]);
-            let button = gloss::Button { is_glass: on, pressed: has(CDIS_SELECTED), focus: false, round: 4 };
-            gloss.draw_button(&mut canvas, whole, button, self.look.dpi);
-            if is_hot && on {
-                gloss.light_up(&mut canvas, whole, Round::all(self.look.scale(4)), self.look.dpi);
-            } else if is_hot {
-                let glass = gloss::clear(theme, self.look.dpi);
-                canvas.glass(whole, Round::all(self.look.scale(4)), (self.look.dpi / 96).max(1), &glass);
-            }
-            canvas.show_at(dc, left, top);
-        } else {
-            let fill = if has(CDIS_SELECTED) || is_hot { theme.hover } else { theme.editor };
-            self.look.frame(dc, square, fill, if is_hot { theme.muted } else { theme.faint });
-        }
-        if on {
-            self.write(dc, icons::CHECK, square, self.look.small_icons, gloss.on_glass, DT_CENTER);
-        }
+        self.draw_tick(dc, square, if on { Tick::On } else { Tick::Off }, has(CDIS_SELECTED), is_hot, theme.editor);
         let words = RECT { left: square.right + self.look.scale(9), ..area };
         self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.font(), theme.text, DT_LEFT);
     }
@@ -1143,7 +1206,15 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
             WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let dc = HDC(wparam.0 as _);
                 let theme = dialog.look.theme();
-                let is_help = GetDlgCtrlID(HWND(lparam.0 as _)) == HELP;
+                let id = GetDlgCtrlID(HWND(lparam.0 as _));
+                if id == INFO {
+                    let [_, fill] = dialog.info_colours();
+                    SetTextColor(dc, COLORREF(bgr(theme.text) as u32));
+                    SetBkColor(dc, COLORREF(bgr(fill) as u32));
+                    SetDCBrushColor(dc, COLORREF(bgr(fill) as u32));
+                    return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
+                }
+                let is_help = id == HELP;
                 SetTextColor(dc, COLORREF(bgr(if is_help { theme.muted } else { theme.text }) as u32));
                 SetBkColor(dc, COLORREF(bgr(theme.editor) as u32));
                 return LRESULT(dialog.background.get().0 as isize);

@@ -244,7 +244,7 @@ files that have it, also of text that isn't saved yet. If a word is selected, it
 
 | To | Press |
 | --- | --- |
-| Search in all files | Ctrl+Shift+F, or click **Search** in the status bar |
+| Search in all files | Ctrl+Shift+F, or click **Find in files** in the toolbar or **Search** in the status bar |
 | Select a line, and go there | Up and Down, Enter |
 | Go to the next or previous line, also from the text | F4, Shift+F4 |
 | Match case, or whole words only | Alt+C, Alt+W |
@@ -293,8 +293,14 @@ for plain text, and comments and collapsing blocks for code.
 
 The first row has the buttons to cut, copy and paste. In a narrow window, they are behind the three dots.
 
-**Right-click the toolbar** to hide or show the second row, and to change how the toolbar looks.
-**View > Row with tools** does the first of these too.
+**Right-click a button** and choose **Hide** if you don't need it. **Choose buttons…** in the same menu shows all of them in
+the groups of the toolbar: for the main toolbar, markdown, source code and plain text. A click on a button hides it or
+brings it back, and a click on the name of a group does that for all of it. A group without buttons isn't in the toolbar.
+What is hidden stays in the menus, and the shortcuts work as before.
+
+The menu that a right click opens can also hide or show the second row, and change how the toolbar looks.
+**View > Row with tools** does the first of these too, and **Appearance > Choose toolbar buttons…** opens the window
+with all buttons.
 
 The pin at the right end of the first row keeps the window in front of those of other programs, until you click it again
 or close the window. **View > Always on top** does the same.
@@ -304,6 +310,7 @@ or close the window. **View > Always on top** does the same.
 | To | Press |
 | --- | --- |
 | Undo, redo | Ctrl+Z, Ctrl+Y |
+| Bring back the text as it was when you opened it | **Revert** in the toolbar, or in the **Edit** menu |
 | Copy a line below itself | Ctrl+D |
 | Move a line up or down | Alt+Up, Alt+Down |
 | Go to a heading, a function or a line | Ctrl+G, or click the line in the status bar |
@@ -318,6 +325,10 @@ or close the window. **View > Always on top** does the same.
 | Wrap long lines or not | Alt+Z |
 | Make everything larger or smaller | Ctrl++, Ctrl+- |
 | Go back to the normal size | Ctrl+0 |
+
+**Revert** is one step: Ctrl+Z after it brings your changes back. It goes back to the text that the tab began with. After
+the file was read again because another program changed it, that is the new text, and for text that wasn't saved when you
+closed Stryk, it is that text.
 
 **In a Git repository**, marks beside the lines show what changed since the last commit: yellow for other lines, green for
 new ones and red where some were deleted. Click a mark to see what was there before. **Restore** brings it back, and the

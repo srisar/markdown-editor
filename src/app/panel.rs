@@ -527,6 +527,7 @@ impl App {
             self.hide_panel();
             self.notify("The window is too low for the panel");
         }
+        self.update_status();
         has_room
     }
 
@@ -538,6 +539,7 @@ impl App {
         self.drop_other_results();
         self.start_sliding(&self.sliding.panel, false);
         self.arrange();
+        self.update_status();
         self.look_up();
     }
 
@@ -623,7 +625,7 @@ impl App {
         }
     }
 
-    fn is_opener_open(&self, page: Page) -> bool {
+    pub(super) fn is_opener_open(&self, page: Page) -> bool {
         self.panel_height() > 0 && opener_of(self.panel.page.get()) == opener_of(page)
     }
 

@@ -744,16 +744,8 @@ impl SettingsWindow<'_> {
 
 impl Content for SettingsWindow<'_> {
     fn paint(&self, dialog: &Dialog, dc: HDC) {
-        let (side, height) = (dialog.look.scale(SIDE), dialog.look.scale(self.height));
-        let line = dialog.look.scale(1).max(1);
-        if dialog.look.glossy.get() {
-            dialog.look.gloss().surface(side, height, 0, height).show(dc);
-        } else {
-            dialog.fill(dc, RECT { left: 0, top: 0, right: side, bottom: height }, dialog.look.theme().bar);
-        }
-        let edge = RECT { left: side - line, top: 0, right: side, bottom: height };
-        dialog.fill(dc, edge, dialog.look.theme().border);
-        let scale = |size| dialog.look.scale(size);
+        dialog.paint_side(dc, SIDE, self.height);
+        let (scale, line) = (|size| dialog.look.scale(size), dialog.look.scale(1).max(1));
         // The tour is no page like those above it.
         let top = scale(self.height - BELOW - FIELD - ABOVE);
         let apart = RECT { left: scale(10), top, right: scale(SIDE - 10), bottom: top + line };

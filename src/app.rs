@@ -59,6 +59,7 @@ mod start_page;
 mod tab_bar;
 mod table_editing;
 mod tabs;
+mod toolbar_menu;
 
 use crate::about;
 use crate::bulb::WM_BULB;
@@ -87,6 +88,7 @@ use crate::suggestions::WM_SUGGESTED;
 use crate::table_grid;
 use crate::theme::{self, LIGHT, Theme, bgr};
 use crate::toolbar::{self, Toolbar};
+use crate::toolbar_buttons::Hidden;
 use crate::ui_font;
 use crate::updates;
 use crate::welcome;
@@ -387,8 +389,10 @@ pub fn run() -> Result<()> {
             explorer: Some(false),
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
+            hidden: Hidden::read(&settings.hidden_buttons),
             on_top: false,
             asks_line: false,
+            searches: false,
             find: Shown::Closed,
             case: false,
             word: false,
@@ -1170,15 +1174,24 @@ impl App {
             explorer: self.explorer_state(),
             style: settings.toolbar_style,
             coloured: settings.coloured_icons,
+            hidden: Hidden::read(&settings.hidden_buttons),
             on_top: self.is_on_top(),
             asks_line: self.asks_line.get(),
             find: self.find.shown.get(),
+            searches: self.is_opener_open(panel::Page::Search),
             case: self.find.case.get(),
             word: self.find.word.get(),
             found: !self.find.matches.borrow().is_empty(),
         };
+        drop(settings);
+        let had_second = self.toolbar.has_second();
         if self.toolbar.set_state(state) {
-            self.redraw();
+            if self.toolbar.has_second() == had_second {
+                self.redraw();
+            } else {
+                // The row comes or goes, because all buttons for one kind of file are hidden.
+                self.arrange();
+            }
         }
     }
 
@@ -2099,9 +2112,57 @@ impl App {
         self.update_status();
     }
 
-    /// Undoes or redoes the last change.
-    fn undo(&self, message: u32) {
-        self.sci.send(message, 0, 0);
+    /// Undoes or redoes the last change, or takes back all of them.
+    fn go_back(&self, command: u16) {
+        match command {
+            cmd::UNDO => self.sci.send(SCI_UNDO, 0, 0),
+            cmd::REDO => self.sci.send(SCI_REDO, 0, 0),
+            _ => return self.revert(),
+        };
+        self.follow_line_ends();
+    }
+
+    /// Brings back the text as it was when the file was opened. That is one step, which can be undone like others.
+    fn revert(&self) {
+        if self.sci.send(SCI_CANUNDO, 0, 0) == 0 {
+            return;
+        }
+        let Some((first, was_saved)) = self.sci.first_text() else {
+            return self.notify("Can't bring back the text as it was when you opened the file");
+        };
+        let is_saved = was_saved || self.is_in_file(&first);
+        let len = self.sci.len();
+        let part = self.sci.with_text(|text| match text {
+            _ if text == first => None,
+            // Damaged text has other places.
+            _ if text.len() != len => Some((0..len, 0..first.len())),
+            _ => Some(mdcore::changes::different_part(text, &first)),
+        });
+        let Some((place, with)) = part else {
+            if is_saved {
+                self.sci.send(SCI_SETSAVEPOINT, 0, 0);
+            }
+            return self.notify("The text is as it was when you opened the file");
+        };
+        self.sci.replace(place, &first[with]);
+        if is_saved {
+            self.sci.send(SCI_SETSAVEPOINT, 0, 0);
+        }
+        let caret = self.sci.selection().end;
+        self.sci.select(caret..caret);
+        self.follow_line_ends();
+        self.notify("The text is as it was when you opened the file. Undo brings your changes back");
+    }
+
+    /// Whether the file in use has this text, as far as that can be read now.
+    fn is_in_file(&self, text: &str) -> bool {
+        let path = self.path.borrow().clone();
+        let (Some(path), Some(stamp)) = (path, self.stamp.get()) else { return text.is_empty() };
+        files::soon(&path, files::stamp) == Some(stamp)
+            && std::fs::read(&path).is_ok_and(|bytes| text::decode(&bytes).0 == text)
+    }
+
+    fn follow_line_ends(&self) {
         // The line ends come back, but not which ones new lines get.
         if self.is_converted.get()
             && let Some(eol) = self.sci.with_text(text::detect_eol)
@@ -2323,6 +2384,7 @@ impl App {
             };
             menu.item(cmd::UNDO, "Undo\tCtrl+Z", can_undo, false);
             menu.item(cmd::REDO, "Redo\tCtrl+Y", !in_field && can(SCI_CANREDO), false);
+            menu.item(cmd::REVERT, "Revert to the opened text", !in_field && can_undo, false);
             menu.separator();
             menu.item(cmd::CUT, "Cut\tCtrl+X", in_field || (editing && can_cut), false);
         }
@@ -2411,6 +2473,9 @@ impl App {
             menu.submenu(icons::TEXT_STYLE, "Text style", styles, true);
             menu.item(cmd::LINK, "Link…\tCtrl+K", true, false);
             menu.item(cmd::IMAGE, "Picture…\tCtrl+Shift+I", true, false);
+            menu.item(cmd::TABLE_SIZE, "Table…", true, false);
+            menu.item(cmd::RULE, "Horizontal line", true, false);
+            menu.item(cmd::FOOTNOTE, "Footnote", true, false);
         }
         if let Some(command) = menu.show(self.hwnd, point.x, point.y, &self.menu_look()) {
             self.command(command);
@@ -2452,34 +2517,6 @@ impl App {
             }
             return Ok(());
         }
-    }
-
-    fn add_toolbar_looks(&self, menu: &mut Menu) {
-        let settings = self.settings.borrow();
-        let style = settings.toolbar_style;
-        menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
-        menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
-        menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
-    }
-
-    /// Shows what the toolbar can have, after a right click on it. Returns false if that was somewhere else.
-    fn show_toolbar_menu(&self, lparam: LPARAM) -> Result<bool> {
-        let Some(at) = menu::clicked(lparam) else { return Ok(false) };
-        let mut inside = at;
-        let _ = unsafe { ScreenToClient(self.hwnd, &mut inside) };
-        let look = self.menu_look();
-        if !(0..self.client().right).contains(&inside.x) || !(0..self.toolbar.rows_height(&look)).contains(&inside.y) {
-            return Ok(false);
-        }
-        self.set_hot(None);
-        let mut menu = Menu::new()?;
-        menu.item(cmd::TOOLBAR, "Row with tools", true, self.settings.borrow().toolbar);
-        menu.separator();
-        self.add_toolbar_looks(&mut menu);
-        if let Some(command) = menu.show(self.hwnd, at.x, at.y, &look) {
-            self.command(command);
-        }
-        Ok(true)
     }
 
     fn menu_of(&self, which: u16) -> Result<Menu> {
@@ -2601,6 +2638,7 @@ impl App {
                 menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
                 menu.separator();
                 self.add_toolbar_looks(&mut menu);
+                menu.item(cmd::CHOOSE_BUTTONS, "Choose toolbar buttons…", true, false);
             }
             cmd::HELP_MENU => {
                 menu.item(cmd::HELP, "Help\tF1", true, false);
@@ -2626,7 +2664,7 @@ impl App {
                 menu.item(cmd::ASIDES, "Put aside…", self.aside_count() > 0, shows_asides);
                 let has_branches = self.has_repository() && !self.may_trust_git();
                 menu.item(cmd::BRANCHES, "Branches…", has_branches, false);
-                menu.item(cmd::TOOLBAR, "Row with tools", true, settings.toolbar);
+                menu.item(cmd::TOOLBAR, "Row with tools", self.toolbar.has_tools(), settings.toolbar);
                 menu.item(cmd::ON_TOP, "Always on top", true, self.is_on_top());
                 menu.item(cmd::WRAP, "Wrap long lines\tAlt+Z", true, settings.wrap);
                 menu.item(cmd::LINE_NUMBERS, "Line numbers", true, settings.line_numbers);
@@ -2654,9 +2692,35 @@ impl App {
         area
     }
 
+    /// Where on the screen the caret is, or `None` if it isn't in sight.
+    fn caret_area(&self) -> Option<RECT> {
+        let (window, mut area) = if self.in_preview() {
+            (self.viewer.hwnd, self.viewer.caret_place()?)
+        } else {
+            let caret = self.sci.send(SCI_GETCURRENTPOS, 0, 0);
+            let at = |message| self.sci.send(message, 0, caret) as i32;
+            let (left, top) = (at(SCI_POINTXFROMPOSITION), at(SCI_POINTYFROMPOSITION));
+            let bottom = top + self.sci.send(SCI_TEXTHEIGHT, 0, 0) as i32;
+            (self.sci.hwnd, RECT { left, top, right: left + 1, bottom })
+        };
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(window, &mut client);
+            let is_inside = area.top >= 0 && area.bottom <= client.bottom && (0..client.right).contains(&area.left);
+            if !is_inside || !IsWindowVisible(window).as_bool() {
+                return None;
+            }
+            MapWindowPoints(Some(window), None, std::slice::from_raw_parts_mut((&raw mut area).cast(), 2));
+        }
+        Some(area)
+    }
+
     /// Asks how large the table should be and inserts it.
     fn ask_table_size(&self) {
-        let picked = table_grid::pick(self.hwnd, self.toolbar_place(cmd::TABLE_SIZE), &self.menu_look());
+        let has_button = self.toolbar.place_of(cmd::TABLE_SIZE).is_some();
+        let caret = if has_button { None } else { self.caret_area() };
+        let place = caret.unwrap_or_else(|| self.toolbar_place(cmd::TABLE_SIZE));
+        let picked = table_grid::pick(self.hwnd, place, &self.menu_look());
         // The click that closed the grid can have chosen the other pane.
         let focus = unsafe { GetFocus() };
         if focus != self.sci.hwnd && focus != self.viewer.hwnd {
@@ -2752,6 +2816,7 @@ impl App {
             cmd::FIND_FILE => self.start_finding(),
             cmd::SEARCH_FILES => self.search_files(),
             cmd::REPLACE_FILES => self.ask_what_to_replace(),
+            cmd::REVERT => self.go_back(command),
             cmd::PANEL_FULL_WIDTH | cmd::PANEL_TEXT_WIDTH => {
                 self.set_panel_width(command == cmd::PANEL_FULL_WIDTH);
             }
@@ -2813,6 +2878,7 @@ impl App {
                 self.update_status();
                 self.arrange();
             }
+            cmd::CHOOSE_BUTTONS => self.choose_buttons(false),
             cmd::ZOOM_IN => self.zoom(Some(1)),
             cmd::ZOOM_OUT => self.zoom(Some(-1)),
             cmd::ZOOM_RESET => self.zoom(None),
@@ -2848,8 +2914,7 @@ impl App {
             }
             // The rest change the text, which must not happen while it is hidden.
             _ if self.view() == View::Preview => {}
-            cmd::UNDO => self.undo(SCI_UNDO),
-            cmd::REDO => self.undo(SCI_REDO),
+            cmd::UNDO | cmd::REDO => self.go_back(command),
             cmd::CUT => self.copy(true),
             cmd::PASTE => {
                 if !self.paste_files_or_picture() {
@@ -3178,7 +3243,11 @@ impl App {
                 } else if let Some(command) = self.toolbar.command_at(x, y) {
                     // The button that opened the bar for Find and Replace closes it again.
                     let closes = matches!(command, cmd::FIND | cmd::REPLACE) && self.toolbar.is_active(command);
-                    self.command(if closes { cmd::FIND_CLOSE } else { command });
+                    match command {
+                        _ if closes => self.command(cmd::FIND_CLOSE),
+                        cmd::SEARCH_FILES => self.use_opener(panel::Page::Search),
+                        _ => self.command(command),
+                    }
                 } else if let Some(command) = self.status_at(x, y) {
                     match command {
                         cmd::SEARCH_FILES => self.use_opener(panel::Page::Search),

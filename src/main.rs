@@ -42,6 +42,7 @@ mod table_grid;
 mod theme;
 mod tip;
 mod toolbar;
+mod toolbar_buttons;
 mod ui_font;
 mod unsaved;
 mod updates;
