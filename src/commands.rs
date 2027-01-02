@@ -164,6 +164,9 @@ pub const FOOTNOTE: u16 = 175;
 pub const TABLE_SIZE: u16 = 176;
 /// Shows or hides the second row of the toolbar.
 pub const TOOLBAR: u16 = 177;
+/// Hides the button that was clicked with the right button, and opens the window to choose all of them in.
+pub const HIDE_BUTTON: u16 = 337;
+pub const CHOOSE_BUTTONS: u16 = 338;
 /// Whether the window stays in front of those of other programs.
 pub const ON_TOP: u16 = 49;
 /// Buttons of the bar for Find and Replace.

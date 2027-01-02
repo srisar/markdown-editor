@@ -1,7 +1,7 @@
 //! The toolbar: which buttons it has, where they go, drawing them, and the tip with a button's name.
 use std::cell::{Cell, Ref, RefCell};
 
-use mdcore::languages::{Kind, Language};
+use mdcore::languages::{Kind, LANGUAGES, Language};
 use mdcore::settings::{ToolbarStyle, View};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -14,6 +14,7 @@ use crate::icons;
 use crate::menu::Look;
 use crate::theme::{Theme, bgr};
 use crate::tip::Tip;
+use crate::toolbar_buttons::{self, Hidden};
 
 /// Sizes at 96 dots per inch.
 struct Sizes {
@@ -141,6 +142,8 @@ pub struct State {
     pub style: ToolbarStyle,
     /// Whether icons have colours.
     pub coloured: bool,
+    /// The buttons that somebody doesn't want to see.
+    pub hidden: Hidden,
     /// Whether the window stays in front of those of other programs.
     pub on_top: bool,
     /// Whether the small window for a line is open.
@@ -194,6 +197,11 @@ impl Button {
         if self.keys.is_empty() { self.name.to_string() } else { format!("{}\t{}", self.name, self.keys) }
     }
 
+    /// The name without the dots of those that ask for something.
+    pub fn plain_name(&self) -> &'static str {
+        self.name.trim_end_matches('…')
+    }
+
     fn tip(&self) -> String {
         if self.keys.is_empty() { self.name.to_string() } else { format!("{} ({})", self.name, self.keys) }
     }
@@ -203,13 +211,34 @@ fn button(command: u16, face: Face, name: &'static str, keys: &'static str, enab
     Button { command, face, name, keys, enabled, active: false, starts: false, group: "", area: RECT::default() }
 }
 
+/// A button that can be hidden.
+pub struct Choice {
+    pub command: u16,
+    pub icon: &'static str,
+    pub name: &'static str,
+}
+
+impl Choice {
+    /// Menus can't be hidden.
+    fn of(button: Button) -> Option<Choice> {
+        let icon = match button.face {
+            Face::Icon(icon) | Face::Opens(icon) => icon,
+            Face::List(_) => icons::HEADING,
+            _ => return None,
+        };
+        Some(Choice { command: button.command, icon, name: button.plain_name() })
+    }
+}
+
 type Group = (&'static str, Vec<Button>);
 
-fn join(groups: Vec<Group>) -> Vec<Button> {
+/// The buttons of some groups in a row, without the hidden ones.
+fn join(hidden: Hidden, groups: Vec<Group>) -> Vec<Button> {
     let mut all = Vec::new();
     for (name, buttons) in groups {
         let start = all.len();
-        all.extend(buttons.into_iter().map(|button| Button { group: name, ..button }));
+        let buttons = buttons.into_iter().filter(|button| !hidden.has(button.command));
+        all.extend(buttons.map(|button| Button { group: name, ..button }));
         if start > 0 && start < all.len() {
             all[start].starts = true;
         }
@@ -287,10 +316,11 @@ fn right_buttons(state: &State) -> Vec<Button> {
         ..button(cmd::ON_TOP, Face::Icon(icons::PIN), "Always on top", "", true)
     };
     groups.push(("Tools", vec![files, on_top]));
-    join(groups)
+    join(state.hidden, groups)
 }
 
-/// The second row, which is as high for every kind of document, so that what is below it stays in its place.
+/// The second row, which is as high for every kind of document, so that what is below it stays in its place. Only if
+/// all buttons of a kind are hidden, it has none.
 fn second_row(state: &State) -> Vec<Button> {
     match state.kind {
         _ if !state.second => Vec::new(),
@@ -349,7 +379,7 @@ fn code_buttons(state: &State, language: &'static Language) -> Vec<Button> {
         ]),
     ];
     groups.extend(editor_groups(state));
-    join(groups)
+    join(state.hidden, groups)
 }
 
 fn plain_buttons(state: &State) -> Vec<Button> {
@@ -370,7 +400,7 @@ fn plain_buttons(state: &State) -> Vec<Button> {
         ]),
     ];
     groups.extend(editor_groups(state));
-    join(groups)
+    join(state.hidden, groups)
 }
 
 /// The second row of markdown.
@@ -380,7 +410,7 @@ fn text_buttons(state: &State) -> Vec<Button> {
     let any = state.typing;
     let text = any && !state.in_code;
     let paragraphs = text && !state.in_table;
-    join(vec![
+    join(state.hidden, vec![
         ("Style", vec![
             button(cmd::HEADING_MENU, List(HEADINGS[state.heading.min(6)]), "Heading", "Ctrl+1 to Ctrl+6", paragraphs),
         ]),
@@ -486,6 +516,8 @@ pub struct Toolbar {
     shown: RefCell<Vec<Button>>,
     /// Those that didn't fit, for each row.
     hidden: RefCell<[Vec<Button>; 2]>,
+    /// Whether the second row is shown and has buttons.
+    has_second: Cell<bool>,
 }
 
 impl Toolbar {
@@ -496,12 +528,49 @@ impl Toolbar {
             hot: Cell::new(None),
             shown: RefCell::default(),
             hidden: RefCell::default(),
+            has_second: Cell::new(!second_row(&state).is_empty()),
         }
     }
 
     /// Returns true if the toolbar has to be drawn again.
     pub fn set_state(&self, state: State) -> bool {
-        self.state.replace(state) != state
+        let is_new = self.state.replace(state) != state;
+        if is_new {
+            self.has_second.set(!second_row(&state).is_empty());
+        }
+        is_new
+    }
+
+    pub fn has_second(&self) -> bool {
+        self.has_second.get()
+    }
+
+    /// Whether the second row has buttons for this kind of file, if it is shown.
+    pub fn has_tools(&self) -> bool {
+        !second_row(&State { second: true, ..self.state.get() }).is_empty()
+    }
+
+    /// All buttons that can be hidden: those for every file, and what markdown, code and plain text have besides.
+    pub fn choices(&self) -> [Vec<Choice>; 4] {
+        let state = State { second: true, hidden: Hidden::default(), ..self.state.get() };
+        let choices = |buttons: Vec<Button>| buttons.into_iter().filter_map(Choice::of).collect();
+        let plain = State { kind: Kind::Plain, ..state };
+        let first = [join(state.hidden, window_buttons(&plain, false)), right_buttons(&plain)];
+        let others = [Kind::Markdown, Kind::Code(&LANGUAGES[0]), Kind::Plain].map(|kind| {
+            let state = State { kind, ..state };
+            // Markdown has some in the first row too.
+            let all = right_buttons(&state).into_iter().filter(|button| button.group == "View");
+            choices(all.chain(second_row(&state)).collect())
+        });
+        let [markdown, code, plain] = others;
+        [choices(first.into_iter().flatten().collect()), markdown, code, plain]
+    }
+
+    /// The name of a button in view that can be hidden.
+    pub fn name_of(&self, command: u16) -> Option<&'static str> {
+        let shown = self.shown.borrow();
+        let button = shown.iter().find(|button| button.command == command && toolbar_buttons::name(command).is_some())?;
+        Some(button.plain_name())
     }
 
     /// The heading level that the toolbar shows.
@@ -528,7 +597,7 @@ impl Toolbar {
     /// The height of the rows with menus and buttons.
     pub fn rows_height(&self, look: &Look) -> i32 {
         let rows = self.sizes().rows;
-        look.scale(rows[0]) + if self.state.get().second { look.scale(rows[1]) } else { 0 }
+        look.scale(rows[0]) + if self.has_second() { look.scale(rows[1]) } else { 0 }
     }
 
     /// The height of everything above the text in a window that is `width` wide, with the bar for Find
@@ -628,17 +697,17 @@ impl Toolbar {
             let widths: Vec<(i32, bool)> = buttons.iter().map(|button| (measure(button), button.starts)).collect();
             (fit(&widths, margin, ends[row], gap, between, look.scale(sizes.icon)), widths)
         };
-        let mut first = join(window_buttons(&state, false));
+        let mut first = join(state.hidden, window_buttons(&state, false));
         if place(0, &first).0.more.is_some() {
-            first = join(window_buttons(&state, true));
+            first = join(state.hidden, window_buttons(&state, true));
         }
         let rows = [first, second_row(&state)];
         let hidden =
             [(0, cmd::MORE_MENU), (1, cmd::MORE_INSERT_MENU)].into_iter().zip(rows).map(|((row, more), mut all)| {
                 let (mut fit, widths) = place(row, &all);
                 // The clipboard goes there as a whole.
-                let clipboard = all.iter().position(|button| button.command == cmd::CUT).filter(|_| fit.more.is_some());
-                if let Some(start) = clipboard
+                let clipboard = all.iter().position(|button| button.group == "Clipboard");
+                if let Some(start) = clipboard.filter(|_| fit.more.is_some())
                     && let Some(left) = fit.places.get(start).copied()
                 {
                     fit.more = Some(left);
@@ -684,7 +753,7 @@ impl Toolbar {
         let across = |top, bottom| RECT { left: 0, top, right: width, bottom };
 
         let mut top = 0;
-        for (height, shades) in sizes.rows.iter().zip(&skin.rows).take(1 + state.second as usize) {
+        for (height, shades) in sizes.rows.iter().zip(&skin.rows).take(1 + self.has_second() as usize) {
             let end = top + look.scale(*height);
             canvas.fill(across(top, end), shades);
             if top > 0 {
@@ -887,6 +956,7 @@ mod tests {
             explorer: Some(false),
             style: ToolbarStyle::Glossy,
             coloured: true,
+            hidden: Hidden::default(),
             on_top: false,
             asks_line: false,
             find: Shown::Replace,
@@ -1014,8 +1084,8 @@ mod tests {
 
     #[test]
     fn the_clipboard_is_behind_undo_and_leaves_first() {
-        let commands = |state, is_narrow| -> Vec<u16> {
-            let row = join(window_buttons(&state, is_narrow));
+        let commands = |state: State, is_narrow| -> Vec<u16> {
+            let row = join(state.hidden, window_buttons(&state, is_narrow));
             row.iter().skip(8).filter(|button| button.enabled).map(|button| button.command).collect()
         };
         let state = State { undo: true, redo: true, ..state() };
@@ -1085,10 +1155,99 @@ mod tests {
         assert!(toolbar.place_of(cmd::VIEW_PREVIEW).is_none());
     }
 
+    fn without(state: State, commands: &[u16]) -> State {
+        let names = commands.iter().map(|command| toolbar_buttons::name(*command).unwrap().to_string());
+        State { hidden: Hidden::read(&names.collect::<Vec<_>>()), ..state }
+    }
+
+    fn arranged(state: State, width: i32) -> Toolbar {
+        let toolbar = Toolbar::new(HWND::default(), state);
+        toolbar.arrange(width, &look(&crate::theme::DARK));
+        toolbar
+    }
+
+    #[test]
+    fn hidden_buttons_and_empty_groups_take_no_room() {
+        let all = arranged(state(), 1200);
+        let place = |toolbar: &Toolbar, command| toolbar.place_of(command).map(|area| area.left);
+        let some = arranged(without(state(), &[cmd::OPEN, cmd::BOLD]), 1200);
+        assert_eq!((place(&some, cmd::OPEN), place(&some, cmd::BOLD)), (None, None));
+        assert_eq!(place(&some, cmd::SAVE), place(&all, cmd::OPEN));
+        assert_eq!(place(&some, cmd::ITALIC), place(&all, cmd::BOLD));
+        let some = arranged(without(state(), &[cmd::NEW, cmd::OPEN, cmd::SAVE]), 1200);
+        assert_eq!(place(&some, cmd::UNDO), place(&all, cmd::NEW));
+        let shown = some.shown.borrow();
+        assert!(groups(&shown).iter().all(|(name, _)| *name != "File"));
+    }
+
+    #[test]
+    fn hidden_buttons_are_not_behind_the_one_for_more() {
+        let behind = |toolbar: &Toolbar, command: u16| {
+            [cmd::MORE_MENU, cmd::MORE_INSERT_MENU]
+                .iter()
+                .any(|more| toolbar.hidden(*more).iter().any(|button| button.command == command))
+        };
+        let all = arranged(state(), 560);
+        assert!([cmd::CUT, cmd::COPY, cmd::RULE].iter().all(|command| behind(&all, *command)));
+        let some = arranged(without(state(), &[cmd::CUT, cmd::RULE]), 560);
+        assert_eq!([cmd::CUT, cmd::COPY, cmd::RULE].map(|command| behind(&some, command)), [false, true, false]);
+        // What is left of the clipboard still goes there as a whole.
+        let in_view = |toolbar: &Toolbar, command| toolbar.shown.borrow().iter().any(|shown| shown.command == command);
+        let mut both = [false; 2];
+        for width in 300..1000 {
+            let some = arranged(without(state(), &[cmd::CUT]), width);
+            let copy = in_view(&some, cmd::COPY);
+            assert_eq!(copy, in_view(&some, cmd::PASTE), "{width}");
+            both[copy as usize] = true;
+        }
+        assert_eq!(both, [true; 2]);
+    }
+
+    #[test]
+    fn a_row_without_buttons_is_gone() {
+        let look = look(&crate::theme::DARK);
+        let row: Vec<u16> = second_row(&plain()).iter().map(|button| button.command).collect();
+        let toolbar = arranged(without(plain(), &row), 1200);
+        let one = Toolbar::new(HWND::default(), State { second: false, ..plain() });
+        assert_eq!(toolbar.rows_height(&look), one.rows_height(&look));
+        assert!(!toolbar.has_tools() && one.has_tools());
+        // Markdown has others.
+        toolbar.set_state(without(state(), &row));
+        assert!(toolbar.has_tools() && toolbar.rows_height(&look) > one.rows_height(&look));
+    }
+
+    #[test]
+    fn everything_but_the_menus_can_be_hidden() {
+        for state in [state(), code("Rust"), plain()] {
+            let names: Vec<String> = toolbar_buttons::all().map(String::from).collect();
+            let toolbar = arranged(State { hidden: Hidden::read(&names), find: Shown::Closed, ..state }, 1200);
+            let left: Vec<u16> = toolbar.shown.borrow().iter().map(|button| button.command).collect();
+            assert_eq!(left, [cmd::FILE_MENU, cmd::EDIT_MENU, cmd::VIEW_MENU, cmd::APPEARANCE_MENU, cmd::HELP_MENU]);
+        }
+    }
+
+    #[test]
+    fn every_button_is_offered_once_for_its_kind_of_file() {
+        for (state, index) in [(state(), 1), (code("Rust"), 2), (plain(), 3)] {
+            let choices = Toolbar::new(HWND::default(), without(state, &[cmd::CUT])).choices();
+            let commands = |of: &[Choice]| of.iter().map(|choice| choice.command).collect::<Vec<u16>>();
+            let mut offered = [commands(&choices[0]), commands(&choices[index])].concat();
+            let window = join(state.hidden, window_buttons(&state, false));
+            let all = [window, right_buttons(&state), second_row(&state)];
+            let mut all: Vec<u16> = all.iter().flatten().map(|button| button.command).collect();
+            all.retain(|command| !(cmd::FILE_MENU..=cmd::VIEW_MENU).contains(command));
+            all.retain(|command| ![cmd::HELP_MENU, cmd::APPEARANCE_MENU].contains(command));
+            offered.sort_unstable();
+            all.sort_unstable();
+            assert_eq!(offered, all);
+            assert!(choices.iter().flatten().all(|choice| !choice.icon.is_empty() && !choice.name.ends_with('…')));
+        }
+    }
+
     #[test]
     fn every_command_has_one_button() {
         for state in [state(), code("Rust"), plain()] {
-            let window = join(window_buttons(&state, false));
+            let window = join(state.hidden, window_buttons(&state, false));
             let all = [window, right_buttons(&state), second_row(&state), find_buttons(&state)];
             let mut commands: Vec<u16> = all.iter().flatten().map(|button| button.command).collect();
             let count = commands.len();

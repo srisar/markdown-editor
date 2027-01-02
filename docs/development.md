@@ -77,6 +77,8 @@ administrator rights. Its script is `installer/stryk.iss`.
 - `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glass of
   what is chosen, and the look of menus, lists and buttons. `src/find_bar.rs`: the bar for
   Find and Replace; `src/app/finding.rs` has what it does.
+  `src/toolbar_buttons.rs`: the names of the buttons in the settings, and the window to choose them in. A new button
+  needs a name there. `src/app/toolbar_menu.rs`: the menu after a right click on the toolbar.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
 - Tabs: `src/app/tabs.rs` keeps the documents that aren't in use, and `src/app/tab_bar.rs` has the row, with the rules for
   both in `core/src/tabs.rs`. `src/unsaved.rs` asks about several unsaved files. When the last

@@ -43,6 +43,7 @@ fn settings_round_trip() {
         minimap_background: MapBackground::Darker,
         found_style: FoundStyle::Underline,
         toolbar_style: ToolbarStyle::Groups,
+        hidden_buttons: vec!["cut".into(), "from_later".into()],
         glossy_accent: Accent::Rose,
         groups_accent: Accent::Teal,
         coloured_icons: false,
@@ -77,6 +78,16 @@ fn settings_round_trip() {
         folders: vec![r"D:\a=b\é\src".into(), r"D:\a=b\é\src\app".into()],
     };
     assert_eq!(Settings::parse(&s.serialize()), s);
+}
+
+#[test]
+fn buttons_that_are_shown_again_are_not_hidden_by_another_window() {
+    let hidden = |names: &str| Settings::parse(&format!("hidden_buttons={names}"));
+    assert_eq!(hidden(" cut ,,copy").hidden_buttons, ["cut", "copy"]);
+    assert!(!Settings::default().serialize().contains("hidden_buttons"));
+    let (before, own) = (hidden("cut"), Settings::default());
+    assert!(own.merged(&before, &before).hidden_buttons.is_empty());
+    assert_eq!(before.merged(&before, &hidden("cut,copy")).hidden_buttons, ["cut", "copy"]);
 }
 
 #[test]

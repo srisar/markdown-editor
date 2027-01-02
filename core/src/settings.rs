@@ -182,6 +182,8 @@ pub struct Settings {
     /// Whether the toolbar has its second row.
     pub toolbar: bool,
     pub toolbar_style: ToolbarStyle,
+    /// The names of the buttons that the toolbar doesn't show. Another version can know more of them.
+    pub hidden_buttons: Vec<String>,
     /// The colours of the two styles, see `accent`.
     pub glossy_accent: Accent,
     pub groups_accent: Accent,
@@ -299,6 +301,7 @@ impl Default for Settings {
             found_style: FoundStyle::Outline,
             toolbar: true,
             toolbar_style: ToolbarStyle::Glossy,
+            hidden_buttons: Vec::new(),
             glossy_accent: Accent::Blue,
             groups_accent: Accent::Gold,
             coloured_icons: true,
@@ -391,6 +394,10 @@ impl Settings {
                 ("toolbar", _) => read_bool(value, &mut s.toolbar),
                 ("toolbar_style", "groups") => s.toolbar_style = ToolbarStyle::Groups,
                 ("toolbar_style", "glossy") => s.toolbar_style = ToolbarStyle::Glossy,
+                ("hidden_buttons", names) => {
+                    let names = names.split(',').map(str::trim).filter(|name| !name.is_empty());
+                    s.hidden_buttons = names.map(String::from).collect();
+                }
                 ("glossy_accent", name) => read_name(name, &Accent::ALL, &mut s.glossy_accent),
                 ("groups_accent", name) => read_name(name, &Accent::ALL, &mut s.groups_accent),
                 ("minimap", _) => read_bool(value, &mut s.minimap),
@@ -573,6 +580,9 @@ impl Settings {
             ToolbarStyle::Groups => "toolbar_style=groups\n",
             ToolbarStyle::Glossy => "toolbar_style=glossy\n",
         };
+        if !self.hidden_buttons.is_empty() {
+            out += &format!("hidden_buttons={}\n", self.hidden_buttons.join(","));
+        }
         for (key, accent) in [("glossy", self.glossy_accent), ("groups", self.groups_accent)] {
             out += &format!("{key}_accent={}\n", name_of(accent, &Accent::ALL));
         }

@@ -1,0 +1,74 @@
+//! The menu of the toolbar, and choosing which buttons it has.
+use super::*;
+use crate::toolbar_buttons;
+
+impl App {
+    pub(super) fn add_toolbar_looks(&self, menu: &mut Menu) {
+        let settings = self.settings.borrow();
+        let style = settings.toolbar_style;
+        menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
+        menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
+        menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
+    }
+
+    /// Shows what the toolbar can have, after a right click on it. Returns false if that was somewhere else.
+    pub(super) fn show_toolbar_menu(&self, lparam: LPARAM) -> Result<bool> {
+        let Some(at) = menu::clicked(lparam) else { return Ok(false) };
+        let mut inside = at;
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut inside) };
+        let look = self.menu_look();
+        if !(0..self.client().right).contains(&inside.x) || !(0..self.toolbar.rows_height(&look)).contains(&inside.y) {
+            return Ok(false);
+        }
+        self.set_hot(None);
+        let button = self.toolbar.button_at(inside.x, inside.y);
+        let button = button.and_then(|command| Some((command, self.toolbar.name_of(command)?)));
+        let mut menu = Menu::new()?;
+        if let Some((_, name)) = button {
+            menu.item(cmd::HIDE_BUTTON, &format!("Hide “{name}”"), true, false);
+        }
+        menu.item(cmd::CHOOSE_BUTTONS, "Choose buttons…", true, false);
+        menu.separator();
+        menu.item(cmd::TOOLBAR, "Row with tools", self.toolbar.has_tools(), self.settings.borrow().toolbar);
+        menu.separator();
+        self.add_toolbar_looks(&mut menu);
+        match (menu.show(self.hwnd, at.x, at.y, &look), button) {
+            (Some(cmd::HIDE_BUTTON), Some((command, name))) => {
+                let mut names = self.settings.borrow().hidden_buttons.clone();
+                toolbar_buttons::switch(&mut names, command);
+                self.set_hidden_buttons(&names);
+                self.notify(&format!("“{name}” is hidden. Right-click the toolbar to get it back."));
+            }
+            (Some(command), _) => self.command(command),
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    fn set_hidden_buttons(&self, names: &[String]) {
+        self.settings.borrow_mut().hidden_buttons = names.to_vec();
+        self.update_status();
+    }
+
+    /// Opens the window with all buttons of the toolbar.
+    pub(super) fn choose_buttons(&self) {
+        let field = self.find.focused();
+        let kind = match self.kind() {
+            Kind::Markdown => 0,
+            Kind::Code(_) => 1,
+            Kind::Plain => 2,
+        };
+        let hidden = self.settings.borrow().hidden_buttons.clone();
+        let apply = |names: &[String]| self.set_hidden_buttons(names);
+        let parts = self.toolbar.choices();
+        let shown = toolbar_buttons::show(self.hwnd, self.menu_look(), parts, kind, hidden, &apply);
+        match field {
+            Some(field) => self.find.focus(field),
+            None => self.focus_document(),
+        }
+        match shown {
+            Ok(()) => self.save_settings(),
+            Err(error) => self.notify(&format!("Can't show the buttons: {error}")),
+        }
+    }
+}

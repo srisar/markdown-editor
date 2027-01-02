@@ -301,6 +301,8 @@ pub fn of(command: u16) -> Option<&'static str> {
         cmd::VIEW_SPLIT => SPLIT,
         cmd::VIEW_PREVIEW => PREVIEW,
         cmd::TOOLBAR => TOOLBAR,
+        cmd::HIDE_BUTTON => CLOSE,
+        cmd::CHOOSE_BUTTONS => SETTINGS,
         cmd::WRAP => WRAP,
         cmd::LINE_NUMBERS => LINE_NUMBERS,
         cmd::INDENT_LINES => INDENT_LINES,
