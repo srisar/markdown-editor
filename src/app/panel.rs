@@ -625,7 +625,7 @@ impl App {
         }
     }
 
-    fn is_opener_open(&self, page: Page) -> bool {
+    pub(super) fn is_opener_open(&self, page: Page) -> bool {
         self.panel_height() > 0 && opener_of(self.panel.page.get()) == opener_of(page)
     }
 

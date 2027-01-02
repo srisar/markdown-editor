@@ -3,6 +3,7 @@ use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::ops::Range;
 
+use mdcore::history::{self, Step};
 use mdcore::languages::Kind;
 use mdcore::settings::FoundStyle;
 use mdcore::style::{State, Tok, style_line};
@@ -119,7 +120,7 @@ impl Sci {
         self.send(SCI_SETTECHNOLOGY, SC_TECHNOLOGY_DIRECTWRITE as usize, 0);
         self.send(SCI_SETBUFFEREDDRAW, 0, 0);
         self.send(SCI_SETCODEPAGE, SC_CP_UTF8 as usize, 0);
-        self.tell_changes(true);
+        self.send(SCI_SETMODEVENTMASK, (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT) as usize, 0);
         self.send(SCI_SETLAYOUTCACHE, SC_CACHE_PAGE as usize, 0);
         self.send(SCI_SETMULTIPLESELECTION, 1, 0);
         self.send(SCI_SETADDITIONALSELECTIONTYPING, 1, 0);
@@ -299,30 +300,28 @@ impl Sci {
         self.send(SCI_SETSEL, 0, 0);
     }
 
-    /// Whether changes of the text are reported.
-    fn tell_changes(&self, tell: bool) {
-        let events = if tell { SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT } else { 0 };
-        self.send(SCI_SETMODEVENTMASK, events as usize, 0);
-    }
-
     /// The text before all that can be undone, and whether that is what was saved last. The undo history has it, so it
-    /// needs no memory of its own. Afterwards, everything is as before.
-    pub fn first_text(&self) -> (String, bool) {
-        let (selected, top) = (self.selected(), self.send(SCI_GETFIRSTVISIBLELINE, 0, 0));
-        self.tell_changes(false);
-        let mut steps = 0;
-        while self.send(SCI_CANUNDO, 0, 0) != 0 {
-            self.send(SCI_UNDO, 0, 0);
-            steps += 1;
+    /// needs no memory of its own.
+    pub fn first_text(&self) -> Option<(String, bool)> {
+        let mut steps = Vec::new();
+        // From the first one, as Scintilla finds the text of the next one fast.
+        for action in 0..self.send(SCI_GETUNDOCURRENT, 0, 0).max(0) as usize {
+            // Whether more can be added to it is there too.
+            let kind = self.send(SCI_GETUNDOACTIONTYPE, action, 0) & 0xFF;
+            let at = self.send(SCI_GETUNDOACTIONPOSITION, action, 0) as usize;
+            let len = self.send(SCI_GETUNDOACTIONTEXT, action, 0) as usize;
+            if kind == SC_ACTION_INSERT {
+                steps.push(Step::In { at, len });
+            } else if kind == SC_ACTION_REMOVE {
+                let mut bytes = vec![0u8; len];
+                self.send(SCI_GETUNDOACTIONTEXT, action, bytes.as_mut_ptr() as isize);
+                steps.push(Step::Out { at, bytes });
+            }
         }
-        let first = (self.with_text(str::to_string), self.send(SCI_GETMODIFY, 0, 0) == 0);
-        for _ in 0..steps {
-            self.send(SCI_REDO, 0, 0);
-        }
-        self.tell_changes(true);
-        self.select_again(&selected);
-        self.send(SCI_SETFIRSTVISIBLELINE, top as usize, 0);
-        first
+        let start = self.send(SCI_GETCHARACTERPOINTER, 0, 0) as *const u8;
+        let now = unsafe { std::slice::from_raw_parts(start, self.len()) };
+        let text = String::from_utf8(history::first_text(now, &steps)?).ok()?;
+        Some((text, self.send(SCI_GETUNDOSAVEPOINT, 0, 0) == 0))
     }
 
     pub fn selection(&self) -> Range<usize> {

@@ -638,6 +638,12 @@ impl Settings {
         let mut all = self.merged_by_key(before, saved);
         put_together(&mut all.recent, &self.recent, &before.recent, &saved.recent);
         put_together(&mut all.recent_folders, &self.recent_folders, &before.recent_folders, &saved.recent_folders);
+        // Each button by itself: another window can have hidden others.
+        let (own, before) = (&self.hidden_buttons, &before.hidden_buttons);
+        all.hidden_buttons = saved.hidden_buttons.clone();
+        all.hidden_buttons.retain(|name| own.contains(name) || !before.contains(name));
+        let new = own.iter().filter(|name| !before.contains(name) && !saved.hidden_buttons.contains(name));
+        all.hidden_buttons.extend(new.cloned());
         all
     }
 

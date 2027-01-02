@@ -296,6 +296,8 @@ fn window_buttons(state: &State, is_narrow: bool) -> Vec<Group> {
             },
             Button {
                 active: state.searches,
+                // The guide has neither.
+                enabled: state.explorer.is_some(),
                 ..button(cmd::SEARCH_FILES, Icon(icons::SEARCH_FILES), "Find in files…", "Ctrl+Shift+F", true)
             },
         ]),

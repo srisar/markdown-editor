@@ -88,6 +88,10 @@ fn buttons_that_are_shown_again_are_not_hidden_by_another_window() {
     let (before, own) = (hidden("cut"), Settings::default());
     assert!(own.merged(&before, &before).hidden_buttons.is_empty());
     assert_eq!(before.merged(&before, &hidden("cut,copy")).hidden_buttons, ["cut", "copy"]);
+    // Two windows that both hide something, and show something else again.
+    let own = hidden("paste,find");
+    assert_eq!(own.merged(&hidden("cut,paste"), &hidden("cut,paste,save")).hidden_buttons, ["paste", "save", "find"]);
+    assert_eq!(own.merged(&hidden(""), &hidden("find")).hidden_buttons, ["find", "paste"]);
 }
 
 #[test]

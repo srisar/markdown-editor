@@ -38,9 +38,14 @@ impl App {
                 let mut names = self.settings.borrow().hidden_buttons.clone();
                 toolbar_buttons::switch(&mut names, command);
                 self.set_hidden_buttons(&names);
+                self.keep_buttons();
                 self.notify(&format!("“{name}” is hidden. Right-click the toolbar to get it back."));
             }
-            (Some(cmd::CHOOSE_BUTTONS), _) => self.choose_buttons(is_second),
+            (Some(cmd::CHOOSE_BUTTONS), _) => {
+                // These are in the first row, but only for markdown.
+                let is_view = |(command, _)| (cmd::VIEW_EDITOR..=cmd::VIEW_PREVIEW).contains(&command);
+                self.choose_buttons(is_second || button.is_some_and(is_view));
+            }
             (Some(command), _) => self.command(command),
             _ => {}
         }
@@ -52,11 +57,18 @@ impl App {
         self.update_status();
     }
 
-    /// Opens the window with all buttons of the toolbar, and shows those of the first row, or of the second one.
-    pub(super) fn choose_buttons(&self, is_second: bool) {
+    /// How the guide looks isn't kept.
+    fn keep_buttons(&self) {
+        if !self.shows_guide() {
+            self.save_settings();
+        }
+    }
+
+    /// Opens the window with all buttons of the toolbar. It starts with those for every file, or for this kind.
+    pub(super) fn choose_buttons(&self, for_kind: bool) {
         let field = self.find.focused();
         let page = match self.kind() {
-            _ if !is_second => 0,
+            _ if !for_kind => 0,
             Kind::Markdown => 1,
             Kind::Code(_) => 2,
             Kind::Plain => 3,
@@ -70,7 +82,7 @@ impl App {
             None => self.focus_document(),
         }
         match shown {
-            Ok(()) => self.save_settings(),
+            Ok(()) => self.keep_buttons(),
             Err(error) => self.notify(&format!("Can't show the buttons: {error}")),
         }
     }

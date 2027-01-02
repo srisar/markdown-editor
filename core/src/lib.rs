@@ -14,6 +14,7 @@ pub mod flow;
 pub mod folder_search;
 pub mod folds;
 pub mod git;
+pub mod history;
 pub mod ignore;
 pub mod indent;
 pub mod insert;

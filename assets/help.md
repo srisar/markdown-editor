@@ -326,6 +326,10 @@ or close the window. **View > Always on top** does the same.
 | Make everything larger or smaller | Ctrl++, Ctrl+- |
 | Go back to the normal size | Ctrl+0 |
 
+**Revert** is one step: Ctrl+Z after it brings your changes back. It goes back to the text that the tab began with. After
+the file was read again because another program changed it, that is the new text, and for text that wasn't saved when you
+closed Stryk, it is that text.
+
 **In a Git repository**, marks beside the lines show what changed since the last commit: yellow for other lines, green for
 new ones and red where some were deleted. Click a mark to see what was there before. **Restore** brings it back, and the
 arrows go to the next change. Alt+F5 and Shift+Alt+F5 do that from the text. The explorer shows changed and new files in

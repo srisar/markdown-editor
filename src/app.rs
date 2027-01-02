@@ -238,8 +238,6 @@ pub struct App {
     status_hot: Cell<Option<u16>>,
     /// Whether the small window for a line is open.
     asks_line: Cell<bool>,
-    /// While looking for the text as it was when it was opened, which changes nothing in the end.
-    looks_back: Cell<bool>,
     /// Whether the mouse is on the three dots of a folded block.
     on_dots: Cell<bool>,
     dragging_splitter: Cell<bool>,
@@ -435,7 +433,6 @@ pub fn run() -> Result<()> {
             status: RefCell::default(),
             status_hot: Cell::new(None),
             asks_line: Cell::new(false),
-            looks_back: Cell::new(false),
             on_dots: Cell::new(false),
             saved_encoding: Cell::new(Encoding::Utf8),
             is_converted: Cell::new(false),
@@ -1181,7 +1178,7 @@ impl App {
             on_top: self.is_on_top(),
             asks_line: self.asks_line.get(),
             find: self.find.shown.get(),
-            searches: self.is_page_shown(panel::Page::Search),
+            searches: self.is_opener_open(panel::Page::Search),
             case: self.find.case.get(),
             word: self.find.word.get(),
             found: !self.find.matches.borrow().is_empty(),
@@ -2130,9 +2127,10 @@ impl App {
         if self.sci.send(SCI_CANUNDO, 0, 0) == 0 {
             return;
         }
-        self.looks_back.set(true);
-        let (first, is_saved) = self.sci.first_text();
-        self.looks_back.set(false);
+        let Some((first, was_saved)) = self.sci.first_text() else {
+            return self.notify("Can't bring back the text as it was when you opened the file");
+        };
+        let is_saved = was_saved || self.is_in_file(&first);
         let len = self.sci.len();
         let part = self.sci.with_text(|text| match text {
             _ if text == first => None,
@@ -2141,6 +2139,9 @@ impl App {
             _ => Some(mdcore::changes::different_part(text, &first)),
         });
         let Some((place, with)) = part else {
+            if is_saved {
+                self.sci.send(SCI_SETSAVEPOINT, 0, 0);
+            }
             return self.notify("The text is as it was when you opened the file");
         };
         self.sci.replace(place, &first[with]);
@@ -2151,6 +2152,14 @@ impl App {
         self.sci.select(caret..caret);
         self.follow_line_ends();
         self.notify("The text is as it was when you opened the file. Undo brings your changes back");
+    }
+
+    /// Whether the file in use has this text, as far as that can be read now.
+    fn is_in_file(&self, text: &str) -> bool {
+        let path = self.path.borrow().clone();
+        let (Some(path), Some(stamp)) = (path, self.stamp.get()) else { return text.is_empty() };
+        files::soon(&path, files::stamp) == Some(stamp)
+            && std::fs::read(&path).is_ok_and(|bytes| text::decode(&bytes).0 == text)
     }
 
     fn follow_line_ends(&self) {
@@ -2683,9 +2692,35 @@ impl App {
         area
     }
 
+    /// Where on the screen the caret is, or `None` if it isn't in sight.
+    fn caret_area(&self) -> Option<RECT> {
+        let (window, mut area) = if self.in_preview() {
+            (self.viewer.hwnd, self.viewer.caret_place()?)
+        } else {
+            let caret = self.sci.send(SCI_GETCURRENTPOS, 0, 0);
+            let at = |message| self.sci.send(message, 0, caret) as i32;
+            let (left, top) = (at(SCI_POINTXFROMPOSITION), at(SCI_POINTYFROMPOSITION));
+            let bottom = top + self.sci.send(SCI_TEXTHEIGHT, 0, 0) as i32;
+            (self.sci.hwnd, RECT { left, top, right: left + 1, bottom })
+        };
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(window, &mut client);
+            let is_inside = area.top >= 0 && area.bottom <= client.bottom && (0..client.right).contains(&area.left);
+            if !is_inside || !IsWindowVisible(window).as_bool() {
+                return None;
+            }
+            MapWindowPoints(Some(window), None, std::slice::from_raw_parts_mut((&raw mut area).cast(), 2));
+        }
+        Some(area)
+    }
+
     /// Asks how large the table should be and inserts it.
     fn ask_table_size(&self) {
-        let picked = table_grid::pick(self.hwnd, self.toolbar_place(cmd::TABLE_SIZE), &self.menu_look());
+        let has_button = self.toolbar.place_of(cmd::TABLE_SIZE).is_some();
+        let caret = if has_button { None } else { self.caret_area() };
+        let place = caret.unwrap_or_else(|| self.toolbar_place(cmd::TABLE_SIZE));
+        let picked = table_grid::pick(self.hwnd, place, &self.menu_look());
         // The click that closed the grid can have chosen the other pane.
         let focus = unsafe { GetFocus() };
         if focus != self.sci.hwnd && focus != self.viewer.hwnd {
@@ -2959,7 +2994,6 @@ impl App {
                     self.insert_emoji(notification.position as usize - 1, found);
                 }
             }
-            SCN_SAVEPOINTREACHED | SCN_SAVEPOINTLEFT if self.looks_back.get() => {}
             SCN_SAVEPOINTREACHED | SCN_SAVEPOINTLEFT => self.update_title(),
             SCN_UPDATEUI => {
                 self.update_status();
