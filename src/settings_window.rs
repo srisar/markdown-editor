@@ -5,7 +5,7 @@ use mdcore::blocks::ListStyle;
 use mdcore::code::LANGUAGES;
 use mdcore::scripts::{self, SCRIPTS};
 use mdcore::settings::{
-    Accent, Font, FoundStyle, MapBackground, MapColour, Settings, Side, Theme as ThemeChoice, ToolbarStyle,
+    Accent, Design, Font, FoundStyle, MapBackground, MapColour, Mode, Settings, Side,
 };
 use mdcore::text::Eol;
 use windows::Win32::Foundation::{HWND, RECT, WPARAM};
@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
 use crate::canvas::{Canvas, Round};
+use crate::commands as cmd;
 use crate::dialog::{Content, Dialog, FIELD, REMOVE, REMOVE_WIDTH, Role};
 use crate::menu::Look;
 use crate::default_app;
@@ -86,7 +87,7 @@ const BULLET: i32 = 42;
 const NUMBER: i32 = 43;
 const CODE_INDENT: i32 = 44;
 const LANGUAGE: i32 = 45;
-const STYLE: i32 = 46;
+const DESIGN: i32 = 46;
 const DEFAULT_APP: i32 = 47;
 const SCRIPT: i32 = 48;
 const SCRIPT_FONT: i32 = 49;
@@ -107,9 +108,9 @@ const CHECK: i32 = 50;
 /// `SAMPLE + index` into `Accent::ALL`.
 const SAMPLE: i32 = 90;
 /// The numbers before this one are for `CHECKS`.
-const THEME: i32 = 80;
+const MODE: i32 = 80;
 const _: () = assert!(PAGE as usize + PAGES.len() <= SCRIPT_TABLE as usize);
-const _: () = assert!(CHECK as usize + CHECKS.len() <= THEME as usize);
+const _: () = assert!(CHECK as usize + CHECKS.len() <= MODE as usize);
 const EXPLORER_SIDE: i32 = 81;
 const CLICKS: i32 = 82;
 
@@ -121,11 +122,12 @@ const INDENTS: std::ops::RangeInclusive<i32> = 1..=8;
 const BULLETS: [(&str, char); 3] = [("-  Dash", '-'), ("*  Star", '*'), ("+  Plus", '+')];
 const NUMBERS: [(&str, char); 2] = [("1.  Dot", '.'), ("1)  Bracket", ')')];
 
-pub const STYLES: [(&str, ToolbarStyle); 2] =
-    [("Glossy buttons", ToolbarStyle::Glossy), ("Labelled groups", ToolbarStyle::Groups)];
+/// What the app calls themes, with their commands.
+pub const DESIGNS: [(&str, u16, Design); Design::ALL.len()] =
+    [("Glossy", cmd::GLOSSY, Design::Glossy), ("Matte", cmd::MATTE, Design::Matte)];
 
-pub const THEMES: [(&str, ThemeChoice); 3] =
-    [("Match Windows theme", ThemeChoice::System), ("Light", ThemeChoice::Light), ("Dark", ThemeChoice::Dark)];
+pub const MODES: [(&str, Mode); 3] =
+    [("Match Windows", Mode::System), ("Light", Mode::Light), ("Dark", Mode::Dark)];
 
 /// For `Accent::ALL`, in the same order.
 pub const ACCENTS: [&str; Accent::ALL.len()] =
@@ -149,7 +151,7 @@ const FONTS: [(&str, Get<Font>); 3] = [
     ("Preview", |settings| &mut settings.preview_font),
     ("Code in preview", |settings| &mut settings.code_font),
 ];
-const CHECKS: [(&str, Get<bool>); 27] = [
+const CHECKS: [(&str, Get<bool>); 28] = [
     ("Close brackets and quotes as I type", |settings| &mut settings.close_brackets),
     ("Close markdown marks as I type, such as ** and `", |settings| &mut settings.close_marks),
     ("Suggest emoji after a colon, such as :smile", |settings| &mut settings.emoji),
@@ -177,9 +179,10 @@ const CHECKS: [(&str, Get<bool>); 27] = [
     ("Suggest words as I type", |settings| &mut settings.suggest_words),
     ("Show the light bulb", |settings| &mut settings.light_bulb),
     ("Also suggest words from other tabs", |settings| &mut settings.suggest_from_tabs),
+    ("Show the names of the groups in the toolbar", |settings| &mut settings.group_names),
 ];
 /// Which of them are for the editor, markdown and code blocks. The last ones are for the toolbar, the minimap,
-/// files, the explorer and the editor again.
+/// files, the explorer, the editor again and the theme.
 const EDITOR: std::ops::Range<usize> = 0..5;
 const MARKDOWN: std::ops::Range<usize> = 5..11;
 const CODE: std::ops::Range<usize> = 11..13;
@@ -195,6 +198,7 @@ const GIT: usize = 23;
 const SUGGEST: usize = 24;
 const BULB: usize = 25;
 const FROM_TABS: usize = 26;
+const GROUP_NAMES: usize = 27;
 
 struct SettingsWindow<'a> {
     settings: RefCell<Settings>,
@@ -333,12 +337,13 @@ pub fn show(
     dialog.start_body(SIDE, WIDTH - SIDE, bottom - ABOVE)?;
 
     let mut looks = Page::new();
-    looks.section(&dialog, icons::LIGHT, "Look", "Light or dark, and the style of the buttons and menus.")?;
-    let chosen = THEMES.iter().position(|theme| theme.1 == settings.theme).unwrap_or(0);
-    looks.list(&dialog, THEME, "Theme", &THEMES.map(|theme| theme.0), chosen)?;
-    let chosen = STYLES.iter().position(|style| style.1 == settings.toolbar_style).unwrap_or(0);
-    looks.list(&dialog, STYLE, "Style", &STYLES.map(|style| style.0), chosen)?;
-    let help = "For what is chosen or turned on. Each style keeps its own colour.";
+    looks.section(&dialog, icons::LIGHT, "Look", "Light or dark, and how the bars, menus and windows look.")?;
+    let chosen = MODES.iter().position(|mode| mode.1 == settings.mode).unwrap_or(0);
+    looks.list(&dialog, MODE, "Mode", &MODES.map(|mode| mode.0), chosen)?;
+    let chosen = DESIGNS.iter().position(|design| design.2 == settings.design).unwrap_or(0);
+    looks.list(&dialog, DESIGN, "Theme", &DESIGNS.map(|design| design.0), chosen)?;
+    looks.check(&dialog, GROUP_NAMES, LEFT, INNER, &mut settings)?;
+    let help = "For what is chosen or turned on. Each theme keeps its own colour.";
     looks.section(&dialog, icons::GLOSSY, "Colour", help)?;
     for (index, name) in ACCENTS.iter().enumerate() {
         let area = [LEFT + index as i32 * SAMPLE_WIDTH, looks.top, SAMPLE_WIDTH, SAMPLE_HEIGHT];
@@ -917,13 +922,13 @@ impl Content for SettingsWindow<'_> {
             self.change(|settings| settings.files_in_new_window = chosen == 1);
         } else if let (FOLDERS_IN, Some(chosen)) = (id, chosen()) {
             self.change(|settings| settings.folders_in_new_window = chosen == 1);
-        } else if let (STYLE, Some(chosen)) = (id, chosen()) {
-            self.change(|settings| settings.toolbar_style = STYLES[chosen].1);
+        } else if let (DESIGN, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.design = DESIGNS[chosen].2);
             self.show_colours(dialog);
-            dialog.set_glossy(STYLES[chosen].1 == ToolbarStyle::Glossy);
-        } else if let (THEME, Some(chosen)) = (id, chosen()) {
-            self.change(|settings| settings.theme = THEMES[chosen].1);
-            dialog.set_theme(theme::of(THEMES[chosen].1));
+            dialog.set_design(DESIGNS[chosen].2);
+        } else if let (MODE, Some(chosen)) = (id, chosen()) {
+            self.change(|settings| settings.mode = MODES[chosen].1);
+            dialog.set_theme(theme::of(MODES[chosen].1));
         } else if samples().contains(&id) {
             let accent = Accent::ALL[(id - SAMPLE) as usize].1;
             self.change(|settings| settings.set_accent(accent));

@@ -254,7 +254,7 @@ pub fn name_window(window: HWND, name: &str) -> Result<()> {
 
 /// The colour behind the names.
 fn surface(look: &Look) -> u32 {
-    if look.glossy.get() { look.gloss().flat() } else { look.theme().editor }
+    if look.is_glossy() { look.gloss().flat() } else { look.theme().editor }
 }
 
 /// Under the field, or above it where there is no room below. And how many names can be seen at once.
@@ -535,7 +535,7 @@ impl Picker<'_> {
         let top = RECT { bottom: header, ..client };
         let mut canvas = Canvas::new(client.right, client.bottom);
         canvas.fill(client, &[surface(look)]);
-        let border = if look.glossy.get() {
+        let border = if look.is_glossy() {
             look.gloss().border
         } else {
             theme.border
@@ -544,7 +544,7 @@ impl Picker<'_> {
             // The names start at the border.
         } else {
             let gloss = look.gloss();
-            canvas.fill(top, &[gloss.shades[0], if look.glossy.get() { surface(look) } else { gloss.shades[1] }]);
+            canvas.fill(top, &[gloss.shades[0], if look.is_glossy() { surface(look) } else { gloss.shades[1] }]);
             canvas.fill(RECT { top: header - 2 * pixel, bottom: header - pixel, ..client }, &gloss.line[..1]);
             canvas.fill(RECT { top: header - pixel, ..top }, &gloss.line[1..]);
             let side = look.scale(AROUND);

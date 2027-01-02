@@ -2,7 +2,7 @@
 //! drawn here, so that they have the colours of the theme and are sharp everywhere.
 use std::cell::{Cell, RefCell};
 
-use mdcore::settings::{Accent, Settings, ToolbarStyle};
+use mdcore::settings::{Accent, Settings};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
@@ -17,7 +17,7 @@ use crate::gloss;
 use crate::icons;
 use crate::menu::{Look, text_size};
 use crate::picker::name_window;
-use crate::settings_window::{ACCENTS, STYLES, THEMES};
+use crate::settings_window::{ACCENTS, DESIGNS, MODES};
 use crate::theme::{self, Theme};
 
 const WIDTH: i32 = 600;
@@ -110,11 +110,11 @@ const STARTS: [(&str, &str, &str); 4] = [
 ];
 const COMMANDS: [u16; 3] = [cmd::OPEN_FOLDER, cmd::NEW, cmd::HELP];
 
-/// Control numbers; the last ones are for `THEMES`, `STYLES`, `ACCENTS` and `STARTS`.
+/// Control numbers; the last ones are for `MODES`, `DESIGNS`, `ACCENTS` and `STARTS`.
 const BACK: i32 = 10;
 const NEXT: i32 = 11;
-const THEME: i32 = 20;
-const STYLE: i32 = 30;
+const MODE: i32 = 20;
+const DESIGN: i32 = 30;
 const SAMPLE: i32 = 40;
 const START: i32 = 60;
 
@@ -180,13 +180,13 @@ pub fn show(
 
     let mut controls = Vec::new();
     let mut left = CHOICES;
-    for (id, (name, _)) in (THEME..).zip(THEMES) {
+    for (id, (name, _)) in (MODE..).zip(MODES) {
         let width = dialog.width_of(name) + 28;
         controls.push((LOOKS, dialog.button(id, name, left, ROWS[0], width)?));
         left += width + 8;
     }
     left = CHOICES;
-    for (id, (name, _)) in (STYLE..).zip(STYLES) {
+    for (id, (name, ..)) in (DESIGN..).zip(DESIGNS) {
         let width = dialog.width_of(name) + 28;
         controls.push((LOOKS, dialog.button(id, name, left, ROWS[1], width)?));
         left += width + 8;
@@ -255,8 +255,8 @@ impl Tour<'_> {
         change(&mut self.settings.borrow_mut());
         let settings = self.settings.borrow().clone();
         (self.apply)(&settings);
-        dialog.set_theme(theme::of(settings.theme));
-        dialog.set_glossy(settings.toolbar_style == ToolbarStyle::Glossy);
+        dialog.set_theme(theme::of(settings.mode));
+        dialog.set_design(settings.design);
         dialog.set_colour(settings.accent());
         self.name_choices(dialog);
     }
@@ -267,8 +267,8 @@ impl Tour<'_> {
         match id {
             START.. => false,
             SAMPLE.. => Accent::ALL[(id - SAMPLE) as usize].1 == settings.accent(),
-            STYLE.. => STYLES[(id - STYLE) as usize].1 == settings.toolbar_style,
-            THEME.. => THEMES[(id - THEME) as usize].1 == settings.theme,
+            DESIGN.. => DESIGNS[(id - DESIGN) as usize].2 == settings.design,
+            MODE.. => MODES[(id - MODE) as usize].1 == settings.mode,
             _ => false,
         }
     }
@@ -280,8 +280,8 @@ impl Tour<'_> {
             set_text(dialog.control(id), &text);
         }
         // The text of these is on them.
-        let themes = (THEME..).zip(THEMES.iter().map(|(name, _)| name));
-        for (id, name) in themes.chain((STYLE..).zip(STYLES.iter().map(|(name, _)| name))) {
+        let themes = (MODE..).zip(MODES.iter().map(|(name, _)| name));
+        for (id, name) in themes.chain((DESIGN..).zip(DESIGNS.iter().map(|(name, ..)| name))) {
             let text = if self.is_chosen(id) { format!("{name}, chosen") } else { name.to_string() };
             // It can be used without this too.
             let _ = name_window(dialog.control(id), &text);
@@ -301,7 +301,7 @@ impl Tour<'_> {
                 dialog.write(dc, "Stryk", area, self.fonts.name, scene.theme.text, DT_CENTER);
             }
             LOOKS => {
-                for (name, top) in ["Theme", "Style", "Colour"].into_iter().zip(ROWS) {
+                for (name, top) in ["Mode", "Theme", "Colour"].into_iter().zip(ROWS) {
                     scene.write(&[(name, dialog.look.font(), scene.theme.muted)], NAMES, top, FIELD, CHOICES);
                 }
             }
@@ -336,7 +336,7 @@ impl Content for Tour<'_> {
 
     /// Those in the picture are on its colour.
     fn behind(&self, dialog: &Dialog, id: i32) -> u32 {
-        if id >= THEME { dialog.look.theme().bar } else { dialog.look.theme().editor }
+        if id >= MODE { dialog.look.theme().bar } else { dialog.look.theme().editor }
     }
 
     fn role(&self, id: i32) -> Role {
@@ -350,7 +350,7 @@ impl Content for Tour<'_> {
                 let index = (id - SAMPLE) as usize;
                 Role::Sample { accent: Accent::ALL[index].1, name: ACCENTS[index], shown: self.is_chosen(id) }
             }
-            THEME.. if self.is_chosen(id) => Role::Main,
+            MODE.. if self.is_chosen(id) => Role::Main,
             _ => Role::Normal,
         }
     }
@@ -376,8 +376,8 @@ impl Content for Tour<'_> {
             SAMPLE.. => {
                 self.change(dialog, |settings| settings.set_accent(Accent::ALL[(id - SAMPLE) as usize].1));
             }
-            STYLE.. => self.change(dialog, |settings| settings.toolbar_style = STYLES[(id - STYLE) as usize].1),
-            THEME.. => self.change(dialog, |settings| settings.theme = THEMES[(id - THEME) as usize].1),
+            DESIGN.. => self.change(dialog, |settings| settings.design = DESIGNS[(id - DESIGN) as usize].2),
+            MODE.. => self.change(dialog, |settings| settings.mode = MODES[(id - MODE) as usize].1),
             _ if id == IDCANCEL.0 || id == NEXT => dialog.close(),
             _ => {}
         }
@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn numbers_of_controls_do_not_meet() {
         for (first, count, next) in
-            [(THEME, THEMES.len(), STYLE), (STYLE, STYLES.len(), SAMPLE), (SAMPLE, ACCENTS.len(), START)]
+            [(MODE, MODES.len(), DESIGN), (DESIGN, DESIGNS.len(), SAMPLE), (SAMPLE, ACCENTS.len(), START)]
         {
             assert!(first + count as i32 <= next);
         }

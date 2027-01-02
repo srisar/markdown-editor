@@ -2,7 +2,7 @@
 use std::cell::Cell;
 use std::path::Path;
 
-use mdcore::settings::Accent;
+use mdcore::settings::{Accent, Design};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -120,8 +120,7 @@ pub struct Look {
     pub icons: HFONT,
     pub small_icons: HFONT,
     pub dpi: i32,
-    /// Whether menus and lists have the glossy look of the toolbar.
-    pub glossy: Cell<bool>,
+    pub design: Cell<Design>,
     /// The colour of what is chosen or turned on.
     pub colour: Cell<Accent>,
     /// Whether icons have colours.
@@ -137,13 +136,18 @@ impl Look {
         self.text.get()
     }
 
+    /// Whether surfaces have shades.
+    pub fn is_glossy(&self) -> bool {
+        self.design.get() == Design::Glossy
+    }
+
     pub fn gloss(&self) -> Gloss {
         self.gloss_in(self.colour.get())
     }
 
     /// The same with another colour.
     pub fn gloss_in(&self, colour: Accent) -> Gloss {
-        if self.glossy.get() { Gloss::new(self.theme(), colour) } else { Gloss::soft(self.theme(), colour) }
+        Gloss::of(self.design.get(), self.theme(), colour)
     }
 
     /// Draws a box to write in. `frame` is the colour of its frame while the keyboard writes there.
@@ -569,7 +573,7 @@ unsafe fn frame(window: HWND, menu: HMENU, look: &Look) {
         return;
     }
     let theme = look.theme();
-    let gloss = look.glossy.get().then(|| look.gloss());
+    let gloss = look.is_glossy().then(|| look.gloss());
     let colour = |rgb: u32| COLORREF(bgr(rgb) as u32);
     unsafe {
         round(window);
@@ -652,9 +656,9 @@ mod tests {
             };
             let (none, theme) = (HFONT::default(), &crate::theme::DARK);
             let (shown, colour) = (Cell::new(theme), Cell::new(Accent::Blue));
-            let (glossy, coloured) = (Cell::new(false), Cell::new(false));
+            let (design, coloured) = (Cell::new(Design::Matte), Cell::new(false));
             let text = Cell::new(text);
-            let look = Look { shown, colour, text, icons: none, small_icons: none, dpi, glossy, coloured };
+            let look = Look { shown, colour, text, icons: none, small_icons: none, dpi, design, coloured };
             for name in words.iter().flat_map(|word| ends.map(|end| format!("{word}.{end}"))) {
                 let mut units: Vec<u16> = name.encode_utf16().collect();
                 let long = units.len();
@@ -702,14 +706,14 @@ mod tests {
         let theme = &crate::theme::DARK;
         let colour = Cell::new(Accent::Blue);
         let shown = Cell::new(theme);
-        let (glossy, coloured) = (Cell::new(true), Cell::new(true));
+        let (design, coloured) = (Cell::new(Design::Glossy), Cell::new(true));
         let text = Cell::new(none);
-        let look = Look { shown, colour, text, icons: none, small_icons: none, dpi: 96, glossy, coloured };
+        let look = Look { shown, colour, text, icons: none, small_icons: none, dpi: 96, design, coloured };
         let heights = || -> Vec<(&str, u32)> {
             menu.items.iter().map(|item| (item.label.as_str(), size(item, &look)[1])).collect()
         };
         assert_eq!(heights(), [("b", 32), ("a", 36), ("c", 28), ("d", 32)]);
-        look.glossy.set(false);
+        look.design.set(Design::Matte);
         assert_eq!(heights(), [("b", 32), ("a", 36), ("c", 28), ("d", 32)]);
     }
 
@@ -734,9 +738,9 @@ mod tests {
 
         let none = HFONT::default();
         let (shown, colour) = (Cell::new(&crate::theme::DARK), Cell::new(Accent::Blue));
-        let (glossy, coloured) = (Cell::new(true), Cell::new(true));
+        let (design, coloured) = (Cell::new(Design::Glossy), Cell::new(true));
         let text = Cell::new(none);
-        let look = Look { shown, colour, text, icons: none, small_icons: none, dpi: 96, glossy, coloured };
+        let look = Look { shown, colour, text, icons: none, small_icons: none, dpi: 96, design, coloured };
         let [drive, app, _, long] = [0, 1, 2, 3].map(|index| size(&menu.items[index], &look));
         assert!(app[1] >= drive[1] + 10, "{app:?} {drive:?}");
         // Not as wide as the screen.

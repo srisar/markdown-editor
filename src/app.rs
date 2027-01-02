@@ -17,7 +17,7 @@ use mdcore::links::{Target, classify};
 use mdcore::model::{Document, Syntax, parse_open, unchanged};
 use mdcore::pairs::{self, Typed};
 use mdcore::scripts;
-use mdcore::settings::{Font, Settings, Side, Theme as ThemeChoice, ToolbarStyle, View};
+use mdcore::settings::{Design, Font, Mode, Settings, Side, View};
 use mdcore::style::State;
 use mdcore::text::{self, Encoding, Eol};
 use windows::Win32::Foundation::*;
@@ -387,7 +387,8 @@ pub fn run() -> Result<()> {
             spaces: settings.spaces,
             map: settings.minimap,
             explorer: Some(false),
-            style: settings.toolbar_style,
+            design: settings.design,
+            group_names: settings.group_names,
             coloured: settings.coloured_icons,
             hidden: Hidden::read(&settings.hidden_buttons),
             on_top: false,
@@ -782,7 +783,7 @@ impl App {
     // ---- Appearance
 
     fn apply_look(&self) {
-        let theme = theme::of(self.settings.borrow().theme);
+        let theme = theme::of(self.settings.borrow().mode);
         let dark = theme.dark;
         self.theme.set(theme);
         let Font { name, size } = self.settings.borrow().editor_font.clone();
@@ -995,7 +996,7 @@ impl App {
             [&settings.editor_font, &settings.preview_font, &settings.code_font].map(Font::clone)
         };
         let has_new_fonts = fonts(&before) != fonts(settings) || before.script_fonts != settings.script_fonts;
-        if has_new_fonts || before.theme != settings.theme {
+        if has_new_fonts || before.mode != settings.mode {
             self.apply_look();
         } else if code_look(&before) != code_look(settings) {
             self.apply_zoom();
@@ -1031,7 +1032,8 @@ impl App {
         let places = |settings: &Settings| {
             let map = (settings.minimap, settings.minimap_width, settings.minimap_bar, settings.minimap_side);
             let sides = (settings.explorer_side, settings.panel_full_width);
-            (settings.toolbar, settings.toolbar_style, settings.wrap, map, sides)
+            let toolbar = (settings.toolbar, settings.design, settings.group_names);
+            (toolbar, settings.wrap, map, sides)
         };
         if places(&before) != places(settings) {
             self.arrange();
@@ -1172,7 +1174,8 @@ impl App {
             spaces: settings.spaces,
             map: settings.minimap,
             explorer: self.explorer_state(),
-            style: settings.toolbar_style,
+            design: settings.design,
+            group_names: settings.group_names,
             coloured: settings.coloured_icons,
             hidden: Hidden::read(&settings.hidden_buttons),
             on_top: self.is_on_top(),
@@ -2349,7 +2352,7 @@ impl App {
             icons: fonts.icons,
             small_icons: fonts.small_icons,
             dpi,
-            glossy: Cell::new(self.settings.borrow().toolbar_style == ToolbarStyle::Glossy),
+            design: Cell::new(self.settings.borrow().design),
             colour: Cell::new(self.settings.borrow().accent()),
             coloured: Cell::new(self.settings.borrow().coloured_icons),
         }
@@ -2631,13 +2634,15 @@ impl App {
                 menu.item(cmd::FOOTNOTE, "Footnote", paragraphs, false);
             }
             cmd::APPEARANCE_MENU => {
-                let settings = self.settings.borrow();
-                let theme = settings.theme;
-                menu.item(cmd::THEME_SYSTEM, "Match Windows theme", true, theme == ThemeChoice::System);
-                menu.item(cmd::THEME_LIGHT, "Light", true, theme == ThemeChoice::Light);
-                menu.item(cmd::THEME_DARK, "Dark", true, theme == ThemeChoice::Dark);
+                let mode = self.settings.borrow().mode;
+                self.add_themes(&mut menu)?;
                 menu.separator();
-                self.add_toolbar_looks(&mut menu);
+                menu.item(cmd::THEME_SYSTEM, "Match Windows", true, mode == Mode::System);
+                menu.item(cmd::THEME_LIGHT, "Light", true, mode == Mode::Light);
+                menu.item(cmd::THEME_DARK, "Dark", true, mode == Mode::Dark);
+                menu.separator();
+                self.add_group_names(&mut menu);
+                self.add_coloured_icons(&mut menu);
                 menu.item(cmd::CHOOSE_BUTTONS, "Choose toolbar buttons…", true, false);
             }
             cmd::HELP_MENU => {
@@ -2865,14 +2870,15 @@ impl App {
                 self.update_status();
                 self.arrange();
             }
-            cmd::TOOLBAR | cmd::TOOLBAR_GROUPS | cmd::TOOLBAR_GLOSSY | cmd::COLOURED_ICONS => {
+            cmd::TOOLBAR | cmd::GROUP_NAMES | cmd::COLOURED_ICONS | cmd::GLOSSY | cmd::MATTE => {
                 {
                     let mut settings = self.settings.borrow_mut();
                     match command {
                         cmd::TOOLBAR => settings.toolbar = !settings.toolbar,
                         cmd::COLOURED_ICONS => settings.coloured_icons = !settings.coloured_icons,
-                        cmd::TOOLBAR_GROUPS => settings.toolbar_style = ToolbarStyle::Groups,
-                        _ => settings.toolbar_style = ToolbarStyle::Glossy,
+                        cmd::GROUP_NAMES => settings.group_names = !settings.group_names,
+                        cmd::GLOSSY => settings.design = Design::Glossy,
+                        _ => settings.design = Design::Matte,
                     }
                 }
                 self.update_status();
@@ -2883,10 +2889,10 @@ impl App {
             cmd::ZOOM_OUT => self.zoom(Some(-1)),
             cmd::ZOOM_RESET => self.zoom(None),
             cmd::THEME_SYSTEM | cmd::THEME_LIGHT | cmd::THEME_DARK => {
-                self.settings.borrow_mut().theme = match command {
-                    cmd::THEME_LIGHT => ThemeChoice::Light,
-                    cmd::THEME_DARK => ThemeChoice::Dark,
-                    _ => ThemeChoice::System,
+                self.settings.borrow_mut().mode = match command {
+                    cmd::THEME_LIGHT => Mode::Light,
+                    cmd::THEME_DARK => Mode::Dark,
+                    _ => Mode::System,
                 };
                 self.apply_look();
                 self.sync_viewer();
@@ -3285,8 +3291,8 @@ impl App {
                 return Some(LRESULT(1));
             }
             WM_SETTINGCHANGE => {
-                let dark = theme::of(ThemeChoice::System).dark;
-                if self.settings.borrow().theme == ThemeChoice::System && dark != self.theme.get().dark {
+                let dark = theme::of(Mode::System).dark;
+                if self.settings.borrow().mode == Mode::System && dark != self.theme.get().dark {
                     self.apply_look();
                 }
                 return None;

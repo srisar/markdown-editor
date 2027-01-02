@@ -1,14 +1,26 @@
 //! The menu of the toolbar, and choosing which buttons it has.
 use super::*;
+use crate::settings_window::DESIGNS;
 use crate::toolbar_buttons;
 
 impl App {
-    pub(super) fn add_toolbar_looks(&self, menu: &mut Menu) {
-        let settings = self.settings.borrow();
-        let style = settings.toolbar_style;
-        menu.item(cmd::TOOLBAR_GLOSSY, "Glossy toolbar", true, style == ToolbarStyle::Glossy);
-        menu.item(cmd::TOOLBAR_GROUPS, "Toolbar with labelled groups", true, style == ToolbarStyle::Groups);
-        menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, settings.coloured_icons);
+    pub(super) fn add_themes(&self, menu: &mut Menu) -> Result<()> {
+        let chosen = self.settings.borrow().design;
+        let mut themes = Menu::new()?;
+        for (name, command, design) in DESIGNS {
+            themes.item(command, name, true, design == chosen);
+        }
+        menu.submenu(icons::COLOURS, "Theme", themes, true);
+        Ok(())
+    }
+
+    pub(super) fn add_group_names(&self, menu: &mut Menu) {
+        let on = self.settings.borrow().group_names;
+        menu.item(cmd::GROUP_NAMES, "Group names", self.toolbar.has_second(), on);
+    }
+
+    pub(super) fn add_coloured_icons(&self, menu: &mut Menu) {
+        menu.item(cmd::COLOURED_ICONS, "Coloured icons", true, self.settings.borrow().coloured_icons);
     }
 
     /// Shows what the toolbar can have, after a right click on it. Returns false if that was somewhere else.
@@ -31,8 +43,10 @@ impl App {
         menu.item(cmd::CHOOSE_BUTTONS, "Choose buttons…", true, false);
         menu.separator();
         menu.item(cmd::TOOLBAR, "Row with tools", self.toolbar.has_tools(), self.settings.borrow().toolbar);
+        self.add_group_names(&mut menu);
         menu.separator();
-        self.add_toolbar_looks(&mut menu);
+        self.add_themes(&mut menu)?;
+        self.add_coloured_icons(&mut menu);
         match (menu.show(self.hwnd, at.x, at.y, &look), button) {
             (Some(cmd::HIDE_BUTTON), Some((command, name))) => {
                 let mut names = self.settings.borrow().hidden_buttons.clone();

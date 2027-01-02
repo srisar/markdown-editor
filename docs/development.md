@@ -74,12 +74,15 @@ administrator rights. Its script is `installer/stryk.iss`.
 - `src/app.rs`: main window, files and commands. `src/commands.rs`: shortcuts. `src/menu.rs`: menus. `src/menu_bar.rs`: going
   from one open menu to the next.
   `src/clipboard.rs`: copying and pasting.
-- `src/toolbar.rs`: the toolbar and its styles, painted with `src/canvas.rs`. `src/gloss.rs`: the glass of
+- `src/toolbar.rs`: the toolbar in every theme, painted with `src/canvas.rs`. `src/gloss.rs`: the glass of
   what is chosen, and the look of menus, lists and buttons. `src/find_bar.rs`: the bar for
   Find and Replace; `src/app/finding.rs` has what it does.
   `src/toolbar_buttons.rs`: the names of the buttons in the settings, and the window to choose them in. A new button
   needs a name there. `src/app/toolbar_menu.rs`: the menu after a right click on the toolbar.
   `src/icons.rs`: the icons. `src/table_grid.rs`: the squares for the size of a new table.
+- Themes, such as glossy and matte, are `Design` in `core/src/settings.rs`. A new one also needs its entry in `DESIGNS`
+  of `src/settings_window.rs`, which the menu, the settings and the tour show, an icon for its command, and its colours
+  in `src/toolbar.rs`, `src/app/tab_bar.rs` and `src/gloss.rs`.
 - Tabs: `src/app/tabs.rs` keeps the documents that aren't in use, and `src/app/tab_bar.rs` has the row, with the rules for
   both in `core/src/tabs.rs`. `src/unsaved.rs` asks about several unsaved files. When the last
   window closes, unsaved texts go to the folder `unsaved` beside the settings instead, in the form that
