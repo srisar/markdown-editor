@@ -293,9 +293,10 @@ for plain text, and comments and collapsing blocks for code.
 
 The first row has the buttons to cut, copy and paste. In a narrow window, they are behind the three dots.
 
-**Right-click a button** and choose **Hide** if you don't need it. **Choose buttons…** in the same menu shows all of
-them for every kind of file, and a click hides one or brings it back. Their commands stay in the menus, and the shortcuts
-work as before.
+**Right-click a button** and choose **Hide** if you don't need it. **Choose buttons…** in the same menu shows all of them in
+the groups of the toolbar: for the main toolbar, markdown, source code and plain text. A click on a button hides it or
+brings it back, and a click on the name of a group does that for all of it. A group without buttons isn't in the toolbar.
+What is hidden stays in the menus, and the shortcuts work as before.
 
 The menu that a right click opens can also hide or show the second row, and change how the toolbar looks.
 **View > Row with tools** does the first of these too, and **Appearance > Choose toolbar buttons…** opens the window

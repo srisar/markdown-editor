@@ -216,6 +216,8 @@ pub struct Choice {
     pub command: u16,
     pub icon: &'static str,
     pub name: &'static str,
+    /// The name of its group.
+    pub group: &'static str,
 }
 
 impl Choice {
@@ -226,7 +228,7 @@ impl Choice {
             Face::List(_) => icons::HEADING,
             _ => return None,
         };
-        Some(Choice { command: button.command, icon, name: button.plain_name() })
+        Some(Choice { command: button.command, icon, name: button.plain_name(), group: button.group })
     }
 }
 
@@ -564,6 +566,11 @@ impl Toolbar {
         });
         let [markdown, code, plain] = others;
         [choices(first.into_iter().flatten().collect()), markdown, code, plain]
+    }
+
+    /// Whether the second row is at this height.
+    pub fn is_second(&self, y: i32, look: &Look) -> bool {
+        self.has_second() && y >= look.scale(self.sizes().rows[0])
     }
 
     /// The name of a button in view that can be hidden.
@@ -1241,6 +1248,14 @@ mod tests {
             all.sort_unstable();
             assert_eq!(offered, all);
             assert!(choices.iter().flatten().all(|choice| !choice.icon.is_empty() && !choice.name.ends_with('…')));
+            let mut groups: Vec<&str> = choices[index].iter().map(|choice| choice.group).collect();
+            groups.dedup();
+            let all: &[&str] = match index {
+                1 => &["View", "Style", "Text", "Lists", "Blocks", "Insert", "Go to"],
+                2 => &["Lines", "Blocks", "Go to", "Show"],
+                _ => &["Lines", "Text", "Go to", "Show"],
+            };
+            assert_eq!(groups, all);
         }
     }
 

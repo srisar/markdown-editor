@@ -2800,7 +2800,7 @@ impl App {
                 self.update_status();
                 self.arrange();
             }
-            cmd::CHOOSE_BUTTONS => self.choose_buttons(),
+            cmd::CHOOSE_BUTTONS => self.choose_buttons(false),
             cmd::ZOOM_IN => self.zoom(Some(1)),
             cmd::ZOOM_OUT => self.zoom(Some(-1)),
             cmd::ZOOM_RESET => self.zoom(None),

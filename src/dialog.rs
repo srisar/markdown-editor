@@ -63,6 +63,14 @@ pub enum Role {
     Own,
 }
 
+/// Whether something is turned on, or some of a group.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tick {
+    Off,
+    Some,
+    On,
+}
+
 /// What a dialog does.
 pub trait Content {
     /// Draws anything besides the controls.
@@ -995,6 +1003,53 @@ impl Dialog {
         RECT { left: area.left + self.look.scale(8), right: area.left + self.look.scale(PAGE_TEXT - 6), ..area }
     }
 
+    /// The font for headings.
+    pub fn bold(&self) -> HFONT {
+        self.bold.get()
+    }
+
+    /// The side with the buttons of pages.
+    pub fn paint_side(&self, dc: HDC, width: i32, height: i32) {
+        let (side, height, line) = (self.look.scale(width), self.look.scale(height), self.look.scale(1).max(1));
+        if self.look.glossy.get() {
+            self.look.gloss().surface(side, height, 0, height).show(dc);
+        } else {
+            self.fill(dc, RECT { left: 0, top: 0, right: side, bottom: height }, self.look.theme().bar);
+        }
+        self.fill(dc, RECT { left: side - line, top: 0, right: side, bottom: height }, self.look.theme().border);
+    }
+
+    /// The square of something that can be turned on, on a colour.
+    pub fn draw_tick(&self, dc: HDC, square: RECT, tick: Tick, pressed: bool, is_hot: bool, behind: u32) {
+        let (theme, gloss, side) = (self.look.theme(), self.look.gloss(), square.right - square.left);
+        let on = tick != Tick::Off;
+        if on || self.look.glossy.get() {
+            let mut canvas = Canvas::new(side, side);
+            let whole = RECT { left: 0, top: 0, right: side, bottom: side };
+            canvas.fill(whole, &[behind]);
+            let button = gloss::Button { is_glass: on, pressed, focus: false, round: 4 };
+            gloss.draw_button(&mut canvas, whole, button, self.look.dpi);
+            if is_hot && on {
+                gloss.light_up(&mut canvas, whole, Round::all(self.look.scale(4)), self.look.dpi);
+            } else if is_hot {
+                let glass = gloss::clear(theme, self.look.dpi);
+                canvas.glass(whole, Round::all(self.look.scale(4)), (self.look.dpi / 96).max(1), &glass);
+            }
+            if tick == Tick::Some {
+                let (from, line) = (self.look.scale(5), self.look.scale(2));
+                let top = (side - line) / 2;
+                canvas.fill(RECT { left: from, top, right: side - from, bottom: top + line }, &[gloss.on_glass]);
+            }
+            canvas.show_at(dc, square.left, square.top);
+        } else {
+            let fill = if pressed || is_hot { theme.hover } else { behind };
+            self.look.frame(dc, square, fill, if is_hot { theme.muted } else { theme.faint });
+        }
+        if tick == Tick::On {
+            self.write(dc, icons::CHECK, square, self.look.small_icons, gloss.on_glass, DT_CENTER);
+        }
+    }
+
     fn draw_check_box(&self, dc: HDC, item: &NMCUSTOMDRAW) {
         let (theme, area, is_hot) = (self.look.theme(), item.rc, self.is_hot(item.hdr.hwndFrom));
         let has = |state: NMCUSTOMDRAW_DRAW_STATE_FLAGS| item.uItemState.0 & state.0 != 0;
@@ -1006,27 +1061,7 @@ impl Dialog {
         let side = self.look.scale(18);
         let (left, top) = (area.left + self.look.scale(6), (area.top + area.bottom - side) / 2);
         let square = RECT { left, top, right: left + side, bottom: top + side };
-        let gloss = self.look.gloss();
-        if on || self.look.glossy.get() {
-            let mut canvas = Canvas::new(side, side);
-            let whole = RECT { left: 0, top: 0, right: side, bottom: side };
-            canvas.fill(whole, &[theme.editor]);
-            let button = gloss::Button { is_glass: on, pressed: has(CDIS_SELECTED), focus: false, round: 4 };
-            gloss.draw_button(&mut canvas, whole, button, self.look.dpi);
-            if is_hot && on {
-                gloss.light_up(&mut canvas, whole, Round::all(self.look.scale(4)), self.look.dpi);
-            } else if is_hot {
-                let glass = gloss::clear(theme, self.look.dpi);
-                canvas.glass(whole, Round::all(self.look.scale(4)), (self.look.dpi / 96).max(1), &glass);
-            }
-            canvas.show_at(dc, left, top);
-        } else {
-            let fill = if has(CDIS_SELECTED) || is_hot { theme.hover } else { theme.editor };
-            self.look.frame(dc, square, fill, if is_hot { theme.muted } else { theme.faint });
-        }
-        if on {
-            self.write(dc, icons::CHECK, square, self.look.small_icons, gloss.on_glass, DT_CENTER);
-        }
+        self.draw_tick(dc, square, if on { Tick::On } else { Tick::Off }, has(CDIS_SELECTED), is_hot, theme.editor);
         let words = RECT { left: square.right + self.look.scale(9), ..area };
         self.write(dc, &Self::text_of(item.hdr.hwndFrom), words, self.look.font(), theme.text, DT_LEFT);
     }

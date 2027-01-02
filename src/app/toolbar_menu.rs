@@ -23,6 +23,7 @@ impl App {
         self.set_hot(None);
         let button = self.toolbar.button_at(inside.x, inside.y);
         let button = button.and_then(|command| Some((command, self.toolbar.name_of(command)?)));
+        let is_second = self.toolbar.is_second(inside.y, &look);
         let mut menu = Menu::new()?;
         if let Some((_, name)) = button {
             menu.item(cmd::HIDE_BUTTON, &format!("Hide “{name}”"), true, false);
@@ -39,6 +40,7 @@ impl App {
                 self.set_hidden_buttons(&names);
                 self.notify(&format!("“{name}” is hidden. Right-click the toolbar to get it back."));
             }
+            (Some(cmd::CHOOSE_BUTTONS), _) => self.choose_buttons(is_second),
             (Some(command), _) => self.command(command),
             _ => {}
         }
@@ -50,18 +52,19 @@ impl App {
         self.update_status();
     }
 
-    /// Opens the window with all buttons of the toolbar.
-    pub(super) fn choose_buttons(&self) {
+    /// Opens the window with all buttons of the toolbar, and shows those of the first row, or of the second one.
+    pub(super) fn choose_buttons(&self, is_second: bool) {
         let field = self.find.focused();
-        let kind = match self.kind() {
-            Kind::Markdown => 0,
-            Kind::Code(_) => 1,
-            Kind::Plain => 2,
+        let page = match self.kind() {
+            _ if !is_second => 0,
+            Kind::Markdown => 1,
+            Kind::Code(_) => 2,
+            Kind::Plain => 3,
         };
         let hidden = self.settings.borrow().hidden_buttons.clone();
         let apply = |names: &[String]| self.set_hidden_buttons(names);
         let parts = self.toolbar.choices();
-        let shown = toolbar_buttons::show(self.hwnd, self.menu_look(), parts, kind, hidden, &apply);
+        let shown = toolbar_buttons::show(self.hwnd, self.menu_look(), parts, page, hidden, &apply);
         match field {
             Some(field) => self.find.focus(field),
             None => self.focus_document(),
